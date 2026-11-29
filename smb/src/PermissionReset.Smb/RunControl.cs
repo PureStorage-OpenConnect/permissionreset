@@ -127,6 +127,14 @@ sealed class RunControlState : IDisposable
             if (old.State is "running" or "stopping" && last.End is null && last.ProcessStart is not null
                 && TryParseTime(last.ProcessStart, out var start) && alive(last.Pid, start))
                 throw new RunControlException($"--resume: the run in {dir} is still running: its last segment's process (pid {last.Pid}, started {last.ProcessStart}) is alive; two processes must not share a state dir");
+            // A killed segment can leave either append-only file ending mid-line (a buffer
+            // flushed part of a line). Appending after it would glue the first new line onto the
+            // torn one and lose both, so each file is cut back to its last complete line first.
+            // Only a line the dead segment never finished is dropped: its record belongs to a
+            // directory no checkpoint line covers (records are flushed before the checkpoint
+            // lines that cover them), so the resume redoes it.
+            TruncateTornTail(Path.Combine(dir, "records.jsonl"));
+            TruncateTornTail(Path.Combine(dir, "checkpoint.jsonl"));
             LoadCheckpoint(Path.Combine(dir, "checkpoint.jsonl"), completed);
             segment = old.Segments.Count + 1;
             manifest = old;
@@ -186,6 +194,35 @@ sealed class RunControlState : IDisposable
                 if (entries.ContainsKey(p)) { covered = true; break; }
             if (!covered) completed[d] = entries[d];
         }
+    }
+
+    // TruncateTornTail cuts an append-only JSONL file back to just after its last '\n', so the
+    // next append starts a new line. A file that is empty, missing or already ends with '\n' is
+    // left alone; one with no '\n' at all is emptied. It scans back from the end in blocks, so
+    // the cost is the torn tail, not the file.
+    internal static void TruncateTornTail(string path)
+    {
+        if (!File.Exists(path)) return;
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+        long len = fs.Length;
+        if (len == 0) return;
+        var buf = new byte[4096];
+        long end = len;
+        while (end > 0)
+        {
+            int n = (int)Math.Min(buf.Length, end);
+            fs.Position = end - n;
+            fs.ReadExactly(buf, 0, n);
+            int i = Array.LastIndexOf(buf, (byte)'\n', n - 1, n);
+            if (i >= 0)
+            {
+                long keep = end - n + i + 1;
+                if (keep != len) fs.SetLength(keep);
+                return;
+            }
+            end -= n;
+        }
+        fs.SetLength(0);
     }
 
     static string? Parent(string rel) => rel.Contains('/') ? rel[..rel.LastIndexOf('/')] : rel.Length > 0 ? "" : null;

@@ -357,6 +357,93 @@ public sealed class RunControlCliTests : IDisposable
         Assert.Contains("already completed", err);
     }
 
+    // ---- a hard kill's torn last line (win01-lab scenario 3 on f0a888e) --------------------------
+
+    // A hard kill (no Finish) can leave records.jsonl and checkpoint.jsonl ending mid-line: the
+    // StreamWriter flushed part of a line when its buffer filled. The resume must cut that tail
+    // back before it appends, or its first line is glued onto the torn one and both are lost as
+    // one invalid JSON line. Here the kill is simulated on a stopped segment: run.json is put
+    // back to a running segment whose process is gone, and half a line is left on each file.
+    [Fact]
+    public void ResumeAfterAHardKillDropsTheTornLineAndKeepsEveryLineValid()
+    {
+        const int dirs = 33, filesPer = 2;
+        var plan = PlanFile(Usual);
+
+        var baseTree = FlatTree(dirs, filesPer);
+        var one = RunCli(baseTree, Deps(baseTree), "--workers", "1", "--state-dir", FreshDir(), plan, "R");
+        Assert.Equal(0, one.Code);
+
+        var tree = FlatTree(dirs, filesPer);
+        var dir = FreshDir();
+        var seg1 = RunCli(tree, Deps(tree, StopAfterReads(tree, 34).Token), "--workers", "1", "--state-dir", dir,
+            "--status-interval", "0.05", plan, "R");
+        Assert.Equal(3, seg1.Code);
+
+        // The kill: the segment never closed (no end, state running) and its process is gone.
+        var runPath = Path.Combine(dir, "run.json");
+        var m = JsonSerializer.Deserialize<RunManifest>(File.ReadAllText(runPath), Cli.Json)!;
+        m.Segments[^1] = m.Segments[^1] with { Ended = null, End = null, Exit = null };
+        File.WriteAllText(runPath, JsonSerializer.Serialize(m with { State = "running" }, Cli.Json));
+        var recordsPath = Path.Combine(dir, "records.jsonl");
+        var checkpointPath = Path.Combine(dir, "checkpoint.jsonl");
+        var seg1Lines = File.ReadAllLines(recordsPath);
+        var checkpointLines = File.ReadAllLines(checkpointPath);
+        Assert.NotEmpty(seg1Lines);
+        File.AppendAllText(recordsPath, seg1Lines[^1][..(seg1Lines[^1].Length / 2)]);
+        File.AppendAllText(checkpointPath, "{\"dir\":\"d3");
+
+        var resume = RunCli(tree, Deps(tree, alive: (_, _) => false), "--workers", "1", "--state-dir", dir, "--resume",
+            "--status-interval", "0.05", plan, "R");
+        Assert.Equal(0, resume.Code);
+
+        // Every line of both files parses; the torn halves are gone and nothing else is.
+        var lines = File.ReadAllLines(recordsPath);
+        foreach (var l in lines) { using var _ = JsonDocument.Parse(l); }
+        foreach (var l in File.ReadAllLines(checkpointPath)) { using var _ = JsonDocument.Parse(l); }
+        Assert.Equal(seg1Lines.Concat(resume.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)), lines);
+        Assert.Equal(checkpointLines, File.ReadAllLines(checkpointPath).Take(checkpointLines.Length));
+
+        // And the run still equals one uninterrupted run (plan 7.2).
+        Assert.Equal(LastRecords(one.Out), LastRecords(string.Join('\n', lines)));
+        Assert.Equal(SummaryLine(one.Err), SummaryLine(resume.Err));
+        Assert.Equal(TotalObjects(dirs, filesPer), StatusDoc(dir).GetProperty("objects").GetInt64());
+    }
+
+    // TruncateTornTail on its own: a clean file is untouched, a torn tail is cut back to the last
+    // '\n' even when the tail is longer than one 4 KiB scan block, and a file with no '\n' at all
+    // (killed during its first line) is emptied.
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("{\"a\":1}\n", "{\"a\":1}\n")]
+    [InlineData("{\"a\":1}\n{\"b\":", "{\"a\":1}\n")]
+    [InlineData("{\"a\":1}\n{\"b\":2}\n{", "{\"a\":1}\n{\"b\":2}\n")]
+    [InlineData("{\"torn", "")]
+    [InlineData("{\"a\":1}\r\n{\"b", "{\"a\":1}\r\n")]
+    public void TruncateTornTailCutsBackToTheLastNewline(string before, string after)
+    {
+        var d = FreshDir();
+        Directory.CreateDirectory(d);
+        var p = Path.Combine(d, "f.jsonl");
+        File.WriteAllText(p, before);
+        RunControlState.TruncateTornTail(p);
+        Assert.Equal(after, File.ReadAllText(p));
+    }
+
+    [Fact]
+    public void TruncateTornTailScansPastOneBlockAndToleratesAMissingFile()
+    {
+        var d = FreshDir();
+        Directory.CreateDirectory(d);
+        var p = Path.Combine(d, "f.jsonl");
+        RunControlState.TruncateTornTail(p);   // missing: nothing to do, nothing created
+        Assert.False(File.Exists(p));
+        var head = "{\"a\":1}\n";
+        File.WriteAllText(p, head + new string('x', 10_000));
+        RunControlState.TruncateTornTail(p);
+        Assert.Equal(head, File.ReadAllText(p));
+    }
+
     // ---- atomic files (plan 7.5) -----------------------------------------------------------------
 
     [Fact]
