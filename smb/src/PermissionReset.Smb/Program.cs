@@ -282,50 +282,86 @@ static class Cli
         // and the STOP file the interval poll finds.
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(consoleStop, deps.Stop);
         RunHooks? hooks = ctl?.Hooks();
-        using var timer = ctl is null ? null : new System.Threading.Timer(_ =>
-        {
-            try { ctl.Tick(hooks!.Summary, hooks, cts.IsCancellationRequested || (File.Exists(ctl.StopPath) && RequestStop(cts))); }
-            catch { /* a status or flush failure must never fault the walk */ }
-        }, null, TimeSpan.FromSeconds(statusInterval), TimeSpan.FromSeconds(statusInterval));
 
-        // Phase 3 plumbing (design 5 and 6), after the plan checks and before the walk: a plan
-        // with a sacl: rule needs SeSecurityPrivilege and the probe's bypass proof before any
-        // tree object's SACL is read.
-        if (CheckSaclPreflight(plan, deps, root, probeDir, evidenceDir, acceptUnprovenRead, stdout, err) is { } refusedCheck)
+        // Records reach stdout through a single-consumer batching writer (RecordWriter): a
+        // WriteLine per object on a redirected Console.Out (synchronized, AutoFlush) is one
+        // syscall per line, and that was the walk's bottleneck on hardware. Batching makes it one
+        // syscall per batch. The output is unchanged: each line whole, followed by NewLine, in
+        // the emit order — the same order records.jsonl gets them (ctl.Record stays synchronous,
+        // so records stay flushed before the checkpoint lines that cover them). With --workers > 1
+        // the emit order across workers was never deterministic.
+        var recordWriter = new RecordWriter(stdout);
+        try
         {
-            if (ctl is not null) FinishSegment(ctl, hooks!, refusedCheck, canceled: false);
-            return refusedCheck;
+            using var timer = ctl is null ? null : new System.Threading.Timer(_ =>
+            {
+                // The tick flushes stdout first, alongside the records/checkpoint flush, so a reader
+                // sees the run's records roughly in step with its status; a flush failure must never
+                // fault the walk any more than a status failure may.
+                try
+                {
+                    recordWriter.Flush();
+                    ctl.Tick(hooks!.Summary, hooks, cts.IsCancellationRequested || (File.Exists(ctl.StopPath) && RequestStop(cts)));
+                }
+                catch { /* a status or flush failure must never fault the walk */ }
+            }, null, TimeSpan.FromSeconds(statusInterval), TimeSpan.FromSeconds(statusInterval));
+
+            // Phase 3 plumbing (design 5 and 6), after the plan checks and before the walk: a plan
+            // with a sacl: rule needs SeSecurityPrivilege and the probe's bypass proof before any
+            // tree object's SACL is read.
+            if (CheckSaclPreflight(plan, deps, root, probeDir, evidenceDir, acceptUnprovenRead, stdout, err) is { } refusedCheck)
+            {
+                if (ctl is not null) FinishSegment(ctl, hooks!, refusedCheck, canceled: false);
+                return refusedCheck;
+            }
+
+            foreach (var (name, sid) in checker.Principals) err.WriteLine($"check: principal {name} = {sid}");
+            var summary = checker.Run(r =>
+            {
+                var line = JsonSerializer.Serialize(r with { Path = FullPath(root, r.Path) }, Json);
+                ctl?.Record(line);          // records.jsonl is the same line as stdout (plan 4.3), kept synchronous
+                recordWriter.Write(line);   // stdout gets it batched; the order is the emit order, as before
+            }, workers, hooks: hooks, stop: cts.Token);
+
+            // Every record must precede the stderr summary and the run's end in time, so the walk's
+            // end flushes before the segment closes. A consumer write failure the walk never surfaced
+            // (it surfaced in no later Write) becomes the same "could not record" stop a throwing
+            // WriteLine used to cause inside Checker's emit.
+            try { recordWriter.Flush(); }
+            catch (IOException e)
+            {
+                summary.Stop ??= $"could not record the records' final flush: {e.Message}. No further writes were started.";
+            }
+
+            // A stop request that lands after the walk already reached everything (nothing went
+            // unprocessed) is a completed run, not a stopped one: exit 3 means "resumable", and here
+            // there is nothing left to resume.
+            bool canceled = summary.StopSkipped > 0;
+            bool failed = summary.Count(Outcome.Error) > 0 || summary.NotProcessed > 0 || summary.Stop is not null;
+            bool differs = summary.Count(Outcome.Write) + summary.Count(Outcome.Follows) > 0;
+            var exit = canceled ? 3 : failed || (validate && differs) ? 1 : 0;
+            if (ctl is not null) FinishSegment(ctl, hooks!, exit, canceled);
+
+            PrintSummary(err, "check", summary, checker.SaclMode);
+            if (canceled)
+                err.WriteLine(ctl is not null
+                    ? $"check: stopped; resume with --resume --state-dir {stateDir}"
+                    : "check: stopped; nothing to resume (no --state-dir)");
+            if (summary.Stop is not null) err.WriteLine($"check: stopped: {summary.Stop}; the check is incomplete");
+            if (summary.NotProcessed > 0) err.WriteLine($"check: {summary.NotProcessed} director(ies) could not be read, listed or classified, so what is below them was not checked; the check is incomplete");
+            var nothing = checker.SaclMode && !acceptUnprovenRead
+                ? "nothing in the tree was written (the preflight probe was created and removed)"
+                : "nothing was written";
+            err.WriteLine(validate ? $"check: validate; {nothing}" : $"check: dry run; {nothing}");
+            return exit;
         }
-
-        foreach (var (name, sid) in checker.Principals) err.WriteLine($"check: principal {name} = {sid}");
-        var summary = checker.Run(r =>
+        finally
         {
-            var line = JsonSerializer.Serialize(r with { Path = FullPath(root, r.Path) }, Json);
-            stdout.WriteLine(line);
-            ctl?.Record(line);   // records.jsonl is the same line as stdout (plan 4.3)
-        }, workers, hooks: hooks, stop: cts.Token);
-
-        // A stop request that lands after the walk already reached everything (nothing went
-        // unprocessed) is a completed run, not a stopped one: exit 3 means "resumable", and here
-        // there is nothing left to resume.
-        bool canceled = summary.StopSkipped > 0;
-        bool failed = summary.Count(Outcome.Error) > 0 || summary.NotProcessed > 0 || summary.Stop is not null;
-        bool differs = summary.Count(Outcome.Write) + summary.Count(Outcome.Follows) > 0;
-        var exit = canceled ? 3 : failed || (validate && differs) ? 1 : 0;
-        if (ctl is not null) FinishSegment(ctl, hooks!, exit, canceled);
-
-        PrintSummary(err, "check", summary, checker.SaclMode);
-        if (canceled)
-            err.WriteLine(ctl is not null
-                ? $"check: stopped; resume with --resume --state-dir {stateDir}"
-                : "check: stopped; nothing to resume (no --state-dir)");
-        if (summary.Stop is not null) err.WriteLine($"check: stopped: {summary.Stop}; the check is incomplete");
-        if (summary.NotProcessed > 0) err.WriteLine($"check: {summary.NotProcessed} director(ies) could not be read, listed or classified, so what is below them was not checked; the check is incomplete");
-        var nothing = checker.SaclMode && !acceptUnprovenRead
-            ? "nothing in the tree was written (the preflight probe was created and removed)"
-            : "nothing was written";
-        err.WriteLine(validate ? $"check: validate; {nothing}" : $"check: dry run; {nothing}");
-        return exit;
+            // Cancel (Ctrl+C, STOP, deps.Stop: Run returns normally) and any exception escaping the
+            // walk both get here: drain and flush what was recorded. A flush failure is already
+            // reported as the run's stop above, or the escaping exception wins; it must not mask.
+            try { recordWriter.Dispose(); } catch (IOException) { }
+        }
 
         // RequestStop flips a found STOP file (and any other stop source) into the segment's
         // token; the run's end deletes the file itself on a clean stop.
@@ -581,12 +617,32 @@ static class Cli
             return 1;
         }
 
-        var summary = checker.Run(r =>
+        // As in check, the per-object records reach stdout through the batching RecordWriter (one
+        // syscall per batch instead of per line; same lines, same order, each line whole), while
+        // the evidence shard stays synchronous in the emit call.
+        var recordWriter = new RecordWriter(stdout);
+        CheckSummary summary;
+        try
         {
-            var path = FullPath(root, r.Path);
-            stdout.WriteLine(JsonSerializer.Serialize(r with { Path = path, Before = null, After = null }, Json));
-            evidence?.Record(r, path);
-        }, workers, checkpoint);
+            summary = checker.Run(r =>
+            {
+                var path = FullPath(root, r.Path);
+                recordWriter.Write(JsonSerializer.Serialize(r with { Path = path, Before = null, After = null }, Json));
+                evidence?.Record(r, path);
+            }, workers, checkpoint);
+            // The records must precede the summary (and the evidence manifest) in time, so flush
+            // first. A late consumer write failure becomes the same "could not record" stop a
+            // throwing WriteLine used to cause inside Checker's emit.
+            try { recordWriter.Flush(); }
+            catch (IOException e)
+            {
+                summary.Stop ??= $"could not record the records' final flush: {e.Message}. No further writes were started.";
+            }
+        }
+        finally
+        {
+            try { recordWriter.Dispose(); } catch (IOException) { /* already reported as the run's stop */ }
+        }
 
         PrintSummary(stderr, "apply", summary, checker.SaclMode);
         var reasons = new List<string>();

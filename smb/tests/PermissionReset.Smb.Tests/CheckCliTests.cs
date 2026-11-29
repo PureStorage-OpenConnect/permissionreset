@@ -143,8 +143,12 @@ public sealed class CheckCliTests : IDisposable
         Assert.Equal("write", root.RootElement.GetProperty("outcome").GetString());
     }
 
+    // stdout's records go through the batching RecordWriter, so the failure surfaces on its
+    // batched Write (the old per-line path threw on WriteLine; both overrides stay so the fake
+    // breaks either way).
     sealed class FailingWriter : StringWriter
     {
+        public override void Write(string? value) => throw new IOException("the pipe is broken");
         public override void WriteLine(string? value) => throw new IOException("the pipe is broken");
     }
 
