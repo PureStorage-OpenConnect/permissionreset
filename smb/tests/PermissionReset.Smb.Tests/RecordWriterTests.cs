@@ -43,7 +43,7 @@ public sealed class RecordWriterTests
                 for (int i = 0; i < perProducer; i++) w.Write($"p{p:D2}-l{i:D5}");
             });
         }
-        var lines = sink.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var lines = sink.ToString().Split(sink.NewLine, StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(producers * perProducer, lines.Length);
         // Every line exactly once.
         var set = new HashSet<string>(lines, StringComparer.Ordinal);
@@ -133,7 +133,7 @@ public sealed class RecordWriterTests
                 for (int i = 0; i < perProducer; i++) w.Write($"p{p:D2}/{i} {new string('x', i % 97)}");
             });
         }
-        var lines = sink.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var lines = sink.Text.Split(sink.NewLine, StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(producers * perProducer, lines.Length);
         Assert.Equal(lines.Length, new HashSet<string>(lines, StringComparer.Ordinal).Count);
     }
