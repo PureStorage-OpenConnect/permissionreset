@@ -17,11 +17,13 @@ sealed record RunManifest(int Schema, string RunId, string Command, string ToolV
     IReadOnlyList<string> Privileges, List<RunSegment> Segments, string State);
 
 // RunControlState owns the files of a check run's --state-dir (docs/plan-smb-run-control.md,
-// section 4): run.json, records.jsonl, checkpoint.jsonl, status.json, the segments log and the
-// STOP file. Every file that is rewritten (run.json, status.json) goes through a temp name in the
-// same directory and a rename (plan 2), so a reader never sees half a file. records.jsonl is
-// flushed before any checkpoint.jsonl line that covers those records, both at least once per
-// status interval and at a clean end (crash-safety ordering, resume step: a killed process never
+// section 4): run.json, checkpoint.jsonl, status.json, the segments log and the STOP file.
+// records.jsonl is the CLI's record file now (Program.cs opens it through the RecordWriter), but
+// its place and name are unchanged. Every file that is rewritten (run.json, status.json) goes
+// through a temp name in the same directory and a rename (plan 2), so a reader never sees half a
+// file. A completed subtree reaches pendingCompleted only through the record writer's After
+// marker, i.e. only after the records it covers are durably flushed, so Flush's checkpoint.jsonl
+// lines never lead their records (crash-safety ordering, resume step: a killed process never
 // leaves a checkpoint entry whose records were lost).
 sealed class RunControlState : IDisposable
 {
@@ -43,7 +45,7 @@ sealed class RunControlState : IDisposable
     readonly System.Diagnostics.Stopwatch segmentClock = System.Diagnostics.Stopwatch.StartNew();
     readonly long seededObjects;
     RunManifest manifest;
-    readonly StreamWriter records, checkpoint;
+    readonly StreamWriter checkpoint;
     readonly TextWriter segmentLog;
     bool stoppingMarked;
 
@@ -53,7 +55,7 @@ sealed class RunControlState : IDisposable
 
     RunControlState(string dir, RunManifest manifest, int segment, long? previousTotal, bool saclMode,
         Func<int, DateTime, bool> alive, Dictionary<string, SubtreeCounts> completed,
-        StreamWriter records, StreamWriter checkpoint, TextWriter segmentLog)
+        StreamWriter checkpoint, TextWriter segmentLog)
     {
         this.dir = dir;
         this.manifest = manifest;
@@ -65,7 +67,6 @@ sealed class RunControlState : IDisposable
         Seeded = new SubtreeCounts();
         foreach (var c in completed.Values) Seeded.Add(c);
         seededObjects = Seeded.Objects;
-        this.records = records;
         this.checkpoint = checkpoint;
         this.segmentLog = segmentLog;
         StopPath = Path.Combine(dir, "STOP");
@@ -127,13 +128,13 @@ sealed class RunControlState : IDisposable
             if (old.State is "running" or "stopping" && last.End is null && last.ProcessStart is not null
                 && TryParseTime(last.ProcessStart, out var start) && alive(last.Pid, start))
                 throw new RunControlException($"--resume: the run in {dir} is still running: its last segment's process (pid {last.Pid}, started {last.ProcessStart}) is alive; two processes must not share a state dir");
-            // A killed segment can leave either append-only file ending mid-line (a buffer
-            // flushed part of a line). Appending after it would glue the first new line onto the
-            // torn one and lose both, so each file is cut back to its last complete line first.
-            // Only a line the dead segment never finished is dropped: its record belongs to a
-            // directory no checkpoint line covers (records are flushed before the checkpoint
-            // lines that cover them), so the resume redoes it.
-            TruncateTornTail(Path.Combine(dir, "records.jsonl"));
+            // A killed segment can leave an append-only file ending mid-line (a buffer flushed
+            // part of a line). Appending after it would glue the first new line onto the torn one
+            // and lose both, so the file is cut back to its last complete line first. Only a line
+            // the dead segment never finished is dropped: its records belong to a directory no
+            // checkpoint line covers (records are durable before the checkpoint lines that cover
+            // them), so the resume redoes it. The CLI cuts records.jsonl's own torn tail when it
+            // opens the record file.
             TruncateTornTail(Path.Combine(dir, "checkpoint.jsonl"));
             LoadCheckpoint(Path.Combine(dir, "checkpoint.jsonl"), completed);
             segment = old.Segments.Count + 1;
@@ -147,15 +148,13 @@ sealed class RunControlState : IDisposable
         manifest = manifest with { State = "running" };
         AtomicWrite(runPath, JsonSerializer.Serialize(manifest, Cli.Json));
 
-        // records.jsonl and checkpoint.jsonl are appended across segments; the segment's log is
-        // new (segments/NNN.log, one per segment, plan 4).
-        var recordsW = new StreamWriter(new FileStream(Path.Combine(dir, "records.jsonl"),
-            FileMode.Append, FileAccess.Write, FileShare.Read));
+        // checkpoint.jsonl is appended across segments; the segment's log is new (segments/NNN.log,
+        // one per segment, plan 4). records.jsonl is the CLI's: it appends across segments too.
         var checkpointW = new StreamWriter(new FileStream(Path.Combine(dir, "checkpoint.jsonl"),
             FileMode.Append, FileAccess.Write, FileShare.Read));
         var logW = new StreamWriter(new FileStream(Path.Combine(segDir, $"{segment:D3}.log"),
             FileMode.Create, FileAccess.Write, FileShare.Read));
-        return new RunControlState(dir, manifest, segment, previousTotal, saclMode, alive, completed, recordsW, checkpointW, logW);
+        return new RunControlState(dir, manifest, segment, previousTotal, saclMode, alive, completed, checkpointW, logW);
     }
 
     static string NewRunId() =>
@@ -309,7 +308,9 @@ sealed class RunControlState : IDisposable
     // Hooks builds the walk's run-control surface (plan 6): the resume pruning set and the
     // completion report. A completed subtree is held back until the next flush; when a parent
     // completes while its children are still held, its line covers them, so checkpoint.jsonl never
-    // holds a line a later line makes redundant (plan 4.4).
+    // holds a line a later line makes redundant (plan 4.4). The CLI routes SubtreeComplete through
+    // the record writer's After markers, so a subtree reaches pendingCompleted only after its
+    // records are durable in the record file.
     public RunHooks Hooks() => new()
     {
         IsComplete = rel => rel.Length > 0 && Completed.ContainsKey(rel),
@@ -330,21 +331,13 @@ sealed class RunControlState : IDisposable
         },
     };
 
-    // Record appends one stdout line to records.jsonl (plan 4.3: the same line, so the two never
-    // differ). Buffered; the interval flush or the run's end makes it durable before any covering
-    // checkpoint line.
-    public void Record(string line)
-    {
-        lock (gate) records.WriteLine(line);
-    }
-
-    // Flush makes records durable first, then writes the held checkpoint lines (after the records
-    // they cover) and makes those durable: the records-before-checkpoint order (crash safety).
+    // Flush writes the held checkpoint lines (the records they cover are already durable in the
+    // record file: their subtree reached pendingCompleted through the writer's After markers) and
+    // makes them durable: the records-before-checkpoint order (crash safety).
     public void Flush()
     {
         lock (gate)
         {
-            records.Flush();
             foreach (var (d, counts) in pendingCompleted) checkpoint.WriteLine(CheckpointLine(d, counts));
             pendingCompleted.Clear();
             checkpoint.Flush();
@@ -472,7 +465,6 @@ sealed class RunControlState : IDisposable
     {
         lock (gate)
         {
-            records.Dispose();
             checkpoint.Dispose();
             segmentLog.Dispose();
         }

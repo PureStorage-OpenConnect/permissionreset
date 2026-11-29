@@ -52,6 +52,10 @@ public sealed class ApplyCliTests : IDisposable
             disabled.Add);
         var o = new StringWriter();
         var e = new StringWriter();
+        // The record-content assertions read stdout: --records - keeps the per-object records
+        // there (and no record file appears in the current directory, whatever the options are).
+        if (args[0] is "check" or "apply")
+            args = args.Contains("--records") ? args : [args[0], "--records", "-", .. args[1..]];
         int code = Cli.Run(args, o, e, check: deps);
         return new Result(code, o.ToString(), e.ToString(), enabled, disabled);
     }

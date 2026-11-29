@@ -126,7 +126,7 @@ public sealed class RunControlMeasure
 
             // The same walk with no state dir: what run control itself costs.
             clock.Restart();
-            Assert.Equal(0, Cli.Run(["check", "--workers", "8", plan, "R"], TextWriter.Null, TextWriter.Null, check: Deps()));
+            Assert.Equal(0, Cli.Run(["check", "--workers", "8", "--records", "-", plan, "R"], TextWriter.Null, TextWriter.Null, check: Deps()));
             var secondsD = clock.Elapsed.TotalSeconds;
 
             string Sizes(string dir) =>

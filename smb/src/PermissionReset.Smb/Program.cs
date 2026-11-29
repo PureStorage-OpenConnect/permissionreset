@@ -31,12 +31,18 @@ static class Cli
           check [--validate] [--workers N] [--root-protected] [--root-sacl-protected]
                 [--write-order sacl-first|dacl-first] [--probe-dir DIR] [--evidence-dir DIR]
                 [--accept-unproven-read] [--state-dir DIR [--resume] [--status-interval SECONDS]]
-                PLAN.json ROOT
+                [--records PATH] PLAN.json ROOT
                                         walk ROOT and say, per object, whether its DACL (and SACL,
                                         when a rule sets sacl:) is what the plan wants (ok), needs
                                         its own write (write), or will be right once an ancestor is
-                                        written (follows). JSON lines on stdout, a summary on
-                                        stderr. Writes nothing to any object in the tree.
+                                        written (follows). The per-object JSON records go to the
+                                        run's record file (never stdout): with --state-dir that is
+                                        DIR/records.jsonl, otherwise
+                                        permissionreset-smb-check-records-<UTC>.jsonl in the
+                                        current directory, or PATH with --records (--records -
+                                        sends them to stdout, the old behavior; --records is not
+                                        valid with --state-dir). A summary goes to stderr. Writes
+                                        nothing to any object in the tree.
                                         --validate exits 1 on any object that isn't ok.
                                         A plan with a sacl: rule also enables SeSecurityPrivilege
                                         and proves the audit bypass on a disposable probe it
@@ -52,14 +58,17 @@ static class Cli
                                         a STOP file there asks for a clean stop, as do Ctrl+C and
                                         closing the console. --resume continues the run in DIR
                                         (refused when the plan, root or command differ, while the
-                                        run is still alive elsewhere, or once it completed).
+                                        run is still alive elsewhere, or once it completed);
+                                        records.jsonl is appended after a torn last line is cut.
                                         --status-interval (default 1 second, decimal allowed) sets
                                         how often status.json and the checkpoint flush. A stopped
                                         run exits 3 and can be resumed; without --state-dir a stop
-                                        exits 3 with nothing left to resume.
+                                        exits 3 with nothing left to resume. Any checkpoint entry
+                                        is written only after the records it covers are durable in
+                                        the record file.
           apply [--workers N] [--root-protected] [--root-sacl-protected]
                 [--write-order sacl-first|dacl-first] [--probe-dir DIR] [--checkpoint FILE [--resume]]
-                [--evidence-dir DIR] PLAN.json ROOT
+                [--evidence-dir DIR] [--records PATH] PLAN.json ROOT
                                         the same walk, writing each object whose DACL (or named
                                         owner/group, or SACL when a rule sets sacl:) differs,
                                         top-down, and reading every write back. A disposable probe
@@ -69,7 +78,15 @@ static class Cli
                                         --root-sacl-protected forces the root's SACL form to
                                         protected, independently of --root-protected. Without
                                         --evidence-dir the probe's events go to NOTE lines and a
-                                        "probe" JSON line on stdout.
+                                        "probe" JSON line on stdout. The per-object records go to
+                                        the run's record file: FILE.records.jsonl with
+                                        --checkpoint FILE, otherwise
+                                        permissionreset-smb-apply-records-<UTC>.jsonl in the
+                                        current directory, or PATH with --records (--records -
+                                        sends them to stdout, the old behavior). A checkpoint line
+                                        is written only after the records it covers are durable in
+                                        the record file; --resume appends to it after a torn last
+                                        line is cut.
                                         Stops on the first guard failure (G1, G2).
           plan PLAN.json                validate a `build-spec --smb-plan` (or --sacl-plan) file and summarize it.
           version                       print the version.
@@ -191,7 +208,7 @@ static class Cli
         bool orderGiven = false, resume = false, intervalGiven = false;
         int workers = 16;
         double statusInterval = 1;
-        string? probeDir = null, evidenceDir = null, stateDir = null;
+        string? probeDir = null, evidenceDir = null, stateDir = null, records = null;
         var pos = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -216,6 +233,7 @@ static class Cli
             else if (a == "--probe-dir") { if ((probeDir = Value()) is null) return Fail(stderr, "check: --probe-dir needs a directory"); }
             else if (a == "--evidence-dir") { if ((evidenceDir = Value()) is null) return Fail(stderr, "check: --evidence-dir needs a directory"); }
             else if (a == "--state-dir") { if ((stateDir = Value()) is null) return Fail(stderr, "check: --state-dir needs a directory"); }
+            else if (a == "--records") { if ((records = Value()) is null) return Fail(stderr, "check: --records needs a path, or - for stdout"); }
             else if (a == "--status-interval")
             {
                 // A positive decimal number of seconds (run control plan 3): 0.05 lets tests and
@@ -231,6 +249,13 @@ static class Cli
         if (pos.Count != 2) return Fail(stderr, "check: needs PLAN.json and ROOT");
         if (resume && stateDir is null) return Fail(stderr, "check: --resume needs --state-dir");
         if (intervalGiven && stateDir is null) return Fail(stderr, "check: --status-interval needs --state-dir");
+        // One record file per run: with --state-dir it is DIR/records.jsonl, so --records (-
+        // included) is refused. A new run refuses an existing non-empty record file: its lines
+        // belong to another run, and a resume would have to append, which only --state-dir has.
+        if (records is not null && stateDir is not null)
+            return Fail(stderr, "check: --records cannot be used with --state-dir: the state dir's records.jsonl is the run's one record file");
+        if (records is not null && records != "-" && File.Exists(records) && new FileInfo(records).Length > 0)
+            return Fail(stderr, $"check: the record file {records} already exists and is not empty; pass --resume (with --state-dir) or choose another path");
         if (deps is null)
         {
             if (!OperatingSystem.IsWindows()) return Fail(stderr, "check reads descriptors over SMB and runs only on Windows", 1);
@@ -283,21 +308,51 @@ static class Cli
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(consoleStop, deps.Stop);
         RunHooks? hooks = ctl?.Hooks();
 
-        // Records reach stdout through a single-consumer batching writer (RecordWriter): a
-        // WriteLine per object on a redirected Console.Out (synchronized, AutoFlush) is one
-        // syscall per line, and that was the walk's bottleneck on hardware. Batching makes it one
-        // syscall per batch. The output is unchanged: each line whole, followed by NewLine, in
-        // the emit order — the same order records.jsonl gets them (ctl.Record stays synchronous,
-        // so records stay flushed before the checkpoint lines that cover them). With --workers > 1
-        // the emit order across workers was never deterministic.
-        var recordWriter = new RecordWriter(stdout);
+        // The per-object records go to the run's record file through the single-consumer
+        // RecordWriter (one stream Write per batch of up to 1 MiB, instead of one syscall per
+        // line on a redirected Console.Out — that per-line cost was the walk's bottleneck on
+        // hardware). With --state-dir the file is DIR/records.jsonl, a resume appends after its
+        // torn last line is cut. The checkpoint ordering stands on the writer's After markers: a
+        // completed subtree reaches ctl (and so a checkpoint.jsonl line) only after every record
+        // it covers is durably flushed. --records - keeps the old stdout behavior.
+        Stream recordStream;
+        string recordName;
+        try
+        {
+            if (stateDir is not null)
+            {
+                recordName = Path.Combine(stateDir, "records.jsonl");
+                if (resume) RunControlState.TruncateTornTail(recordName);
+                recordStream = deps.OpenRecordsStream(recordName, resume);
+            }
+            else if (records == "-")
+            {
+                recordName = "-";
+                recordStream = deps.RecordsStdout(stdout);
+            }
+            else
+            {
+                recordName = records ?? DefaultRecordsPath("check");
+                DeleteEmptyRecordFile(recordName);
+                recordStream = deps.OpenRecordsStream(recordName, append: false);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (ctl is not null) FinishSegment(ctl, hooks!, 2, canceled: false);
+            return Fail(stderr, $"check: cannot open the record file: {e.Message}");
+        }
+        var recordWriter = deps.MakeRecordWriter(recordStream);
+        err.WriteLine($"check: records: {recordName}");
+        if (hooks?.SubtreeComplete is { } subtreeComplete)
+            hooks.SubtreeComplete = (rel, counts) => recordWriter.After(() => subtreeComplete(rel, counts));
         try
         {
             using var timer = ctl is null ? null : new System.Threading.Timer(_ =>
             {
-                // The tick flushes stdout first, alongside the records/checkpoint flush, so a reader
-                // sees the run's records roughly in step with its status; a flush failure must never
-                // fault the walk any more than a status failure may.
+                // The tick makes the record file durable first, alongside the checkpoint flush, so a
+                // reader sees the run's records roughly in step with its status; a flush failure must
+                // never fault the walk any more than a status failure may.
                 try
                 {
                     recordWriter.Flush();
@@ -319,8 +374,7 @@ static class Cli
             var summary = checker.Run(r =>
             {
                 var line = JsonSerializer.Serialize(r with { Path = FullPath(root, r.Path) }, Json);
-                ctl?.Record(line);          // records.jsonl is the same line as stdout (plan 4.3), kept synchronous
-                recordWriter.Write(line);   // stdout gets it batched; the order is the emit order, as before
+                recordWriter.Write(line);
             }, workers, hooks: hooks, stop: cts.Token);
 
             // Every record must precede the stderr summary and the run's end in time, so the walk's
@@ -484,7 +538,7 @@ static class Cli
         bool rootProtected = false, rootSaclProtected = false, resume = false;
         WriteOrder order = WriteOrder.SaclFirst;
         int workers = 16;
-        string? probeDir = null, checkpointPath = null, evidenceDir = null;
+        string? probeDir = null, checkpointPath = null, evidenceDir = null, records = null;
         var pos = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -504,12 +558,20 @@ static class Cli
             }
             else if (a == "--probe-dir") { if ((probeDir = Value()) is null) return Fail(stderr, "apply: --probe-dir needs a directory"); }
             else if (a == "--checkpoint") { if ((checkpointPath = Value()) is null) return Fail(stderr, "apply: --checkpoint needs a file"); }
+            else if (a == "--records") { if ((records = Value()) is null) return Fail(stderr, "apply: --records needs a path, or - for stdout"); }
             else if (a == "--evidence-dir") { if ((evidenceDir = Value()) is null) return Fail(stderr, "apply: --evidence-dir needs a directory"); }
             else if (a.StartsWith('-')) return Fail(stderr, $"apply: unknown option {a}");
             else pos.Add(a);
         }
         if (pos.Count != 2) return Fail(stderr, "apply: needs PLAN.json and ROOT");
         if (resume && checkpointPath is null) return Fail(stderr, "apply: --resume needs --checkpoint");
+        // The record file: FILE.records.jsonl with --checkpoint FILE, --records PATH's PATH, or a
+        // timestamped default in the current directory (- is stdout, never a file). A new run
+        // refuses an existing non-empty one: its lines belong to another run.
+        string? recordsFile = records == "-" ? null
+            : records ?? (checkpointPath is not null ? checkpointPath + ".records.jsonl" : null);
+        if (recordsFile is not null && !resume && File.Exists(recordsFile) && new FileInfo(recordsFile).Length > 0)
+            return Fail(stderr, $"apply: the record file {recordsFile} already exists and is not empty; pass --resume or choose another path");
         if (deps is null)
         {
             if (!OperatingSystem.IsWindows()) return Fail(stderr, "apply writes descriptors over SMB and runs only on Windows", 1);
@@ -617,10 +679,37 @@ static class Cli
             return 1;
         }
 
-        // As in check, the per-object records reach stdout through the batching RecordWriter (one
-        // syscall per batch instead of per line; same lines, same order, each line whole), while
-        // the evidence shard stays synchronous in the emit call.
-        var recordWriter = new RecordWriter(stdout);
+        // As in check, the per-object records go to the run's record file through the batching
+        // RecordWriter (one stream Write per batch of up to 1 MiB instead of one syscall per
+        // line; same lines, same order, each line whole), while the evidence shard stays
+        // synchronous in the emit call. The checkpoint goes over the writer's After markers: a
+        // done line is persisted only after every record of the directory it covers is durably
+        // flushed, so the checkpoint never leads the records (the hard-kill data loss this
+        // closes). --records - keeps the old stdout behavior.
+        Stream recordStream;
+        string recordName;
+        if (records == "-")
+        {
+            recordName = "-";
+            recordStream = deps.RecordsStdout(stdout);
+        }
+        else
+        {
+            recordName = recordsFile ?? DefaultRecordsPath("apply");
+            try
+            {
+                if (resume) RunControlState.TruncateTornTail(recordName);
+                else DeleteEmptyRecordFile(recordName);
+                recordStream = deps.OpenRecordsStream(recordName, resume);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return Fail(stderr, $"apply: cannot open the record file: {e.Message}");
+            }
+        }
+        var recordWriter = deps.MakeRecordWriter(recordStream);
+        stderr.WriteLine($"apply: records: {recordName}");
+        ICheckpoint? walkCheckpoint = checkpoint is null ? null : new DurableRecordCheckpoint(checkpoint, recordWriter);
         CheckSummary summary;
         try
         {
@@ -629,7 +718,7 @@ static class Cli
                 var path = FullPath(root, r.Path);
                 recordWriter.Write(JsonSerializer.Serialize(r with { Path = path, Before = null, After = null }, Json));
                 evidence?.Record(r, path);
-            }, workers, checkpoint);
+            }, workers, walkCheckpoint);
             // The records must precede the summary (and the evidence manifest) in time, so flush
             // first. A late consumer write failure becomes the same "could not record" stop a
             // throwing WriteLine used to cause inside Checker's emit.
@@ -657,6 +746,18 @@ static class Cli
         return reasons.Count == 0 ? 0 : 1;
     }
 
+    // A leftover empty record file is not another run's data (the parse already refused a
+    // non-empty one): remove it so the CreateNew open of a new run succeeds.
+    static void DeleteEmptyRecordFile(string path)
+    {
+        if (File.Exists(path) && new FileInfo(path).Length == 0) File.Delete(path);
+    }
+
+    // DefaultRecordsPath is the record file of a run with neither a state dir / checkpoint nor
+    // --records: a UTC-timestamped name in the current directory.
+    internal static string DefaultRecordsPath(string cmd) =>
+        $"permissionreset-smb-{cmd}-records-{DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture)}.jsonl";
+
     static int PlanCmd(string[] args, TextWriter stdout, TextWriter stderr)
     {
         if (args.Length != 1) return Fail(stderr, "plan: needs exactly one PLAN.json");
@@ -673,6 +774,22 @@ static class Cli
     }
 }
 
+// DurableRecordCheckpoint is the ICheckpoint the walk sees on apply: a done line goes over the
+// record writer's After marker, so it is persisted only after every record of the directory it
+// covers is written and durably flushed (the checkpoint follows the records, never leads them).
+// The other members pass straight through synchronously on the caller's thread: IsDone and
+// TryGetCompareSacl are reads, and RecordCompareSacl must land before the directory's first write
+// (smb/DESIGN-sacl-write.md 7.2), which an ordered marker could not promise. The writer thread is
+// then the only writer of the inner checkpoint's done lines; it holds no other lock while it
+// takes the checkpoint's.
+sealed class DurableRecordCheckpoint(ICheckpoint inner, RecordWriter writer) : ICheckpoint
+{
+    public bool IsDone(string rel) => inner.IsDone(rel);
+    public void Done(string rel) => writer.After(() => inner.Done(rel));
+    public bool TryGetCompareSacl(string rel, out IReadOnlyList<Ace> sacl) => inner.TryGetCompareSacl(rel, out sacl);
+    public void RecordCompareSacl(string rel, IReadOnlyList<Ace> sacl) => inner.RecordCompareSacl(rel, sacl);
+}
+
 // On a read, sacl_read records whether the SACL was requested: with --no-sacl an absent SACL means
 // "not read", not "empty". On a failure there is no descriptor and no sacl_read; error says which
 // step failed and why, and win32_error carries the Win32 code when there is one.
@@ -685,9 +802,27 @@ sealed record InspectLine(string Path, Descriptor? Descriptor, bool? SaclRead, s
 // (plan 4.1, 5.2); their defaults are the real values, so tests on any OS are stable.
 sealed record CheckDeps(Action<string> EnablePrivilege, Func<string, IWritableTree> Tree, Func<string, string?> Resolve,
     Action<string>? Disable = null, CancellationToken Stop = default,
-    Func<int, DateTime, bool>? Alive = null, Func<string>? Identity = null, Func<bool>? Elevated = null)
+    Func<int, DateTime, bool>? Alive = null, Func<string>? Identity = null, Func<bool>? Elevated = null,
+    Func<string, bool, Stream>? OpenRecords = null, Func<Stream>? Stdout = null,
+    Func<Stream, RecordWriter>? Writer = null)
 {
     public void DisablePrivilege(string name) => Disable?.Invoke(name);
+
+    // MakeRecordWriter builds the run's record writer; tests pass Writer to shrink the queue and
+    // the byte batch, so a small tree still exercises many stream writes.
+    public RecordWriter MakeRecordWriter(Stream stream) => Writer?.Invoke(stream) ?? new RecordWriter(stream);
+
+    // OpenRecordsStream opens the record file: the real file is a FileStream with a 1 MiB buffer
+    // (append on a resume, else CreateNew — the CLI refused an existing non-empty file at parse).
+    // Tests pass OpenRecords to inject slow, observing or failing streams.
+    public Stream OpenRecordsStream(string path, bool append) =>
+        OpenRecords?.Invoke(path, append)
+        ?? new FileStream(path, append ? FileMode.Append : FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1 << 20);
+
+    // RecordsStdout is the stream behind "--records -": the real raw stdout with a 1 MiB buffer
+    // (its flush is a plain Flush, no fsync); tests get an adapter to the TextWriter they passed.
+    public Stream RecordsStdout(TextWriter stdout) =>
+        Stdout?.Invoke() ?? new TextWriterStream(stdout);
 
     public string UserIdentity() => Identity?.Invoke() ?? $"{Environment.UserDomainName}\\{Environment.UserName}";
 
@@ -711,5 +846,5 @@ sealed record CheckDeps(Action<string> EnablePrivilege, Func<string, IWritableTr
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static CheckDeps Windows() => new(Win32Security.EnablePrivilege, root => new Win32Tree(root), Win32Tree.Resolve, Win32Security.DisablePrivilege,
-        Elevated: Win32Security.IsElevated);
+        Elevated: Win32Security.IsElevated, Stdout: () => new BufferedStream(Console.OpenStandardOutput(), 1 << 20));
 }

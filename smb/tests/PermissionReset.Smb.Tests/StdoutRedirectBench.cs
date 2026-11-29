@@ -4,42 +4,51 @@ using PermissionReset.Smb.Core;
 
 namespace PermissionReset.Smb.Tests;
 
-// Wall-clock measure of the check walk's stdout path (the RecordWriter change) with stdout
-// redirected to a file. Not part of the suite: skipped unless PERMISSIONRESET_SMB_BENCH_STDOUT
-// names a report file. The sink mimics Console.Out redirected to a file — synchronized,
-// AutoFlush — where one WriteLine per record costs one syscall per record. Check runs against a
-// fast custom ITree (shared descriptor bytes, precomputed listings; FakeTree's children scan is
-// quadratic at this size), --workers 16; the report is the best of 3 runs plus the output file's
-// line count, which must equal the object count.
-//
-// A second gated test (PERMISSIONRESET_SMB_BENCH_STDOUT_SLOW) repeats the measure with a sink
-// whose Flush costs ~1 ms — the measured Windows per-syscall cost on hardware — flushes after
-// every Write/WriteLine (AutoFlush-equivalent) and is wrapped synchronized. Over the old per-line
-// WriteLine code that is one ~1 ms flush per record; the RecordWriter batches, so it pays one
-// slow flush per batch. The tree is ~19k objects so the old code still finishes promptly.
+// Wall-clock measure of the record-file path (the RecordWriter change) that replaced the
+// per-object stdout: check --workers 16 --state-dir with the record stream injected by the
+// OpenRecords seam, a wrapper over the real record file that counts Write calls and durable flush
+// calls (Flush, the writer's durable flush on a non-FileStream), sleeping ~1 ms per durable flush
+// and ~0.05 ms per Write — the measured Windows per-syscall costs on hardware. Not part of the
+// suite: skipped unless PERMISSIONRESET_SMB_BENCH_RECORDS names a report file, to which each run
+// appends one line. The point the numbers show: durable flushes scale with checkpoints and
+// batches, not with objects. The old per-line stdout variant this is compared against runs from
+// the pre-change worktrees (the OldConsoleBench copy).
 public sealed class StdoutRedirectBench
 {
-    // SlowFlushWriter charges ~1 ms per Flush and flushes after every write call, the way a
-    // redirected AutoFlush stream flushes after every Write/WriteLine on Windows hardware.
-    sealed class SlowFlushWriter(TextWriter inner) : TextWriter
+    // SlowCountStream forwards to the real record file, counts Write calls and durable flush
+    // calls, and charges ~0.05 ms per Write and ~1 ms per durable flush.
+    public sealed class SlowCountStream(FileStream inner) : Stream
     {
-        public override Encoding Encoding => inner.Encoding;
+        public long Writes, DurableFlushes;
 
-        static void Millisecond()
+        static void SleepMs(double ms)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (clock.Elapsed.TotalMilliseconds < 1) Thread.SpinWait(100);
+            while (clock.Elapsed.TotalMilliseconds < ms) Thread.SpinWait(100);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            inner.Write(buffer, offset, count);
+            Writes++;
+            SleepMs(0.05);
         }
 
         public override void Flush()
         {
-            Millisecond();
-            inner.Flush();
+            DurableFlushes++;
+            SleepMs(1);
+            inner.Flush(flushToDisk: true);
         }
 
-        public override void Write(char value) { inner.Write(value); Flush(); }
-        public override void Write(string? value) { if (value is not null) inner.Write(value); Flush(); }
-        public override void WriteLine(string? value) { inner.Write(value); inner.Write(NewLine); Flush(); }
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     sealed class MeasureTree(byte[] rootDesc, byte[] dirDesc, byte[] fileDesc,
@@ -59,7 +68,7 @@ public sealed class StdoutRedirectBench
     }
 
     // Two directory levels of fan x fan, fan files in every directory, all right under the usual
-    // plan. fan 62 is ~246k objects; fan 26 is ~19k (the slow-sink variant's tree).
+    // plan. fan 38 is ~57k objects.
     static MeasureTree BigTree(int fan, out long objects)
     {
         byte[] u = DescriptorTests.SidBytes(5, 21, 1, 2, 3, 1001), a = DescriptorTests.SidBytes(5, 21, 1, 2, 3, 1002);
@@ -103,66 +112,40 @@ public sealed class StdoutRedirectBench
     }
 
     [Fact]
-    public void BenchStdoutRedirect()
+    public void BenchRecordFile()
     {
-        // The sink Windows hardware showed Console.Out redirected to a file to be: synchronized,
-        // AutoFlush, UTF-8.
-        RunBench("PERMISSIONRESET_SMB_BENCH_STDOUT", 62, "synchronized, AutoFlush, UTF-8 no BOM",
-            outFile => new FileStream(outFile, FileMode.Create, FileAccess.Write, FileShare.Read),
-            fs => TextWriter.Synchronized(new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true }));
-    }
-
-    [Fact]
-    public void BenchStdoutRedirectSlowFlush()
-    {
-        RunBench("PERMISSIONRESET_SMB_BENCH_STDOUT_SLOW", 26, "synchronized, flush after every write, ~1 ms per flush, UTF-8 no BOM",
-            outFile => new FileStream(outFile, FileMode.Create, FileAccess.Write, FileShare.Read),
-            fs => TextWriter.Synchronized(new SlowFlushWriter(new StreamWriter(fs, new UTF8Encoding(false)))));
-    }
-
-    // RunBench runs check --workers 16 against the fan-built tree three times over a freshly
-    // wrapped sink and writes the report: objects, the three wall seconds, the best and its
-    // objects/s, and the output file's line count, which must equal the object count.
-    static void RunBench(string envVar, int fan, string sinkDescription,
-        Func<string, Stream> openOut, Func<Stream, TextWriter> wrap)
-    {
-        if (Environment.GetEnvironmentVariable(envVar) is not { Length: > 0 } report) return;
-        var plan = Path.Combine(Path.GetTempPath(), $"smbplan-stdoutbench-{Guid.NewGuid():N}.json");
-        var outFile = Path.Combine(Path.GetTempPath(), $"smbstdoutbench-{Guid.NewGuid():N}.jsonl");
+        if (Environment.GetEnvironmentVariable("PERMISSIONRESET_SMB_BENCH_RECORDS") is not { Length: > 0 } report) return;
+        var plan = Path.Combine(Path.GetTempPath(), $"smbplan-recordsbench-{Guid.NewGuid():N}.json");
+        var dir = Path.Combine(Path.GetTempPath(), $"smbrecordsbench-{Guid.NewGuid():N}");
         try
         {
             File.WriteAllText(plan, JsonSerializer.Serialize(CheckerTests.Usual));
-            var tree = BigTree(fan, out long objects);
+            var tree = BigTree(38, out long objects);
+            SlowCountStream? sink = null;
             var deps = new CheckDeps(_ => { }, _ => tree, _ => null,
+                OpenRecords: (_, _) => sink = new SlowCountStream(new FileStream(
+                    Path.Combine(Directory.CreateDirectory(dir).FullName, "records.jsonl"),
+                    FileMode.CreateNew, FileAccess.Write, FileShare.Read)),
                 Identity: () => @"TESTDOMAIN\testuser", Elevated: () => false);
-            var best = double.MaxValue;
-            var seconds = new List<double>();
-            for (int i = 0; i < 3; i++)
-            {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                int code;
-                using (var fs = openOut(outFile))
-                {
-                    var stdout = wrap(fs);
-                    code = Cli.Run(["check", "--workers", "16", plan, "R"], stdout, TextWriter.Null, check: deps);
-                    stdout.Flush();
-                }
-                var s = clock.Elapsed.TotalSeconds;
-                Assert.Equal(0, code);
-                var lines = File.ReadLines(outFile).Count();
-                Assert.Equal(objects, lines);
-                seconds.Add(s);
-                if (s < best) best = s;
-            }
-            File.WriteAllText(report,
-                $"objects {objects:N0}, check --workers 16, stdout redirected ({sinkDescription})\n" +
-                $"runs (s): {string.Join(", ", seconds.Select(s => s.ToString("N2")))}\n" +
-                $"best {best:N2} s = {objects / best:N0} objects/s; output lines {objects:N0} (must equal objects)\n");
+
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var code = Cli.Run(["check", "--workers", "16", "--state-dir", dir, plan, "R"], TextWriter.Null, TextWriter.Null, check: deps);
+            var s = clock.Elapsed.TotalSeconds;
+            Assert.Equal(0, code);
+            Assert.NotNull(sink);
+
+            var records = File.ReadLines(Path.Combine(dir, "records.jsonl")).Count();
+            var doneLines = File.ReadLines(Path.Combine(dir, "checkpoint.jsonl")).Count();
+            Assert.Equal(objects, records);
+            File.AppendAllText(report,
+                $"objects {objects:N0}, check --workers 16 --state-dir, record file (~0.05 ms/Write, ~1 ms/durable flush)\n" +
+                $"wall {s:N2} s = {objects / s:N0} objects/s; records {records:N0}; " +
+                $"stream Writes {sink.Writes:N0}; durable flushes {sink.DurableFlushes:N0}; checkpoint done lines {doneLines:N0}\n");
         }
         finally
         {
             File.Delete(plan);
-            File.Delete(outFile);
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
 }
