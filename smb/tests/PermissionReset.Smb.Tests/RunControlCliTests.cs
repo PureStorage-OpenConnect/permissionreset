@@ -186,7 +186,7 @@ public sealed class RunControlCliTests : IDisposable
     {
         var tree = FlatTree(10, 5);
         var cts = StopAfterReads(tree, 1);
-        var (code, _, err) = RunCli(tree, Deps(tree, cts.Token), PlanFile(Usual), "R");
+        var (code, _, err) = RunCli(tree, Deps(tree, cts.Token), "--records", "-", PlanFile(Usual), "R");
         Assert.Equal(3, code);
         Assert.Contains("check: stopped; nothing to resume (no --state-dir)", err);
         // A requested stop is not a failure: the directories it left are not "could not be read".
@@ -210,40 +210,41 @@ public sealed class RunControlCliTests : IDisposable
         // --workers 1: the stop-after-N-reads hook is deterministic only when one worker reads.
         var one = RunCli(baseTree, Deps(baseTree), "--workers", "1", "--state-dir", baseDir, plan, "R");
         Assert.Equal(0, one.Code);
+        var oneRecords = File.ReadAllText(Path.Combine(baseDir, "records.jsonl"));
 
         var tree = FlatTree(dirs, filesPer);
         var dir = FreshDir();
         var cts = StopAfterReads(tree, stopAfter);
         var seg1 = RunCli(tree, Deps(tree, cts.Token), "--workers", "1", "--state-dir", dir, "--status-interval", "0.05", plan, "R");
+        var recordsPath = Path.Combine(dir, "records.jsonl");
         if (seg1.Code == 0)
         {
             // The stop landed after the walk had already reached everything: a completed run,
             // nothing to resume (and --resume is refused on it).
             Assert.Equal("completed", RunDoc(dir).GetProperty("state").GetString());
-            Assert.Equal(one.Out, seg1.Out);
+            Assert.Equal(oneRecords, File.ReadAllText(recordsPath));
             Assert.Equal(2, RunCli(tree, Deps(tree), "--state-dir", dir, "--resume", plan, "R").Code);
             return;
         }
         Assert.Equal(3, seg1.Code);
         Assert.Contains($"check: stopped; resume with --resume --state-dir {dir}", seg1.Err);
         Assert.Equal("stopped", RunDoc(dir).GetProperty("state").GetString());
+        var seg1Lines = File.ReadAllLines(recordsPath);
 
         var resume = RunCli(tree, Deps(tree), "--workers", "1", "--state-dir", dir, "--resume", "--status-interval", "0.05", plan, "R");
         Assert.Equal(0, resume.Code);
 
         // Last record per path across both segments equals the single run's records (plan 7.2).
-        Assert.Equal(LastRecords(one.Out), LastRecords(seg1.Out, resume.Out));
+        var lines = File.ReadAllLines(recordsPath);
+        Assert.True(lines.Length > seg1Lines.Length, "the resume appended its segment's records");
+        Assert.Equal(seg1Lines, lines.Take(seg1Lines.Length).ToArray());   // append-only
+        Assert.Equal(LastRecords(oneRecords), LastRecords(string.Join('\n', lines)));
 
         // The final counts equal the single run's, as printed and as status.json reports them.
         Assert.Equal(SummaryLine(one.Err), SummaryLine(resume.Err));
         Assert.Equal(TotalObjects(dirs, filesPer), StatusDoc(dir).GetProperty("objects").GetInt64());
         Assert.Equal(Counts(StatusDoc(baseDir), "outcomes"), Counts(StatusDoc(dir), "outcomes"));
         Assert.Equal(Counts(StatusDoc(baseDir), "forms"), Counts(StatusDoc(dir), "forms"));
-
-        // records.jsonl is exactly the concatenated stdout of both segments.
-        var lines = File.ReadAllLines(Path.Combine(dir, "records.jsonl"));
-        Assert.Equal(seg1.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Concat(resume.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)), lines);
     }
 
     [Fact]
@@ -252,7 +253,7 @@ public sealed class RunControlCliTests : IDisposable
         const int dirs = 12, filesPer = 2;
         var plan = PlanFile(Usual);
         var baseTree = FlatTree(dirs, filesPer);
-        var one = RunCli(baseTree, Deps(baseTree), plan, "R");
+        var one = RunCli(baseTree, Deps(baseTree), "--records", "-", plan, "R");
         Assert.Equal(0, one.Code);
 
         var tree = FlatTree(dirs, filesPer);
@@ -265,7 +266,7 @@ public sealed class RunControlCliTests : IDisposable
         Assert.Equal(3, seg2.Code);
         var seg3 = RunCli(tree, Deps(tree), "--state-dir", dir, "--resume", plan, "R");
         Assert.Equal(0, seg3.Code);
-        Assert.Equal(LastRecords(one.Out), LastRecords(seg1.Out, seg2.Out, seg3.Out));
+        Assert.Equal(LastRecords(one.Out), LastRecords(File.ReadAllText(Path.Combine(dir, "records.jsonl"))));
         Assert.Equal(SummaryLine(one.Err), SummaryLine(seg3.Err));
         var run = RunDoc(dir);
         Assert.Equal(3, run.GetProperty("segments").GetArrayLength());
@@ -278,7 +279,7 @@ public sealed class RunControlCliTests : IDisposable
         const int dirs = 12, filesPer = 5;
         var plan = PlanFile(Usual);
         var baseTree = FlatTree(dirs, filesPer);
-        var one = RunCli(baseTree, Deps(baseTree), plan, "R");
+        var one = RunCli(baseTree, Deps(baseTree), "--records", "-", plan, "R");
         Assert.Equal(0, one.Code);
 
         var tree = FlatTree(dirs, filesPer);
@@ -288,7 +289,7 @@ public sealed class RunControlCliTests : IDisposable
         Assert.Equal(3, seg1.Code);
         var resume = RunCli(tree, Deps(tree), "--workers", "4", "--state-dir", dir, "--resume", plan, "R");
         Assert.Equal(0, resume.Code);
-        Assert.Equal(LastRecords(one.Out), LastRecords(seg1.Out, resume.Out));
+        Assert.Equal(LastRecords(one.Out), LastRecords(File.ReadAllText(Path.Combine(dir, "records.jsonl"))));
         Assert.Equal(SummaryLine(one.Err), SummaryLine(resume.Err));
     }
 
@@ -355,6 +356,97 @@ public sealed class RunControlCliTests : IDisposable
         var (code, _, err) = RunCli(tree, Deps(tree), "--state-dir", dir, "--resume", plan, "R");
         Assert.Equal(2, code);
         Assert.Contains("already completed", err);
+    }
+
+    // ---- a hard kill's torn last line (win01-lab scenario 3 on f0a888e) --------------------------
+
+    // A hard kill (no Finish) can leave records.jsonl and checkpoint.jsonl ending mid-line: the
+    // StreamWriter flushed part of a line when its buffer filled. The resume must cut that tail
+    // back before it appends, or its first line is glued onto the torn one and both are lost as
+    // one invalid JSON line. Here the kill is simulated on a stopped segment: run.json is put
+    // back to a running segment whose process is gone, and half a line is left on each file.
+    [Fact]
+    public void ResumeAfterAHardKillDropsTheTornLineAndKeepsEveryLineValid()
+    {
+        const int dirs = 33, filesPer = 2;
+        var plan = PlanFile(Usual);
+
+        var baseTree = FlatTree(dirs, filesPer);
+        var baseDir = FreshDir();
+        var one = RunCli(baseTree, Deps(baseTree), "--workers", "1", "--state-dir", baseDir, plan, "R");
+        Assert.Equal(0, one.Code);
+        var oneRecords = File.ReadAllText(Path.Combine(baseDir, "records.jsonl"));
+
+        var tree = FlatTree(dirs, filesPer);
+        var dir = FreshDir();
+        var seg1 = RunCli(tree, Deps(tree, StopAfterReads(tree, 34).Token), "--workers", "1", "--state-dir", dir,
+            "--status-interval", "0.05", plan, "R");
+        Assert.Equal(3, seg1.Code);
+
+        // The kill: the segment never closed (no end, state running) and its process is gone.
+        var runPath = Path.Combine(dir, "run.json");
+        var m = JsonSerializer.Deserialize<RunManifest>(File.ReadAllText(runPath), Cli.Json)!;
+        m.Segments[^1] = m.Segments[^1] with { Ended = null, End = null, Exit = null };
+        File.WriteAllText(runPath, JsonSerializer.Serialize(m with { State = "running" }, Cli.Json));
+        var recordsPath = Path.Combine(dir, "records.jsonl");
+        var checkpointPath = Path.Combine(dir, "checkpoint.jsonl");
+        var seg1Lines = File.ReadAllLines(recordsPath);
+        var checkpointLines = File.ReadAllLines(checkpointPath);
+        Assert.NotEmpty(seg1Lines);
+        File.AppendAllText(recordsPath, seg1Lines[^1][..(seg1Lines[^1].Length / 2)]);
+        File.AppendAllText(checkpointPath, "{\"dir\":\"d3");
+
+        var resume = RunCli(tree, Deps(tree, alive: (_, _) => false), "--workers", "1", "--state-dir", dir, "--resume",
+            "--status-interval", "0.05", plan, "R");
+        Assert.Equal(0, resume.Code);
+
+        // Every line of both files parses; the torn halves are gone and nothing else is. The first
+        // segment's lines lead the file, and the resume appended its own.
+        var lines = File.ReadAllLines(recordsPath);
+        foreach (var l in lines) { using var _ = JsonDocument.Parse(l); }
+        foreach (var l in File.ReadAllLines(checkpointPath)) { using var _ = JsonDocument.Parse(l); }
+        Assert.Equal(seg1Lines, lines.Take(seg1Lines.Length).ToArray());
+        Assert.True(lines.Length > seg1Lines.Length, "the resume appended its segment's records");
+        Assert.Equal(checkpointLines, File.ReadAllLines(checkpointPath).Take(checkpointLines.Length));
+
+        // And the run still equals one uninterrupted run (plan 7.2).
+        Assert.Equal(LastRecords(oneRecords), LastRecords(string.Join('\n', lines)));
+        Assert.Equal(SummaryLine(one.Err), SummaryLine(resume.Err));
+        Assert.Equal(TotalObjects(dirs, filesPer), StatusDoc(dir).GetProperty("objects").GetInt64());
+    }
+
+    // TruncateTornTail on its own: a clean file is untouched, a torn tail is cut back to the last
+    // '\n' even when the tail is longer than one 4 KiB scan block, and a file with no '\n' at all
+    // (killed during its first line) is emptied.
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("{\"a\":1}\n", "{\"a\":1}\n")]
+    [InlineData("{\"a\":1}\n{\"b\":", "{\"a\":1}\n")]
+    [InlineData("{\"a\":1}\n{\"b\":2}\n{", "{\"a\":1}\n{\"b\":2}\n")]
+    [InlineData("{\"torn", "")]
+    [InlineData("{\"a\":1}\r\n{\"b", "{\"a\":1}\r\n")]
+    public void TruncateTornTailCutsBackToTheLastNewline(string before, string after)
+    {
+        var d = FreshDir();
+        Directory.CreateDirectory(d);
+        var p = Path.Combine(d, "f.jsonl");
+        File.WriteAllText(p, before);
+        RunControlState.TruncateTornTail(p);
+        Assert.Equal(after, File.ReadAllText(p));
+    }
+
+    [Fact]
+    public void TruncateTornTailScansPastOneBlockAndToleratesAMissingFile()
+    {
+        var d = FreshDir();
+        Directory.CreateDirectory(d);
+        var p = Path.Combine(d, "f.jsonl");
+        RunControlState.TruncateTornTail(p);   // missing: nothing to do, nothing created
+        Assert.False(File.Exists(p));
+        var head = "{\"a\":1}\n";
+        File.WriteAllText(p, head + new string('x', 10_000));
+        RunControlState.TruncateTornTail(p);
+        Assert.Equal(head, File.ReadAllText(p));
     }
 
     // ---- atomic files (plan 7.5) -----------------------------------------------------------------
@@ -457,11 +549,11 @@ public sealed class RunControlCliTests : IDisposable
 
         tree.ListFails.Clear();
         var oneTree = new FakeTree(objs.Select(kv => KeyValuePair.Create(kv.Key, kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value));
-        var one = RunCli(oneTree, Deps(oneTree), plan, "R");
-        var (code2, out2, err2) = RunCli(tree, Deps(tree), "--state-dir", dir, "--resume", plan, "R");
+        var one = RunCli(oneTree, Deps(oneTree), "--records", "-", plan, "R");
+        var (code2, _, err2) = RunCli(tree, Deps(tree), "--state-dir", dir, "--resume", plan, "R");
         Assert.Equal(0, code2);
         // FullPath joins with the platform's separator for a bare root, so match on the parsed path.
-        Assert.Contains(out2.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+        Assert.Contains(File.ReadAllLines(Path.Combine(dir, "records.jsonl")),
             l => { using var d = JsonDocument.Parse(l); return d.RootElement.GetProperty("path").GetString()!.Replace('\\', '/').EndsWith("locked/g.txt", StringComparison.Ordinal); });
         // records.jsonl holds both segments; the last record per path equals the one-shot run.
         Assert.Equal(LastRecords(one.Out), LastRecords(File.ReadAllText(Path.Combine(dir, "records.jsonl"))));
@@ -491,7 +583,7 @@ public sealed class RunControlCliTests : IDisposable
         Assert.Equal("stopped", RunDoc(dir).GetProperty("state").GetString());
 
         var baseTree = FlatTree(dirs, filesPer);
-        var one = RunCli(baseTree, Deps(baseTree), plan, "R");
+        var one = RunCli(baseTree, Deps(baseTree), "--records", "-", plan, "R");
         var tree2 = FlatTree(dirs, filesPer);
         var seg2 = RunCli(tree2, Deps(tree2), "--workers", "1", "--state-dir", dir, "--resume", "--status-interval", "0.05", plan, "R");
         Assert.Equal(0, seg2.Code);

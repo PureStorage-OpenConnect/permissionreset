@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- permissionreset-smb `--records PATH` on `check` and `apply` chooses the run's record file
+  (`--records -` puts the per-object records on stdout, the previous behavior).
 - `--restore-from REF TARGET` restores each object's raw NFSv4 ACL from a reference tree (usually a
   snapshot) onto the same relative path, byte for byte and only where it differs, with dry run,
   `--validate`, checkpoint and evidence (#56, `docs/design-acl-restore.md`). Linux, kernel
@@ -22,6 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- permissionreset-smb: `check`'s and `apply`'s per-object JSON records no longer go to stdout; they
+  go to the run's record file (with `check --state-dir`, `records.jsonl` in it; with `apply
+  --checkpoint FILE`, `FILE.records.jsonl`; otherwise `permissionreset-smb-<check|apply>-records-<UTC
+  timestamp>.jsonl` in the current directory). One writer thread batches the records (1 MiB
+  batches, one stream write per batch) and flushes durably, and a checkpoint entry is written only
+  after the records it covers are durable in the record file — a fix for the hardware finding that
+  a hard kill lost queued records for directories the checkpoint already marked done. A `--resume`
+  appends to the record file after cutting a torn last line. A non-resume run refuses an existing
+  non-empty record file (exit 2).
 - The snapshot runbook and the getting-started guide describe putting back one subtree's ACLs
   (or the whole subtree) from the file system's `.snapshot` directory, for targets on a file
   system that holds other data. Before, the only restore they described rolled back the whole
