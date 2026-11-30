@@ -316,12 +316,15 @@ rule names an owner or a group, the object's DACL write call sets them together 
 There is no owner-only or group-only write, so `--write-order` (4.2) orders that DACL call, owner
 and group included, against the SACL call.
 
-A combined `DACL|SACL` call saves one round trip on objects that need both. How the array treats
-a combined write is **UNVERIFIED** (Q-SACL-COMBINED), yet it is now apply's default: each two-part
-object goes out as one such write, a NOTE before the first write says it is unqualified, and
-`--no-combined-write` selects the two-call path the rest of this section describes. The default
-changes how phase 3 writes, not what is known: the combined write stays open until the lab run
-answers Q-SACL-COMBINED.
+A combined `DACL|SACL` call saves one round trip on objects that need both. Q-SACL-COMBINED is
+**resolved for default-on** (Robert's decision, #105): each two-part object goes out as one such
+write, and `--no-combined-write` selects the two-call path the rest of this section describes. The
+lab runs behind it, on FlashArray over SMB: at `24345f4` (rebased, the same code path) read-back was
+byte-identical to the two-call path on 480 of 480 objects, `--validate` passed 8 of 8, and kill plus
+resume lost no records; at `cadb7d5` a smoke run of the default gave the same read-back and
+`--validate` result, and the opt-out matched the pre-#103 behavior. Still **open**: the
+encode-fallback path (a part or descriptor that fails to encode falls back to two calls) and a
+non-default `--write-order` are unverified on hardware.
 
 ### 4.2 Order when both parts differ
 
@@ -674,7 +677,7 @@ the records in section 1 settle. **Blocks** is what stays blocked until the open
 | Q-SACL-SCOPE | Does a parent SACL change reach excluded subtrees and `Keep` subtrees under it? | **Answered for what is stored** (K15): excluded and left objects show the parent's inheritable ACEs. Open: nothing for the design; the operator docs state it. | nothing |
 | Q-SACL-OPAQUE | Does FlashArray store mandatory label, resource attribute or scoped policy ACEs over SMB? | **Partly answered** (K13): object and callback ACEs are dropped on write. Open: the three K8 types. | whether 4.5's refusal can fire in practice |
 | Q-SACL-SIZE | The largest SACL and the largest combined descriptor the array accepts. Is an over-size write refused cleanly, with both ACLs unchanged? | **Partly answered** (phase 3 qualification): the limit is 65,536 bytes of self-relative descriptor per write, so 65,516 bytes of ACL in a SACL-only write; ACLs of 65,520-65,532 bytes, which a 65,535-per-ACL check passed, are refused with error 87. The encoder now checks the descriptor (4.5). Open: whether both ACLs are unchanged after the refusal. | the error path |
-| Q-SACL-COMBINED | Is one `DACL\|SACL` write equivalent to two single-part writes, including when it fails? | open | apply's default: each two-part object goes out as one `DACL\|SACL` write (unqualified on hardware; `--no-combined-write` selects the two-write path). The lab run that answers it decides whether the default stays |
+| Q-SACL-COMBINED | Is one `DACL\|SACL` write equivalent to two single-part writes, including when it fails? | resolved for default-on | apply's default (#105): each two-part object goes out as one `DACL\|SACL` write; `--no-combined-write` selects the two-write path. Lab runs on FlashArray over SMB (`24345f4` rebased, `cadb7d5`): read-back byte-identical to two calls on 480 of 480 objects, `--validate` passed. Still open: the encode-fallback path and a non-default `--write-order` are unverified on hardware |
 
 Q-OWN (design section 7) also gates the creator SIDs in `sacl:`, which stay refused until it is
 answered.

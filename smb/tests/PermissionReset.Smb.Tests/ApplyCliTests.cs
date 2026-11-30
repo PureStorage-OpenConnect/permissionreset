@@ -387,7 +387,7 @@ public sealed class ApplyCliTests : IDisposable
     public void DefaultApplyWritesTheTwoPartsInOneCombinedWriteAndPrintsTheNoteOnce()
     {
         // The default is the combined write: one Write with both parts, one "dacl,sacl" record,
-        // write_mode combined in the manifest, and the unqualified-on-hardware NOTE once, before
+        // write_mode combined in the manifest, and the combined-write NOTE once, before
         // any write. --no-combined-write is what the NOTE names as the two-write path.
         const string note = "NOTE: each two-part object's DACL and SACL go in one combined write";
         int Notes(Result r) => r.Err.Split('\n').Count(l => l.Contains(note));
@@ -396,8 +396,8 @@ public sealed class ApplyCliTests : IDisposable
         var r = Run(tree, "apply", "--evidence-dir", ev, PlanFile(AuditedPlan()), "R");
         Assert.Equal(0, r.Code);
         Assert.Equal(1, Notes(r));
-        Assert.Contains("unqualified on hardware", r.Err);
-        Assert.Contains("Q-SACL-COMBINED", r.Err);
+        Assert.Contains("(the default)", r.Err);
+        Assert.DoesNotContain("unqualified", r.Err);
         Assert.Contains("--no-combined-write selects the two-write path", r.Err);
         var w = Assert.Single(tree.Writes, w => w.Rel == "x.txt");
         Assert.Equal(SecurityInformation.Dacl | SecurityInformation.Sacl,
