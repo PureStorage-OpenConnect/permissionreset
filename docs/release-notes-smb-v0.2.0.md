@@ -1,4 +1,4 @@
-# permissionreset-smb v0.2.0: draft release notes and change list
+# permissionreset-smb v0.2.0: release notes and change list
 
 Status: **DRAFT. No release is cut, no tag exists, nothing is published.** This is release prep
 on public `main` @ `925e927`. Implementation is done for the items below. **Lab qualification of
@@ -14,7 +14,7 @@ implications. Fill the `TBD` cells from the qualification of the exact tagged as
 | | |
 |---|---|
 | Base | `smb-v0.1.0` (tag on `959c505`) |
-| Candidate revision | public `main` @ `925e927` plus the version bump (section 5, item 1) |
+| Candidate revision | public `main` @ `925e927` plus the version bump to `0.2.0` (section 5, item 1; done in #102) |
 | Not in the candidate | nothing known: #101 is closed as superseded by #104, which carries its fix (section 3) |
 | Release workflow | `.github/workflows/release-smb.yml`, tag `smb-v0.2.0`, draft release only |
 
@@ -88,9 +88,9 @@ need their own run before they are called qualified.
 
 ## 5. Before a tag (decisions for the maintainers)
 
-1. **Version bump.** `smb/Directory.Build.props` is still `<Version>0.1.0</Version>`. `pack.ps1`
-   refuses a tag whose X.Y.Z differs, so a bump to `0.2.0` is a commit before the tag. It changes
-   the binary, so the checksums in section 6 will change.
+1. **Version bump: done in #102.** `smb/Directory.Build.props` is `<Version>0.2.0</Version>`.
+   `pack.ps1` refuses a tag whose X.Y.Z differs. The bump changes the binary, so the section 6
+   checksums are from the bumped head.
 2. **Combined write as the default.** Q-SACL-COMBINED is resolved for default-on by Robert's
    decision, on the lab results in section 2. Update `smb/DESIGN-sacl-write.md` if it still lists the
    question as open. The release text names `--no-combined-write` as the opt-out and lists the
@@ -145,7 +145,7 @@ the tag workflow creates, and the qualification must run on those.
 
 ## 8. Compatibility and upgrade implications
 
-- `version` output changes from `permissionreset-smb 0.1.0` to `permissionreset-smb 0.1.0 (.NET 10.0.15)`
+- `version` output changes from `permissionreset-smb 0.1.0` to `permissionreset-smb 0.2.0 (.NET 10.0.15)`
   form. A script that matches the old line exactly breaks. I found none in the repository.
 - The exe is about 8% larger than the .NET 8 build (this section's sizes: zip 33.2 MB against 30.6 MB at `54c96b7`).
 - **Per-object records move off stdout (#104).** A script that reads `check` or `apply` records from

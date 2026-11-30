@@ -200,4 +200,4 @@ The release exe carries its own .NET runtime (.NET 10 LTS, supported until 2028-
 Update and Microsoft Update never patch it. A release is rebuilt with the patched SDK for each .NET
 security release that applies to the code paths this tool uses, and published as a new patch
 version. `permissionreset-smb version` prints the runtime it carries, for example
-`permissionreset-smb 0.1.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
+`permissionreset-smb 0.2.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
