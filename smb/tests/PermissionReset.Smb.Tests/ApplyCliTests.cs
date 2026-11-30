@@ -431,6 +431,24 @@ public sealed class ApplyCliTests : IDisposable
         Assert.DoesNotContain("--write-order", r.Err);
     }
 
+    [Fact]
+    public void CombinedWriteRecordsGoToTheRecordsFileLikeTheSplitWriteOnes()
+    {
+        // #104's record file and --combined-write together: the per-object records land in the
+        // --records PATH file, not on stdout, exactly as they do in the default two-write mode.
+        var tree = TwoPart();
+        var rec = Temp("records") + ".jsonl";
+        _temp.Add(rec);
+        var r = Run(tree, "apply", "--combined-write", "--records", rec, PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.Contains($"apply: records: {rec}", r.Err);
+        Assert.DoesNotContain("\"outcome\":\"written\"", r.Out);      // no per-object records on stdout
+        var lines = File.ReadAllLines(rec);                            // in the file instead
+        var written = Assert.Single(lines, l => l.Contains("\"outcome\":\"written\""));
+        Assert.Contains("\"parts\":\"dacl,sacl\"", written);          // the one combined write, both parts
+        Assert.Contains(lines, l => l.Contains("\"outcome\":\"ok\""));
+    }
+
     [Theory]
     [InlineData("apply")]
     [InlineData("check")]
