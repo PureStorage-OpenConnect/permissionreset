@@ -114,8 +114,10 @@ public enum WriteOrder { SaclFirst, DaclFirst }
 // Protected (design 2.2: a frozen ID copy on the root cannot be detected); RootSaclProtected does
 // the same for its SACL, independently (3.2, decision 4). Order applies only to objects whose two
 // parts are both written, and not under CombinedWrite, where they go out as one write.
-// CombinedWrite is the opt-in prototype for Q-SACL-COMBINED: a two-part object's DACL and SACL go
-// in a single DACL|SACL write instead of the default two calls. It is unqualified on hardware.
+// CombinedWrite selects the Q-SACL-COMBINED write: a two-part object's DACL and SACL go
+// in a single DACL|SACL write instead of two calls. The library default here is split (the core
+// tests construct a Checker directly and test that path); the apply CLI defaults it to true and
+// --no-combined-write switches it off. It is unqualified on hardware.
 public sealed record WalkOptions(bool Apply = false, bool RootProtected = false,
     WriteOrder Order = WriteOrder.SaclFirst, bool RootSaclProtected = false, bool CombinedWrite = false);
 
@@ -959,18 +961,19 @@ public sealed class Checker
     readonly record struct TwoPartWrite(Outcome? Dacl, string? DaclDetail, Outcome? Sacl, string? SaclDetail,
         string? Parts, string? Before, string? After, string? Error, bool Guard, bool DropSubtree);
 
-    // WriteParts is the saclMode write path (smb/DESIGN-sacl-write.md, 4.1, 4.2, 4.4 and 4.5). By
-    // default each part is its own Write call, never a combined DACL|SACL one (a combined write is
-    // unverified on hardware, Q-SACL-COMBINED): the DACL call
+    // WriteParts is the saclMode write path (smb/DESIGN-sacl-write.md, 4.1, 4.2, 4.4 and 4.5). With
+    // opt.CombinedWrite off (the library default; the apply CLI turns it on unless
+    // --no-combined-write) each part is its own Write call, never a combined DACL|SACL one
+    // (a combined write is unverified on hardware, Q-SACL-COMBINED): the DACL call
     // carries owner and group when the rule names them and they differ (4.1, decision 15) and never
     // names the SACL; the SACL call carries the SACL with exactly one protection flag stated and
     // the control word of 4.1, and never names anything else. When both parts differ the order is
     // opt.Order (4.2). compareSeen is the compare-time read, with the SACL.
     //
-    // opt.CombinedWrite is the opt-in prototype for Q-SACL-COMBINED: a two-part object goes out as
-    // ONE Write with DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION (owner and group when
-    // the DACL side names them), one read-back and both parts' G2 against it; opt.Order has no
-    // effect there. A part refused at encode keeps the per-part behaviour below.
+    // opt.CombinedWrite is the Q-SACL-COMBINED write (the apply CLI's default): a two-part object
+    // goes out as ONE Write with DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION (owner and
+    // group when the DACL side names them), one read-back and both parts' G2 against it; opt.Order
+    // has no effect there. A part refused at encode keeps the per-part behaviour below.
     //
     // The first write's pre-write check covers every part against the compare-time read; before
     // the second write the part the first write changed is compared against the first write's
@@ -1035,8 +1038,9 @@ public sealed class Checker
             }
         }
 
-        // opt.CombinedWrite (the Q-SACL-COMBINED prototype): a two-part object goes out as ONE
-        // DACL|SACL Write instead of the two ordered calls, and opt.Order has no effect on it.
+        // opt.CombinedWrite (the Q-SACL-COMBINED write, the apply CLI's default): a two-part object
+        // goes out as ONE DACL|SACL Write instead of the two ordered calls, and opt.Order has no
+        // effect on it.
         // Only when both parts have a call and both encoded; a part refused at encode, or a
         // descriptor that fits alone but not together, keeps the per-part behaviour below.
         byte[]? combinedSd = null;

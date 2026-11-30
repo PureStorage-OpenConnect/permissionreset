@@ -847,7 +847,7 @@ public class SaclWalkTests
         Assert.Equal(1, tree2.SaclReads.Count(r => r == "e/bad.txt")); // re-read, like a fresh run
     }
 
-    // ---- --combined-write (Q-SACL-COMBINED, opt-in) -------------------------------------------------
+    // ---- opt.CombinedWrite (Q-SACL-COMBINED; the apply CLI's default, here set on the Checker) ------
 
     // A fixture per protection combo: the root is already right, x.txt differs on both parts.
     // daclProt picks the desired DACL's protection (a rule that differs from the parent is

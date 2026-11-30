@@ -122,10 +122,14 @@ and exits 1. With a schema 3 plan (any rule sets `sacl:`), `apply` writes SACLs 
 then proves the audit bypass, the root's desired audit ACEs on the probe's children and the
 recorded `S:AI` rule before any tree SACL is read; the probe's events are the
 `preflight-shard-000001.log` in the evidence directory. A two-part object (DACL and SACL both
-differ) gets one write per part, in `--write-order` order: `sacl-first` (default) or `dacl-first`,
-which prints a NOTE once — new access can go unaudited if a SACL write fails after its DACL
-write — and is recorded in the manifest. `--root-sacl-protected` (on `check` too) forces the
-root's SACL **Protected**, independently of `--root-protected`.
+differ) goes in one combined write by default (unqualified on hardware, Q-SACL-COMBINED; a NOTE
+says so before any write, and the manifest records `write_mode: combined`);
+`--no-combined-write` selects the two-write path: one write per part, in `--write-order`
+order — `sacl-first` (default) or `dacl-first`, which prints a NOTE once (new access can go
+unaudited if a SACL write fails after its DACL write) and is recorded in the manifest.
+`--write-order` has no effect without `--no-combined-write` (an explicit one prints a NOTE saying
+so); `--combined-write` is accepted as a no-op for compatibility. `--root-sacl-protected` (on
+`check` too) forces the root's SACL **Protected**, independently of `--root-protected`.
 `--root-protected` (on `check` too) makes the root **Protected**, for a root whose inherited ACEs may
 be a frozen copy. `--checkpoint FILE` records complete directories (a directory and all its files
 right on every part the plan names) in a v2 checkpoint; on a plan with a `sacl:` rule it also
