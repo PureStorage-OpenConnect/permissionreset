@@ -104,17 +104,17 @@ need their own run before they are called qualified.
 `smb/release/pack.ps1` is PowerShell and builds a Windows exe, and its smoke check runs that exe.
 This host (Linux) has no `pwsh`, and the check cannot run a Windows exe here, so no local pack was
 run. The dry-run is the `smb-windows` job of CI, which runs `pack.ps1` on every pull request and
-push without publishing. Values below are from CI run `46535542713` on PR #102 at head `a4e8eef`
-(the bumped version, `<Version>0.2.0</Version>`); `smb-windows` passed. The artifact is
-`permissionreset-smb-a2569628e256fabe05353e9b0d6c24fd13ba66c6`, named for the pull request's merge
+push without publishing. Values below are from CI run `46536945441` on PR #102 at head `0b9328b`
+(the bumped version, `<Version>0.2.0</Version>`, and the final NOTE and help text); `smb-windows` passed. The artifact is
+`permissionreset-smb-96bc13300a339c138f6682a2a983598a43b8c3b7`, named for the pull request's merge
 ref (`main` @ `925e927` plus the head), which is not a commit in the repository. I downloaded it,
 ran `sha256sum -c SHA256SUMS` (OK) and hashed the extracted files.
 
 | File | SHA-256 | Size |
 |---|---|---|
-| `permissionreset-smb_v0.2.0_windows_amd64.zip` | `d1b33198bd0ccc193c9f4a827b1a18150b37a7266814391ac0a7e32d56002bda` | 33,183,398 B |
-| `permissionreset-smb.exe` | `fb8fc9acda69283317f3c0a58367204278ba34d45ad5c81b543137d97f143c46` | 73,878,952 B |
-| `README.md` | `5db8ae89ca9625ef9bad323127222303b9d49e9907fec2ed5820edf0572c8546` | 15,902 B |
+| `permissionreset-smb_v0.2.0_windows_amd64.zip` | `90d67e6dd979d0d5d39738908aae855164f663ea09441ba2f0b4cc6cb31fec48` | 33,183,354 B |
+| `permissionreset-smb.exe` | `02db9c6a919f80c25a7d0bf372e624a6e9aa3da70101d80dbcf023fb32f835b4` | 73,878,952 B |
+| `README.md` | `3432e9114485c2bfb1138a1ab3495e54446e27f31b92adfc41f0abd6bb9d9fb6` | 16,021 B |
 | `LICENSE` | `10f04dd5f021fd43bd4c0113a6095bc8b9c256407ea16994cd8ef1cd9c051cee` | 10,769 B |
 
 These are **dry-run values, not release checksums.** I did not run the exe, and I did not confirm
