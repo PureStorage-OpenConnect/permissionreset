@@ -1,7 +1,7 @@
 # permissionreset-smb v0.2.0: draft release notes and change list
 
 Status: **DRAFT. No release is cut, no tag exists, nothing is published.** This is release prep
-on public `main` @ `f0a888e`. Implementation is done for the items below. **Hardware
+on public `main` @ `925e927`. Implementation is done for the items below. **Hardware
 qualification of the v0.2.0 candidate is pending** (section 4). Do not tag from this file.
 
 The release record that [MAINTAINERS.md](../MAINTAINERS.md) section 5 asks for is assembled here:
@@ -13,8 +13,8 @@ implications. Fill the `TBD` cells from the qualification of the exact tagged as
 | | |
 |---|---|
 | Base | `smb-v0.1.0` (tag on `959c505`) |
-| Candidate revision | public `main` @ `f0a888e` plus the version bump (section 5, item 1) |
-| Not in the candidate | #101 (PENDING, section 3) |
+| Candidate revision | public `main` @ `925e927` plus the version bump (section 5, item 1) |
+| Not in the candidate | nothing known: #101 is closed as superseded by #104, which carries its fix (section 3) |
 | Release workflow | `.github/workflows/release-smb.yml`, tag `smb-v0.2.0`, draft release only |
 
 ## 2. Change list since `smb-v0.1.0`
@@ -26,51 +26,75 @@ Requested items first, then everything else under `smb/` that is on `main` since
 | #80 | `b19fe29` | Go's byte-level `path.Match` semantics ported to C# (`GoGlob.cs`) and to `tools/set-saclonly`; `build-spec --smb-plan` refuses a comment-only `acl:` rule | TBD: no hardware run is claimed here |
 | #96 | `18b4d74` | An SMB write whose self-relative descriptor is over 65,536 bytes is refused at encode, per part. Before, ACLs of 65,520 to 65,532 bytes passed encode and the array refused the write with error 87 | Write-path change after `959c505`: needs its own hardware run before the tag (`smb/CLAUDE.md`). TBD |
 | #99 | `0fe7191` | .NET 8 to .NET 10 LTS (SDK `10.0.115`, runtime 10.0.15); `version` prints the runtime | Plan 4.1 CI green. 4.2 (output identity), 4.3 (requalification) and 4.4 (clean server) reported PASS at `2fa0c9c`, evidence on lab branch `qual/fa-smb-dotnet10-2fa0c9c-20261128` @ `d4ae854` (as relayed by the orchestrator; not re-read for this draft) |
-| #100 | `f0a888e` | Run control for `check`: `--state-dir`, `--resume`, `--status-interval`, a STOP file, Ctrl+C and console close, exit code 3, `status.json` | **Hardware qualification of `main` @ `f0a888e` failed scenario 3** (a hard kill tears the last line of `records.jsonl`; see #101 in section 3). Other scenarios: TBD |
+| #100 | `f0a888e` | Run control for `check`: `--state-dir`, `--resume`, `--status-interval`, a STOP file, Ctrl+C and console close, exit code 3, `status.json` | **Hardware qualification of `main` @ `f0a888e` failed scenario 3** (a hard kill tears the last line of `records.jsonl`). Fixed in #104; not requalified. Other scenarios: TBD |
+| #104 | `7052f54` | Per-object records of `check` and `apply` go to a durable record file instead of stdout (`--records PATH`; `--records -` keeps stdout). A checkpoint entry is persisted only after every record before it is flushed to disk, so a checkpoint never leads its records. `--resume` cuts a torn last line before appending (the #101 fix, `815afc3`). A non-resume run refuses an existing non-empty record file (exit 2) | Offline tests only (durability tests freeze the record stream mid-run). **Needs a hardware run, including run-control scenario 3.** Hardware performance numbers in section 2.1 |
+| #103 | `34156e8` | `apply` can write a two-part object (DACL and SACL both differ) as one `SetKernelObjectSecurity` call with both info bits (`--combined-write`), with one read-back checked per part. A part or descriptor that fails to encode falls back to the two-call path. Manifest records `write_mode` | Offline (FakeTree). **Not qualified on hardware** |
+| #105 | `925e927` | The combined write is `apply`'s default for two-part objects; `--no-combined-write` opts out to the previous two calls in `--write-order` order; `--combined-write` stays a no-op. DACL-only and SACL-only objects are written as before. A NOTE prints before any write on a plan with a `sacl:` rule | Offline. **Unqualified on hardware** (Q-SACL-COMBINED stays open in `smb/DESIGN-sacl-write.md`); the lab run decides whether the default stays |
+| #101 | closed | Superseded by #104, which includes its commit | n/a |
+| (stdout batching) | `9410c56`, `815afc3` | Intermediate commits on the path to #104; their stdout-batching design was replaced by the record file | See #104 |
 | #90, #91, #92, #93, #95 | `c94d959`, `5ecdaae`, `4776b78`, `bda30ed`, `cdec283` | Phase 3, SACL writes over SMB: SACL model and FakeTree, plan schema 3, the SACL walk and write path, the SACL preflight, checkpoint v2 | **Built, not qualified on hardware** (`smb/README.md`). Not in the requested list; it is in the binary, so it is listed |
 | #82 | `0767c85` | Phase 3 design, `smb/DESIGN-sacl-write.md` | Docs |
 | #86 | `cd4ed1e` | The release exe is reproducible (pinned SDK, private SDK copy, deterministic build) | Offline checks in CI |
 | #81 | `e481e53` | README: phase 1 evidence at `700630b`, requalification pending | Docs |
 
-## 3. PENDING: #101, not merged
+### 2.1 Performance, Both mode (lab measurement, public-safe)
 
-#101, "resume repairs a torn last line in `records.jsonl`", is open and **not in the candidate**.
-It fixes the failure above: after a hard kill, `--resume` appended after a torn line, so the first
-resumed record and the torn one were lost as one invalid JSON line. `checkpoint.jsonl` can tear the
-same way. #101 waits for the next requalification round. Until it merges and qualifies, **do not
-describe `check --resume` after a hard kill as supported.** Its own description also records an open
-question: hardware showed resumed segments about 6x slower than an uninterrupted run, which the
-offline measurement does not explain.
+Reported by the orchestrator from a FlashArray lab run; raw evidence stays on the lab repo. Same
+tree, `apply` in Both mode (DACL and SACL), 4 processes:
+
+| | Previous path (two calls, stdout records) | `main` @ `925e927` (combined write, record file) | Change |
+|---|---|---|---|
+| Throughput | ~4,990 parts/s | ~7,660 parts/s | 1.54x |
+| SMB operations per object | 22.81 | 13.81 | -9.00 |
+
+These are measurements of an unqualified candidate, not a qualification result. The offline
+benchmark in #104 (check, 57,837 objects, 16 workers, simulated write and flush latency) shows the
+same direction for stdout: 162 s per-line, 1.6 s batched, 0.7 to 0.8 s record file.
+
+## 3. #101: closed, superseded by #104
+
+#101, "resume repairs a torn last line in `records.jsonl`", is closed. #104 cherry-picked its commit
+(`815afc3`, `TruncateTornTail`) and added the ordering guarantee that a checkpoint never leads its
+records, which the first stdout-batching attempt (`9410c56`) lacked: it lost records for directories
+the checkpoint had marked done. Hardware qualification of `9410c56` failed in both labs. **`check
+--resume` after a hard kill is fixed offline only; do not describe it as supported until the
+run-control scenarios pass on the exact tagged assets.** An earlier note recorded an open question:
+hardware showed resumed segments about 6x slower than an uninterrupted run, which the offline
+measurement did not explain. It is not answered here.
 
 ## 4. Qualification state
 
 Each release is qualified on its own assets (`docs/release-acceptance.md`). Nothing below is
 qualified for v0.2.0 until the tagged assets pass.
 
-- **Done (implementation):** every item in section 2 is merged, CI is green on `main` @ `f0a888e`.
+- **Done (implementation):** every item in section 2 is merged on `main` @ `925e927`. CI on that
+  commit is not re-read for this draft.
 - **Pending (qualification):** the exact v0.2.0 draft-release assets, against their `SHA256SUMS`.
   Scenarios still to run on the exact candidate: `inspect`, `check`, `apply` (DACL), run control
-  including scenario 3 after #101, and the write-path change in #96.
-- **Not claimed:** SACL writes (phase 3), the preflight and checkpoint v2 are not hardware
-  qualified. #96 and #100 are unqualified on hardware at this revision.
+  including scenario 3 against #104's record file, the write-path change in #96, and the combined
+  write (#103/#105, Q-SACL-COMBINED).
+- **Not claimed:** SACL writes (phase 3), the preflight, checkpoint v2 and the combined write are
+  not hardware qualified. #96, #100 and #104 are unqualified on hardware at this revision.
 
 ## 5. Before a tag (decisions for the maintainers)
 
 1. **Version bump.** `smb/Directory.Build.props` is still `<Version>0.1.0</Version>`. `pack.ps1`
    refuses a tag whose X.Y.Z differs, so a bump to `0.2.0` is a commit before the tag. It changes
    the binary, so the checksums in section 6 will change.
-2. **Merge #101 or not.** Robert's decision for this prep is that #101 waits. Tagging v0.2.0 without
-   it ships a `check --resume` that failed scenario 3.
+2. **Combined write as the default.** #105 makes an unqualified write mode the default for two-part
+   objects. Either qualify it in this round (Q-SACL-COMBINED) or say in the release text that it is
+   built, default and unqualified, with `--no-combined-write` as the opt-out.
 3. **SACL writes in the same release.** They are in the binary and unqualified. Either qualify them
    in this round or say in the release text that they are built but not supported.
+4. **Output change.** Per-object records no longer go to stdout (section 8).
 
 ## 6. Artifact checksums (dry-run of the pack)
 
 `smb/release/pack.ps1` is PowerShell and builds a Windows exe, and its smoke check runs that exe.
 This host (Linux) has no `pwsh`, and the check cannot run a Windows exe here, so no local pack was
 run. The dry-run is the `smb-windows` job of the CI run on the merge commit, which runs `pack.ps1`
-on every push to `main` without publishing: run `46175455054`, `main` @ `f0a888e`, artifact
-`permissionreset-smb-f0a888ed2ed3a98d360a6665a5b6b2b81146a3eb`. I downloaded it, ran
+on every push to `main` without publishing: run `46175455054`, `main` @ `f0a888e` (**stale: `main` is now `925e927`; refresh from the CI run on
+the new commit before the tag**), artifact `permissionreset-smb-f0a888ed2ed3a98d360a6665a5b6b2b81146a3eb`. I downloaded it, ran
 `sha256sum -c SHA256SUMS` (OK) and hashed the extracted files.
 
 | File | SHA-256 | Size |
@@ -97,16 +121,26 @@ the tag workflow creates, and the qualification must run on those.
 >   `build-spec --smb-plan`.
 > - A write whose descriptor is over 65,536 bytes is refused before it is sent, per part.
 > - `check` gains run control: `--state-dir`, `--resume`, `--status-interval`, a STOP file, exit 3.
+> - Per-object records of `check` and `apply` go to a durable record file (`--records`), not stdout;
+>   a checkpoint never leads its records.
+> - `apply` writes a two-part object's DACL and SACL in one call by default (`--no-combined-write`
+>   restores two calls). In a lab Both-mode run this raised throughput from ~4,990 to ~7,660 parts/s
+>   (1.54x) and cut SMB operations per object from 22.81 to 13.81. **Not qualified on hardware.**
 > - SACL writes (phase 3) are built. **They are not qualified on hardware.**
 >
-> Known limitations: `check --resume` after a hard kill can lose the torn last record (fix pending,
-> not in this release). Qualification: TBD.
+> Known limitations: the combined-write default (Q-SACL-COMBINED) and the record-file resume path
+> are not hardware qualified. Qualification: TBD.
 
 ## 8. Compatibility and upgrade implications
 
 - `version` output changes from `permissionreset-smb 0.1.0` to `permissionreset-smb 0.1.0 (.NET 10.0.15)`
   form. A script that matches the old line exactly breaks. I found none in the repository.
 - The exe is about 8% larger than the .NET 8 build (this section's sizes: zip 33.2 MB against 30.6 MB at `54c96b7`).
+- **Per-object records move off stdout (#104).** A script that reads `check` or `apply` records from
+  stdout now gets nothing; read the record file (stderr names it) or pass `--records -`, which is not
+  valid with `--state-dir`. A run that is not a resume refuses an existing non-empty record file.
+- `apply` writes two-part objects in one call by default (#105). `--no-combined-write` restores the
+  previous behavior; `--write-order` only orders that path.
 - `check` gains options and files in a state directory. `apply` still refuses the run-control options.
 - A checkpoint v1 file is refused on `apply --resume` (checkpoint v2, #95); remove it and rerun
   without `--resume`.
