@@ -174,8 +174,8 @@ public sealed record Manifest(
     // --write-order as apply ran it (design 4.2: the order is recorded in the manifest; it is not
     // bound in the checkpoint, decision 11).
     string? WriteOrder = null,
-    // "split" (each part its own write, the default) or "combined" (--combined-write's one
-    // DACL|SACL write per two-part object, Q-SACL-COMBINED).
+    // "split" (each part its own write, apply's --no-combined-write) or "combined" (one DACL|SACL
+    // write per two-part object, the apply CLI's default, Q-SACL-COMBINED).
     string? WriteMode = null,
     // The SACL form counts (7.2), on a plan whose rules set sacl: only, so a phase 2 manifest is
     // unchanged.

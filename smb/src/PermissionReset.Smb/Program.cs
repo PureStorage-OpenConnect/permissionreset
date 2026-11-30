@@ -29,9 +29,10 @@ static class Cli
                                         per path: owner, group, control flags, DACL and SACL as
                                         stored, and the raw bytes. Read-only.
           check [--validate] [--workers N] [--root-protected] [--root-sacl-protected]
-                [--write-order sacl-first|dacl-first] [--combined-write] [--probe-dir DIR]
-                [--evidence-dir DIR] [--accept-unproven-read] [--state-dir DIR [--resume]
-                [--status-interval SECONDS]] [--records PATH] PLAN.json ROOT
+                [--write-order sacl-first|dacl-first] [--combined-write|--no-combined-write]
+                [--probe-dir DIR] [--evidence-dir DIR] [--accept-unproven-read]
+                [--state-dir DIR [--resume] [--status-interval SECONDS]] [--records PATH]
+                PLAN.json ROOT
                                         walk ROOT and say, per object, whether its DACL (and SACL,
                                         when a rule sets sacl:) is what the plan wants (ok), needs
                                         its own write (write), or will be right once an ancestor is
@@ -50,9 +51,9 @@ static class Cli
                                         --probe-dir is not given, before any tree object is read;
                                         --accept-unproven-read skips that proof with a NOTE. The
                                         probe's events go to --evidence-dir, else to NOTE lines and
-                                        a "probe" JSON line on stdout. --write-order and
-                                        --combined-write have no effect on check (a NOTE says so).
-                                        --root-sacl-protected forces the
+                                        a "probe" JSON line on stdout. --write-order,
+                                        --combined-write and --no-combined-write have no effect
+                                        on check (a NOTE says so). --root-sacl-protected forces the
                                         root's SACL form to protected.
                                         --state-dir writes run state to DIR (run.json,
                                         records.jsonl, checkpoint.jsonl, status.json, segments/);
@@ -68,19 +69,23 @@ static class Cli
                                         is written only after the records it covers are durable in
                                         the record file.
           apply [--workers N] [--root-protected] [--root-sacl-protected]
-                [--write-order sacl-first|dacl-first] [--combined-write] [--probe-dir DIR]
-                [--checkpoint FILE [--resume]] [--evidence-dir DIR] [--records PATH]
-                PLAN.json ROOT
+                [--write-order sacl-first|dacl-first] [--combined-write|--no-combined-write]
+                [--probe-dir DIR] [--checkpoint FILE [--resume]] [--evidence-dir DIR]
+                [--records PATH] PLAN.json ROOT
                                         the same walk, writing each object whose DACL (or named
                                         owner/group, or SACL when a rule sets sacl:) differs,
                                         top-down, and reading every write back. A disposable probe
                                         proves the write path first, including the audit bypass on
                                         a sacl: plan. --write-order dacl-first writes access before
                                         auditing on a two-part object; a NOTE says what that risks.
-                                        --combined-write sends each two-part object's DACL and SACL
-                                        in one write instead of two (opt-in, unqualified on
-                                        hardware, Q-SACL-COMBINED); --write-order has no effect
-                                        with it. A NOTE says so before any write.
+                                        By default each two-part object's DACL and SACL go in one
+                                        combined write (unqualified on hardware, Q-SACL-COMBINED);
+                                        --no-combined-write selects the two-write path, and
+                                        --combined-write is kept as a no-op for compatibility.
+                                        --write-order orders the two-write path only; with the
+                                        combined default it has no effect (a NOTE says so when it
+                                        is given explicitly). A NOTE before any write says which
+                                        path is in effect.
                                         --root-sacl-protected forces the root's SACL form to
                                         protected, independently of --root-protected. Without
                                         --evidence-dir the probe's events go to NOTE lines and a
@@ -211,7 +216,8 @@ static class Cli
     {
         bool validate = false, rootProtected = false, rootSaclProtected = false, acceptUnprovenRead = false;
         WriteOrder order = WriteOrder.SaclFirst;
-        bool orderGiven = false, resume = false, intervalGiven = false, combinedWriteGiven = false;
+        bool orderGiven = false, resume = false, intervalGiven = false;
+        string? combinedFlagGiven = null;   // --combined-write or --no-combined-write, for its NOTE
         int workers = 16;
         double statusInterval = 1;
         string? probeDir = null, evidenceDir = null, stateDir = null, records = null;
@@ -225,7 +231,7 @@ static class Cli
             else if (a == "--root-sacl-protected") rootSaclProtected = true;   // independent of --root-protected (decision 4)
             else if (a == "--accept-unproven-read") acceptUnprovenRead = true;
             else if (a == "--resume") resume = true;
-            else if (a == "--combined-write") combinedWriteGiven = true;
+            else if (a is "--combined-write" or "--no-combined-write") combinedFlagGiven = a;
             else if (a == "--write-order")
             {
                 if (Value() is not ("sacl-first" or "dacl-first")) return Fail(stderr, "check: --write-order needs sacl-first or dacl-first");
@@ -278,8 +284,8 @@ static class Cli
         // apply-only switch for the same reason.
         if (orderGiven)
             stderr.WriteLine("check: NOTE: --write-order has no effect on check; it orders apply's two writes, and check validates no order");
-        if (combinedWriteGiven)
-            stderr.WriteLine("check: NOTE: --combined-write has no effect on check; it changes how apply writes a two-part object, and check writes nothing");
+        if (combinedFlagGiven is not null)
+            stderr.WriteLine($"check: NOTE: {combinedFlagGiven} has no effect on check; it changes how apply writes a two-part object, and check writes nothing");
         // Privileges before the state dir: run.json records the ones the check enabled (plan 4.1),
         // and a missing one leaves no run state behind.
         var privileges = new List<string> { "SeBackupPrivilege" };
@@ -545,7 +551,10 @@ static class Cli
     // guard stop or an incomplete walk; 2 on a usage error.
     static int Apply(string[] args, TextWriter stdout, TextWriter stderr, CheckDeps? deps)
     {
-        bool rootProtected = false, rootSaclProtected = false, resume = false, combinedWrite = false, orderGiven = false;
+        // combinedWrite is the CLI default: a two-part object goes out as one write
+        // (Q-SACL-COMBINED, unqualified on hardware). --no-combined-write selects the two-write
+        // path; --combined-write is accepted as a no-op, and the last of the two flags wins.
+        bool rootProtected = false, rootSaclProtected = false, resume = false, combinedWrite = true, orderGiven = false;
         WriteOrder order = WriteOrder.SaclFirst;
         int workers = 16;
         string? probeDir = null, checkpointPath = null, evidenceDir = null, records = null;
@@ -556,7 +565,8 @@ static class Cli
             string? Value() => i + 1 < args.Length ? args[++i] : null;
             if (a == "--root-protected") rootProtected = true;
             else if (a == "--root-sacl-protected") rootSaclProtected = true;   // independent of --root-protected (decision 4)
-            else if (a == "--combined-write") combinedWrite = true;
+            else if (a == "--combined-write") combinedWrite = true;        // kept as a no-op (the default)
+            else if (a == "--no-combined-write") combinedWrite = false;    // the two-write (split) path
             else if (a == "--write-order")
             {
                 if (Value() is not ("sacl-first" or "dacl-first")) return Fail(stderr, "apply: --write-order needs sacl-first or dacl-first");
@@ -642,15 +652,17 @@ static class Cli
             WriteMode: combinedWrite ? "combined" : "split",
             SaclForms: checker.SaclMode ? SaclFormCounts(s) : null);
 
-        // --combined-write's NOTE, once, before any write: it is unverified on hardware
-        // (Q-SACL-COMBINED), and with it there is one write per two-part object, so an
+        // The combined write's NOTE, once, before any write, whenever it is in effect (the CLI
+        // default): each two-part object is one write, it is unverified on hardware
+        // (Q-SACL-COMBINED), and --no-combined-write selects the two-write path. With it an
         // explicitly given --write-order does nothing and gets its own NOTE rather than
-        // dacl-first's.
-        if (combinedWrite)
+        // dacl-first's. A plan without a sacl: rule has no two-part objects, so neither NOTE is
+        // printed for it and it keeps the split path's messages.
+        if (combinedWrite && checker.SaclMode)
         {
-            stderr.WriteLine("apply: NOTE: --combined-write: each two-part object's DACL and SACL go in one write (unqualified on hardware, Q-SACL-COMBINED)");
+            stderr.WriteLine("apply: NOTE: each two-part object's DACL and SACL go in one combined write (unqualified on hardware, Q-SACL-COMBINED); --no-combined-write selects the two-write path");
             if (orderGiven)
-                stderr.WriteLine("apply: NOTE: --write-order has no effect with --combined-write: a two-part object is one write, not two ordered ones");
+                stderr.WriteLine("apply: NOTE: --write-order has no effect without --no-combined-write: a two-part object is one write, not two ordered ones; it orders only the split path");
         }
         // dacl-first's NOTE, once, before any write (design 4.2, decision 11): the probe below
         // writes only the disposable object, but the flag orders the walk's tree writes.

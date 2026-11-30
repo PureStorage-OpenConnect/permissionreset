@@ -24,6 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- permissionreset-smb: `apply` now writes a two-part object (its DACL and SACL both differ) in one
+  combined `SetKernelObjectSecurity(DACL|SACL)` call by default, instead of PR #103's opt-in
+  `--combined-write`. The combined write stays **unqualified on hardware** (Q-SACL-COMBINED is
+  still open); on a plan with a `sacl:` rule a NOTE before any write says so. The new
+  `--no-combined-write` selects the old two-call path,
+  which `--write-order` then orders as before (an explicit `--write-order` without
+  `--no-combined-write` has no effect and a NOTE says so); `--combined-write` is kept as a no-op
+  for compatibility, and `check --no-combined-write` prints the same no-effect NOTE as
+  `check --combined-write`. The evidence manifest's `write_mode` records which path ran. DACL-only
+  and SACL-only objects are written exactly as before.
 - permissionreset-smb: `check`'s and `apply`'s per-object JSON records no longer go to stdout; they
   go to the run's record file (with `check --state-dir`, `records.jsonl` in it; with `apply
   --checkpoint FILE`, `FILE.records.jsonl`; otherwise `permissionreset-smb-<check|apply>-records-<UTC
