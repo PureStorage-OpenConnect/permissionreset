@@ -103,22 +103,24 @@ need their own run before they are called qualified.
 
 `smb/release/pack.ps1` is PowerShell and builds a Windows exe, and its smoke check runs that exe.
 This host (Linux) has no `pwsh`, and the check cannot run a Windows exe here, so no local pack was
-run. The dry-run is the `smb-windows` job of the CI run on the merge commit, which runs `pack.ps1`
-on every push to `main` without publishing: run `46175455054`, `main` @ `f0a888e` (**stale: `main` is now `925e927`; refresh from the CI run on
-the new commit before the tag**), artifact `permissionreset-smb-f0a888ed2ed3a98d360a6665a5b6b2b81146a3eb`. I downloaded it, ran
-`sha256sum -c SHA256SUMS` (OK) and hashed the extracted files.
+run. The dry-run is the `smb-windows` job of CI, which runs `pack.ps1` on every pull request and
+push without publishing. Values below are from CI run `46535542713` on PR #102 at head `a4e8eef`
+(the bumped version, `<Version>0.2.0</Version>`); `smb-windows` passed. The artifact is
+`permissionreset-smb-a2569628e256fabe05353e9b0d6c24fd13ba66c6`, named for the pull request's merge
+ref (`main` @ `925e927` plus the head), which is not a commit in the repository. I downloaded it,
+ran `sha256sum -c SHA256SUMS` (OK) and hashed the extracted files.
 
 | File | SHA-256 | Size |
 |---|---|---|
-| `permissionreset-smb_v0.1.0_windows_amd64.zip` | `bcfec1a5cb54d2b110f2eb4f43fc5a86e1056f471ac25a415d7c91995cd4c224` | 33,181,731 B |
-| `permissionreset-smb.exe` | `41b6e16fe83fe3849bacc8749441c2a8989e22b86baa40239cb1dca4564c1369` | 73,851,816 B |
-| `README.md` | `ad40ccb6f6f87c01af3396708182f08af076768b44da327c73d9baa9efdc152b` | 14,113 B |
+| `permissionreset-smb_v0.2.0_windows_amd64.zip` | `d1b33198bd0ccc193c9f4a827b1a18150b37a7266814391ac0a7e32d56002bda` | 33,183,398 B |
+| `permissionreset-smb.exe` | `fb8fc9acda69283317f3c0a58367204278ba34d45ad5c81b543137d97f143c46` | 73,878,952 B |
+| `README.md` | `5db8ae89ca9625ef9bad323127222303b9d49e9907fec2ed5820edf0572c8546` | 15,902 B |
 | `LICENSE` | `10f04dd5f021fd43bd4c0113a6095bc8b9c256407ea16994cd8ef1cd9c051cee` | 10,769 B |
 
-These are **dry-run values, not release checksums.** The zip is named `v0.1.0` because the version
-is not bumped (section 5, item 1). I did not run the exe, and I did not confirm that a local pack
-gives the same exe SHA-256 as CI. The release checksums are the `SHA256SUMS` of the draft release
-the tag workflow creates, and the qualification must run on those.
+These are **dry-run values, not release checksums.** I did not run the exe, and I did not confirm
+that a pack of the tagged commit gives the same exe SHA-256: the exe may embed the commit, so the
+tagged build can differ from this one. The release checksums are the `SHA256SUMS` of the draft
+release the tag workflow creates, and the qualification must run on those.
 
 ## 7. Draft release text
 
