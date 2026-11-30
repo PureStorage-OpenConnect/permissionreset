@@ -52,6 +52,10 @@ public sealed class ApplyCliTests : IDisposable
             disabled.Add);
         var o = new StringWriter();
         var e = new StringWriter();
+        // The record-content assertions read stdout: --records - keeps the per-object records
+        // there (and no record file appears in the current directory, whatever the options are).
+        if (args[0] is "check" or "apply")
+            args = args.Contains("--records") ? args : [args[0], "--records", "-", .. args[1..]];
         int code = Cli.Run(args, o, e, check: deps);
         return new Result(code, o.ToString(), e.ToString(), enabled, disabled);
     }
@@ -359,21 +363,196 @@ public sealed class ApplyCliTests : IDisposable
     public void WriteOrderDaclFirstPrintsTheNoteOnceAndWritesAccessBeforeAuditing()
     {
         // 4.2: the switch orders one two-part object's two writes; dacl-first says what it risks,
-        // once, before any write (decision 11).
+        // once, before any write (decision 11). It applies only on the split (two-write) path, so
+        // both runs pass --no-combined-write: the CLI's default is the combined write.
         int Notes(Result r) => r.Err.Split('\n').Count(l => l.Contains("NOTE: --write-order dacl-first"));
         var daclFirst = TwoPart();
-        var r1 = Run(daclFirst, "apply", "--write-order", "dacl-first", PlanFile(AuditedPlan()), "R");
+        var r1 = Run(daclFirst, "apply", "--no-combined-write", "--write-order", "dacl-first", PlanFile(AuditedPlan()), "R");
         Assert.Equal(0, r1.Code);
         Assert.Equal(1, Notes(r1));
         Assert.Equal(SecurityInformation.Dacl | SecurityInformation.UnprotectedDacl,
             daclFirst.Writes.First(w => w.Rel == "x.txt").Info);
 
         var saclFirst = TwoPart();
-        var r2 = Run(saclFirst, "apply", PlanFile(AuditedPlan()), "R");
+        var r2 = Run(saclFirst, "apply", "--no-combined-write", PlanFile(AuditedPlan()), "R");
         Assert.Equal(0, r2.Code);
         Assert.Equal(0, Notes(r2));
         Assert.Equal(SecurityInformation.Sacl | SecurityInformation.UnprotectedSacl,
             saclFirst.Writes.First(w => w.Rel == "x.txt").Info);
+    }
+
+    // ---- the combined write (Q-SACL-COMBINED, the apply CLI's default) ----------------------------
+
+    [Fact]
+    public void DefaultApplyWritesTheTwoPartsInOneCombinedWriteAndPrintsTheNoteOnce()
+    {
+        // The default is the combined write: one Write with both parts, one "dacl,sacl" record,
+        // write_mode combined in the manifest, and the unqualified-on-hardware NOTE once, before
+        // any write. --no-combined-write is what the NOTE names as the two-write path.
+        const string note = "NOTE: each two-part object's DACL and SACL go in one combined write";
+        int Notes(Result r) => r.Err.Split('\n').Count(l => l.Contains(note));
+        var tree = TwoPart();
+        var ev = Temp("ev");
+        var r = Run(tree, "apply", "--evidence-dir", ev, PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.Equal(1, Notes(r));
+        Assert.Contains("unqualified on hardware", r.Err);
+        Assert.Contains("Q-SACL-COMBINED", r.Err);
+        Assert.Contains("--no-combined-write selects the two-write path", r.Err);
+        var w = Assert.Single(tree.Writes, w => w.Rel == "x.txt");
+        Assert.Equal(SecurityInformation.Dacl | SecurityInformation.Sacl,
+            w.Info & (SecurityInformation.Dacl | SecurityInformation.Sacl));
+        Assert.Contains(r.Out.Split('\n'),
+            l => l.Contains("\"outcome\":\"written\"") && l.Contains("\"parts\":\"dacl,sacl\""));
+        using var m = JsonDocument.Parse(File.ReadAllText(Path.Combine(ev, "manifest.json")));
+        Assert.Equal("combined", m.RootElement.GetProperty("write_mode").GetString());
+
+        // --combined-write is kept as a no-op for compatibility: same one write, same NOTE. (The
+        // preflight probe's writes are excluded: its directory name is random per run.)
+        var explicitTree = TwoPart();
+        var r2 = Run(explicitTree, "apply", "--combined-write", PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r2.Code);
+        Assert.Equal(1, Notes(r2));
+        Assert.Single(explicitTree.Writes, w => w.Rel == "x.txt");
+        static List<(string Rel, uint Info, byte[] Sd)> TreeWrites(FakeTree t) =>
+            t.SentWrites.Where(w => !w.Rel.StartsWith(Preflight.Prefix, StringComparison.Ordinal)).ToList();
+        Assert.Equal(TreeWrites(tree).Select(w => (w.Rel, w.Info)), TreeWrites(explicitTree).Select(w => (w.Rel, w.Info)));
+        Assert.Equal(TreeWrites(tree).Select(w => w.Sd), TreeWrites(explicitTree).Select(w => w.Sd));
+    }
+
+    [Fact]
+    public void NoCombinedWriteSplitsTheTwoWritesInWriteOrderAndPrintsNoCombinedNote()
+    {
+        // The opt-out: two writes in --write-order order (here dacl-first, so access goes first),
+        // write_mode split in the manifest, and no combined-write NOTE.
+        var tree = TwoPart();
+        var ev = Temp("ev");
+        var r = Run(tree, "apply", "--no-combined-write", "--write-order", "dacl-first", "--evidence-dir", ev,
+            PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.DoesNotContain("one combined write", r.Err);
+        var infos = tree.Writes.Where(w => w.Rel == "x.txt").Select(w => w.Info).ToList();
+        Assert.Equal(2, infos.Count);
+        Assert.Equal(SecurityInformation.Dacl | SecurityInformation.UnprotectedDacl,
+            infos[0] & (SecurityInformation.Dacl | SecurityInformation.Sacl |
+                SecurityInformation.ProtectedDacl | SecurityInformation.UnprotectedDacl));
+        Assert.Equal(SecurityInformation.Sacl | SecurityInformation.UnprotectedSacl,
+            infos[1] & (SecurityInformation.Dacl | SecurityInformation.Sacl |
+                SecurityInformation.ProtectedSacl | SecurityInformation.UnprotectedSacl));
+        Assert.Contains("NOTE: --write-order dacl-first", r.Err);     // the split path's NOTE, as before
+        using var m = JsonDocument.Parse(File.ReadAllText(Path.Combine(ev, "manifest.json")));
+        Assert.Equal("split", m.RootElement.GetProperty("write_mode").GetString());
+    }
+
+    [Fact]
+    public void AnExplicitWriteOrderWithoutNoCombinedWritePrintsTheNoEffectNote()
+    {
+        // --write-order orders the split path only; under the combined default an explicit one is
+        // accepted but documented: one write, no order, and no dacl-first NOTE.
+        var tree = TwoPart();
+        var r = Run(tree, "apply", "--write-order", "dacl-first", PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.Contains("--write-order has no effect without --no-combined-write", r.Err);
+        Assert.DoesNotContain("NOTE: --write-order dacl-first", r.Err);
+        Assert.Single(tree.Writes, w => w.Rel == "x.txt");
+    }
+
+    // A plan without a sacl: rule has no two-part objects: the combined default prints no NOTE
+    // for it, and an explicit dacl-first keeps the split path's NOTE as before.
+    [Fact]
+    public void APlanWithoutSaclPrintsNoCombinedWriteNote()
+    {
+        var r = Run(Flattened(), "apply", PlanFile(Usual), "R");
+        Assert.Equal(0, r.Code);
+        Assert.DoesNotContain("combined write", r.Err);
+        Assert.DoesNotContain("--write-order", r.Err);
+
+        var r2 = Run(Flattened(), "apply", "--write-order", "dacl-first", PlanFile(Usual), "R");
+        Assert.Equal(0, r2.Code);
+        Assert.DoesNotContain("combined write", r2.Err);
+        Assert.DoesNotContain("has no effect without --no-combined-write", r2.Err);
+        Assert.Contains("NOTE: --write-order dacl-first", r2.Err);
+    }
+
+    [Fact]
+    public void DefaultApplyWithoutAnExplicitWriteOrderStaysSilentAboutTheOrder()
+    {
+        var tree = TwoPart();
+        var r = Run(tree, "apply", PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.DoesNotContain("--write-order", r.Err);
+    }
+
+    // d.txt differs on the DACL only, s.txt on the SACL only: one-part objects never combine, so
+    // the default's writes are byte-identical to the --no-combined-write run's.
+    static FakeTree OnePart() => new(new()
+    {
+        [""] = new(true, DirWant, true, Sacl: [AuditDir], SaclProtected: true, SaclEverWritten: true),
+        ["d.txt"] = new(false, [A(0, Other)], false, Sacl: [AU(ID | SA | FA, Users)], SaclEverWritten: true),
+        ["s.txt"] = new(false, FileInherited, false, Sacl: [AU(SA | FA, Other)], SaclProtected: true, SaclEverWritten: true),
+    });
+
+    [Fact]
+    public void DefaultApplyLeavesOnePartObjectsByteIdenticalToTheSplitPath()
+    {
+        // (The preflight probe's writes are excluded: its directory name is random per run.)
+        static List<(string Rel, uint Info, byte[] Sd)> TreeWrites(FakeTree t) =>
+            t.SentWrites.Where(w => !w.Rel.StartsWith(Preflight.Prefix, StringComparison.Ordinal)).ToList();
+        var combined = OnePart();
+        var r1 = Run(combined, "apply", PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r1.Code);
+        var split = OnePart();
+        var r2 = Run(split, "apply", "--no-combined-write", PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r2.Code);
+        var cw2 = TreeWrites(combined);
+        var sw2 = TreeWrites(split);
+        Assert.Equal(cw2.Count, sw2.Count);
+        foreach (var (cw, sw) in cw2.Zip(sw2))
+        {
+            Assert.Equal((cw.Rel, cw.Info), (sw.Rel, sw.Info));
+            Assert.Equal(cw.Sd, sw.Sd);
+        }
+        Assert.Equal(2, cw2.Count);                                 // d.txt and s.txt, one write each
+        Assert.All(cw2, w => Assert.True(
+            (w.Info & (SecurityInformation.Dacl | SecurityInformation.Sacl))
+                is SecurityInformation.Dacl or SecurityInformation.Sacl));   // never both
+    }
+
+    [Fact]
+    public void CombinedWriteRecordsGoToTheRecordsFileLikeTheSplitWriteOnes()
+    {
+        // #104's record file and the combined write (the CLI default, here passed explicitly)
+        // together: the per-object records land in the --records PATH file, not on stdout, exactly
+        // as they do on the two-write (--no-combined-write) path.
+        var tree = TwoPart();
+        var rec = Temp("records") + ".jsonl";
+        _temp.Add(rec);
+        var r = Run(tree, "apply", "--combined-write", "--records", rec, PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.Contains($"apply: records: {rec}", r.Err);
+        Assert.DoesNotContain("\"outcome\":\"written\"", r.Out);      // no per-object records on stdout
+        var lines = File.ReadAllLines(rec);                            // in the file instead
+        var written = Assert.Single(lines, l => l.Contains("\"outcome\":\"written\""));
+        Assert.Contains("\"parts\":\"dacl,sacl\"", written);          // the one combined write, both parts
+        Assert.Contains(lines, l => l.Contains("\"outcome\":\"ok\""));
+    }
+
+    [Fact]
+    public void NoCombinedWriteRecordsGoToTheRecordsFileLikeTheCombinedOnes()
+    {
+        // The split opt-out with --records PATH: the two-part object's one record (its two writes
+        // in --write-order order, sacl-first by default) lands in the file, not on stdout.
+        var tree = TwoPart();
+        var rec = Temp("records") + ".jsonl";
+        _temp.Add(rec);
+        var r = Run(tree, "apply", "--no-combined-write", "--records", rec, PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.Contains($"apply: records: {rec}", r.Err);
+        Assert.DoesNotContain("\"outcome\":\"written\"", r.Out);      // no per-object records on stdout
+        var lines = File.ReadAllLines(rec);                            // in the file instead
+        var written = Assert.Single(lines, l => l.Contains("\"outcome\":\"written\""));
+        Assert.Contains("\"parts\":\"sacl,dacl\"", written);          // two writes, sacl first
+        Assert.Contains(lines, l => l.Contains("\"outcome\":\"ok\""));
     }
 
     [Theory]

@@ -247,7 +247,9 @@ public class SaclPreflightTests : IDisposable
         var deps = new CheckDeps(enablePrivilege, _ => tree, _ => null);
         var o = new StringWriter();
         var e = new StringWriter();
-        int code = Cli.Run(args, o, e, check: deps);
+        // Per-object records stay on stdout for these record-content assertions (no record file
+        // is meant to appear anywhere, least of all the current directory).
+        int code = Cli.Run([args[0], "--records", "-", .. args[1..]], o, e, check: deps);
         return (code, o.ToString(), e.ToString());
     }
 
@@ -299,7 +301,7 @@ public class SaclPreflightTests : IDisposable
         var tree = Tree();
         var deps = new CheckDeps(_ => { }, _ => tree, n => n == "creator@example.net" ? "S-1-3-0" : null);
         var e = new StringWriter();
-        var code = Cli.Run(["check", PlanFile(plan), @"\\array\share\dept"], new StringWriter(), e, check: deps);
+        var code = Cli.Run(["check", "--records", "-", PlanFile(plan), @"\\array\share\dept"], new StringWriter(), e, check: deps);
         Assert.Equal(1, code);
         Assert.Contains("creator@example.net", e.ToString());
         Assert.Contains("creator SID", e.ToString());
@@ -332,7 +334,7 @@ public class SaclPreflightTests : IDisposable
         var nowhere = new FakeTree([]);
         var deps = new CheckDeps(_ => { }, root => root == "nowhere" ? nowhere : tree, _ => null);
         var e = new StringWriter();
-        var code = Cli.Run(["check", "--probe-dir", "nowhere", PlanFile(), @"\\array\share\dept"], new StringWriter(), e, check: deps);
+        var code = Cli.Run(["check", "--records", "-", "--probe-dir", "nowhere", PlanFile(), @"\\array\share\dept"], new StringWriter(), e, check: deps);
         Assert.Equal(1, code);
         Assert.Contains("preflight refused", e.ToString());
         Assert.Empty(nowhere.Objs);                                    // nothing left behind

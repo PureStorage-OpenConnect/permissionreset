@@ -113,6 +113,21 @@ public sealed class RunControlMeasure
             var codeB = Cli.Run(["check", "--workers", "8", "--state-dir", dirB, plan, "R"], TextWriter.Null, TextWriter.Null, check: Deps(cts.Token));
             var secondsB = clock.Elapsed.TotalSeconds;
             Assert.Equal(3, codeB);
+            long readsB = Interlocked.Read(ref tree.Reads);
+
+            // The resume of B: its time and reads against run A's, per object it actually read.
+            tree.BeforeRead = null;
+            Interlocked.Exchange(ref tree.Reads, 0);
+            clock.Restart();
+            var codeC = Cli.Run(["check", "--workers", "8", "--state-dir", dirB, "--resume", plan, "R"], TextWriter.Null, TextWriter.Null, check: Deps());
+            var secondsC = clock.Elapsed.TotalSeconds;
+            long readsC = Interlocked.Read(ref tree.Reads);
+            Assert.Equal(0, codeC);
+
+            // The same walk with no state dir: what run control itself costs.
+            clock.Restart();
+            Assert.Equal(0, Cli.Run(["check", "--workers", "8", "--records", "-", plan, "R"], TextWriter.Null, TextWriter.Null, check: Deps()));
+            var secondsD = clock.Elapsed.TotalSeconds;
 
             string Sizes(string dir) =>
                 $"records.jsonl {new FileInfo(Path.Combine(dir, "records.jsonl")).Length:N0} bytes, " +
@@ -121,7 +136,9 @@ public sealed class RunControlMeasure
             File.WriteAllText(report,
                 $"objects {objects:N0}\n" +
                 $"completed ({secondsA:N1}s): {Sizes(dirA)}\n" +
-                $"stopped at ~50% ({secondsB:N1}s): {Sizes(dirB)}\n");
+                $"stopped at ~50% ({secondsB:N1}s, {readsB:N0} reads): {Sizes(dirB)}\n" +
+                $"resumed ({secondsC:N1}s, {readsC:N0} reads, {readsC / Math.Max(secondsC, 1e-9):N0} reads/s; run A {objects / Math.Max(secondsA, 1e-9):N0} objects/s)\n" +
+                $"no state dir ({secondsD:N1}s)\n");
         }
         finally
         {

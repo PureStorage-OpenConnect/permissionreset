@@ -846,4 +846,169 @@ public class SaclWalkTests
         Assert.Equal(Outcome.Error, At(recs2, "e/bad.txt").Outcome);
         Assert.Equal(1, tree2.SaclReads.Count(r => r == "e/bad.txt")); // re-read, like a fresh run
     }
+
+    // ---- opt.CombinedWrite (Q-SACL-COMBINED; the apply CLI's default, here set on the Checker) ------
+
+    // A fixture per protection combo: the root is already right, x.txt differs on both parts.
+    // daclProt picks the desired DACL's protection (a rule that differs from the parent is
+    // Protected; the ordinary file rule under this parent classifies unprotected), saclProt the
+    // desired SACL's (sacl: [] is present-empty S:P; an audit rule under this root is Inherits).
+    static (Plan Plan, FakeTree Tree) BothPartsFixture(bool daclProt, bool saclProt)
+    {
+        var fileRule = SaclRule("rule[1]", "file", "x.txt",
+            daclProt ? [A(0, Other, 0x1f01ff)] : FileWant,
+            saclProt ? [] : [AuditFile]);
+        var plan = MakeSaclPlan(SaclRule("rule[0]", "directory", "", DirWant, [AuditDir]), fileRule);
+        var tree = new FakeTree(new()
+        {
+            [""] = new(true, DirWant, true, Sacl: [AuditDir], SaclProtected: true, SaclEverWritten: true),
+            ["x.txt"] = new(false, daclProt ? [A(0, Users)] : [A(0, Other)], false,
+                Sacl: [AU(SA | FA, Other)], SaclProtected: true, SaclEverWritten: true),
+        });
+        return (plan, tree);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void CombinedWriteSendsOneWriteWithBothParts(bool daclProt, bool saclProt)
+    {
+        var (plan, tree) = BothPartsFixture(daclProt, saclProt);
+        var (recs, s) = Apply(plan, tree, new WalkOptions(Apply: true, CombinedWrite: true));
+        Assert.True(s.Complete);
+        var w = Assert.Single(tree.Writes, w => w.Rel == "x.txt");
+        Assert.Equal(SecurityInformation.Dacl | SecurityInformation.Sacl,
+            w.Info & (SecurityInformation.Dacl | SecurityInformation.Sacl));
+        Assert.Equal(daclProt ? SecurityInformation.ProtectedDacl : SecurityInformation.UnprotectedDacl,
+            w.Info & (SecurityInformation.ProtectedDacl | SecurityInformation.UnprotectedDacl));
+        Assert.Equal(saclProt ? SecurityInformation.ProtectedSacl : SecurityInformation.UnprotectedSacl,
+            w.Info & (SecurityInformation.ProtectedSacl | SecurityInformation.UnprotectedSacl));
+        var r = At(recs, "x.txt");
+        Assert.Equal("dacl,sacl", r.Parts);
+        Assert.Equal(Outcome.Written, r.DaclOutcome);
+        Assert.Equal(Outcome.Written, r.SaclOutcome);
+
+        // The split default leaves the same stored state on an identical tree.
+        var (_, splitTree) = BothPartsFixture(daclProt, saclProt);
+        var (_, s2) = Apply(plan, splitTree);
+        Assert.True(s2.Complete);
+        Assert.Equal(2, splitTree.Writes.Count(w => w.Rel == "x.txt"));
+        Assert.Equal(splitTree.Read("x.txt", withSacl: true).Descriptor,
+            tree.Read("x.txt", withSacl: true).Descriptor);
+    }
+
+    [Fact]
+    public void DefaultModeStillWritesTheTwoPartsAsTwoCallsSaclFirst()
+    {
+        var tree = TwoPartTree();
+        var (recs, s) = Apply(AuditedPlan(), tree);                 // no CombinedWrite
+        Assert.True(s.Complete);
+        var infos = tree.Writes.Where(w => w.Rel == "x.txt").Select(w => w.Info).ToList();
+        Assert.Equal(
+            [SecurityInformation.Sacl | SecurityInformation.UnprotectedSacl,
+             SecurityInformation.Dacl | SecurityInformation.UnprotectedDacl], infos);
+        Assert.Equal("sacl,dacl", At(recs, "x.txt").Parts);
+    }
+
+    [Fact]
+    public void CombinedWriteLeavesOnePartObjectsBytesIdentical()
+    {
+        // d.txt differs on the DACL only, s.txt on the SACL only: with the flag their writes are
+        // exactly what the split mode sends (one call each, same info and same bytes).
+        static FakeTree OnePartTree() => new(new()
+        {
+            [""] = new(true, DirWant, true, Sacl: [AuditDir], SaclProtected: true, SaclEverWritten: true),
+            ["d.txt"] = new(false, [A(0, Other)], false, Sacl: [AU(ID | SA | FA, Users)], SaclEverWritten: true),
+            ["s.txt"] = new(false, FileInherited, false, Sacl: [AU(SA | FA, Other)], SaclProtected: true, SaclEverWritten: true),
+        });
+        var split = OnePartTree();
+        var (_, s1) = Apply(AuditedPlan(), split);
+        Assert.True(s1.Complete);
+        var combined = OnePartTree();
+        var (_, s2) = Apply(AuditedPlan(), combined, new WalkOptions(Apply: true, CombinedWrite: true));
+        Assert.True(s2.Complete);
+        Assert.Equal(split.SentWrites.Count, combined.SentWrites.Count);
+        foreach (var (sw, cw) in split.SentWrites.Zip(combined.SentWrites))
+        {
+            Assert.Equal((sw.Rel, sw.Info), (cw.Rel, cw.Info));
+            Assert.Equal(sw.Sd, cw.Sd);
+        }
+        Assert.True(combined.Writes.All(w => (w.Info & SecurityInformation.Sacl) == 0
+            || (w.Info & SecurityInformation.Dacl) == 0));          // nothing was combined
+    }
+
+    [Fact]
+    public void ACombinedWriteThatReadsBackWrongFailsBothPartsAndStopsTheRun()
+    {
+        // The combined write's read-back holds the wrong SACL protection: G2 on the "dacl,sacl"
+        // call fails, both parts are errors and the run stops, as a per-part G2 failure does.
+        var tree = TwoPartTree();
+        tree.AfterWrite = rel =>
+        {
+            if (rel == "x.txt") lock (tree.Objs) tree.Objs["x.txt"] = tree.Objs["x.txt"] with { SaclProtected = true };
+        };
+        var (recs, s) = Apply(AuditedPlan(), tree, new WalkOptions(Apply: true, CombinedWrite: true));
+        Assert.False(s.Complete);
+        Assert.StartsWith("G2:", s.Stop);
+        Assert.Contains("after writing dacl,sacl", s.Stop);
+        var r = At(recs, "x.txt");
+        Assert.Equal(Outcome.Error, r.Outcome);
+        Assert.Equal(Outcome.Error, r.DaclOutcome);
+        Assert.Equal(Outcome.Error, r.SaclOutcome);
+        Assert.Equal("dacl,sacl", r.Parts);
+        Assert.NotNull(r.After);                                   // the read-back is the evidence
+        Assert.Single(tree.Writes);                                // the one combined write, nothing more
+    }
+
+    [Fact]
+    public void ACombinedWriteErrorMarksBothPartsError()
+    {
+        // A write API error on the single call: the read-back stands in the after image and both
+        // parts are errors, as a per-part write error marks its part.
+        var tree = TwoPartTree();
+        tree.BeforeSaclRead = rel =>
+        {
+            // The second SACL read of x.txt is its pre-write read (the compare's was the first);
+            // the combined write right after it fails.
+            if (rel == "x.txt" && tree.SaclReads.Count(r => r == "x.txt") == 2)
+                tree.WriteFails.Add("x.txt");
+        };
+        var (recs, s) = Apply(AuditedPlan(), tree, new WalkOptions(Apply: true, CombinedWrite: true));
+        Assert.Null(s.Stop);                                       // the read back succeeded: no guard
+        var r = At(recs, "x.txt");
+        Assert.Equal(Outcome.Error, r.Outcome);
+        Assert.Equal(Outcome.Error, r.DaclOutcome);
+        Assert.Equal(Outcome.Error, r.SaclOutcome);
+        Assert.Null(r.Parts);
+        Assert.NotNull(r.After);
+        Assert.Empty(tree.Writes);
+    }
+
+    [Fact]
+    public void CombinedWriteCarriesAnOwnerOnlyDaclSideWithoutTheDaclBit()
+    {
+        // daclCall with daclInCall false: the DACL is right but the rule's owner differs, so the
+        // combined call names the owner and the SACL, never the DACL.
+        var fileRule = SaclRule("rule[1]", "file", "x.txt", FileWant, [AuditFile]) with { Owner = "owner@example.net" };
+        var plan = MakeSaclPlan(SaclRule("rule[0]", "directory", "", DirWant, [AuditDir]), fileRule);
+        var tree = new FakeTree(new()
+        {
+            [""] = new(true, DirWant, true, Sacl: [AuditDir], SaclProtected: true, SaclEverWritten: true),
+            ["x.txt"] = new(false, FileInherited, false, Owner: Users,
+                Sacl: [AU(SA | FA, Other)], SaclProtected: true, SaclEverWritten: true),
+        });
+        var recs = new List<CheckRecord>();
+        var s = new Checker(plan, tree, "root", n => n == "owner@example.net" ? Admins : null,
+            new WalkOptions(Apply: true, CombinedWrite: true)).Run(recs.Add, 1);
+        Assert.True(s.Complete);
+        var w = Assert.Single(tree.Writes, w => w.Rel == "x.txt");
+        Assert.Equal(SecurityInformation.Owner | SecurityInformation.Sacl | SecurityInformation.UnprotectedSacl, w.Info);
+        Assert.Equal(0u, w.Info & (SecurityInformation.Dacl | SecurityInformation.ProtectedDacl | SecurityInformation.UnprotectedDacl));
+        var r = At(recs, "x.txt");
+        Assert.Equal("owner,sacl", r.Parts);
+        Assert.Equal(Admins, tree.Objs["x.txt"].Owner);
+        Assert.Equal([AU(ID | SA | FA, Users)], (IEnumerable<Ace>?)tree.Objs["x.txt"].Sacl);   // the Inherits form's ID part
+    }
 }

@@ -59,9 +59,17 @@ are malformed (no `SA`/`FA`, a creator SID, or a missing or contradictory `sacl`
 top-down with backup intent, never following a reparse point. For each object it works out the
 stored form the reset wants (`inherits`, `explicit_plus_inherits` or `protected`; design section
 2.1), reads the
-DACL, owner and group, and prints one JSON line: `ok`, `write` (the object needs its own write),
+DACL, owner and group, and writes one JSON record per object: `ok`, `write` (the object needs its own write),
 `follows` (it differs only because an ancestor will be written, after which the array re-derives
 it), `keep` (its rule has no `acl:`), `excluded`, `reparse` or `error`. A summary goes to stderr.
+The per-object records go to the run's **record file**, never stdout: with `--state-dir`, `records.jsonl`
+in it; otherwise `permissionreset-smb-check-records-<UTC timestamp>.jsonl` in the current
+directory, or `PATH` with `--records PATH` (`--records` is not valid with `--state-dir`, and
+`--records -` keeps the old behavior and puts the records on stdout). `--records -` leaves only
+what is not per-object on stdout, as the default does: the `{"probe": ...}` line a `sacl:` plan's
+preflight reports when there is no `--evidence-dir`. A non-resume run refuses an existing
+non-empty record file (exit 2); a `--state-dir --resume` appends to `records.jsonl` after cutting
+a torn last line a hard kill can leave.
 It reads no SACL — except with a schema 3 plan (any rule sets `sacl:`), where the compare read
 covers the SACL and the record carries the two part verdicts (`dacl_outcome`, `sacl_outcome`).
 Then `check` enables `SeSecurityPrivilege` and proves the audit bypass on a disposable probe
@@ -75,7 +83,8 @@ usage error, and 3 on a clean stop (below).
 
 `check` also has run control (`docs/plan-smb-run-control.md`). `--state-dir DIR` (new or empty) writes
 the run's state to DIR: `run.json` (the manifest: plan hash, root, identity, one segment per
-process), `records.jsonl` (the same lines as stdout, so a reader takes the last line per path),
+process), `records.jsonl` (the per-object records, one JSON line each, so a reader takes the last
+line per path),
 `checkpoint.jsonl` (one line per completed subtree, with its counts), `status.json` (progress,
 rewritten every `--status-interval` seconds, default 1; `previous_total` names the last completed
 run with the same root and plan from a sibling state dir, when there is one) and `segments/NNN.log`
@@ -86,7 +95,9 @@ open that fails on Windows during the rename. A `STOP` file in DIR asks for a cl
 closing the console: the object in progress finishes, the state is flushed, and the run exits 3.
 `--resume --state-dir DIR` continues a stopped (or failed) run, re-checking only what no completed
 subtree covers; it is refused when the plan hash, root or command differ, while the run's last
-process is still alive, or after the run completed. Without `--state-dir` a stop exits 3 the same
+process is still alive, or after the run completed. A checkpoint entry is written only after the
+records it covers are durable in the record file, so a hard kill loses at most a torn tail of
+one line, which `--resume` cuts before appending. Without `--state-dir` a stop exits 3 the same
 way, with nothing left to resume; stdout and the summary are unaffected by `--state-dir` either way.
 
 `apply` takes the same schema 2 plan and walks the same way, but writes. Each object whose DACL
@@ -111,14 +122,24 @@ and exits 1. With a schema 3 plan (any rule sets `sacl:`), `apply` writes SACLs 
 then proves the audit bypass, the root's desired audit ACEs on the probe's children and the
 recorded `S:AI` rule before any tree SACL is read; the probe's events are the
 `preflight-shard-000001.log` in the evidence directory. A two-part object (DACL and SACL both
-differ) gets one write per part, in `--write-order` order: `sacl-first` (default) or `dacl-first`,
-which prints a NOTE once — new access can go unaudited if a SACL write fails after its DACL
-write — and is recorded in the manifest. `--root-sacl-protected` (on `check` too) forces the
-root's SACL **Protected**, independently of `--root-protected`.
+differ) goes in one combined write by default (unqualified on hardware, Q-SACL-COMBINED; a NOTE
+says so before any write, and the manifest records `write_mode: combined`);
+`--no-combined-write` selects the two-write path: one write per part, in `--write-order`
+order — `sacl-first` (default) or `dacl-first`, which prints a NOTE once (new access can go
+unaudited if a SACL write fails after its DACL write) and is recorded in the manifest.
+`--write-order` has no effect without `--no-combined-write` (an explicit one prints a NOTE saying
+so); `--combined-write` is accepted as a no-op for compatibility. `--root-sacl-protected` (on
+`check` too) forces the root's SACL **Protected**, independently of `--root-protected`.
 `--root-protected` (on `check` too) makes the root **Protected**, for a root whose inherited ACEs may
 be a frozen copy. `--checkpoint FILE` records complete directories (a directory and all its files
 right on every part the plan names) in a v2 checkpoint; on a plan with a `sacl:` rule it also
-records each directory's compare-time SACL before any write in that directory. `--resume` skips the
+records each directory's compare-time SACL before any write in that directory. The per-object
+records go to the record file: `FILE.records.jsonl` with `--checkpoint`, otherwise
+`permissionreset-smb-apply-records-<UTC timestamp>.jsonl` in the current directory, or `PATH` with
+`--records PATH`; `--records -` puts them on stdout, the old behavior. A checkpoint line is
+written only after the records it covers are durable in the record file, and a non-resume run
+refuses an existing non-empty record file (exit 2); `--resume` cuts its torn last line before
+appending. `--resume` skips the
 files of complete directories on the next run, schema 3 plans included, and uses the recorded
 compare-time SACLs to tell a frozen copy from before the first run (a `Write`) from a child that
 should have followed that run's parent write (G1-SACL). It refuses a checkpoint whose plan, root,

@@ -45,6 +45,9 @@ public sealed class CheckCliTests : IDisposable
             _ => null);
         var o = new StringWriter();
         var e = new StringWriter();
+        // check's record-content assertions read stdout: --records - keeps them there (and no
+        // record file appears in the current directory). plan has no records.
+        if (args[0] is "check" or "apply") args = [args[0], "--records", "-", .. args[1..]];
         int code = Cli.Run(args, o, e, check: deps);
         return (code, o.ToString(), e.ToString());
     }
@@ -143,21 +146,24 @@ public sealed class CheckCliTests : IDisposable
         Assert.Equal("write", root.RootElement.GetProperty("outcome").GetString());
     }
 
-    sealed class FailingWriter : StringWriter
-    {
-        public override void WriteLine(string? value) => throw new IOException("the pipe is broken");
-    }
-
+    // The record file's writes go through the batching RecordWriter on the consumer thread, so a
+    // failing stream surfaces on a later Write or Flush of the walk's emit (the old per-line path
+    // threw on WriteLine; the record-failure stop is the same).
     [Fact]
     public void AFaultWhileEmittingStopsWithExitOne()
     {
-        var deps = new CheckDeps(_ => { }, _ => RightTree(), _ => null);
+        var deps = new CheckDeps(_ => { }, _ => RightTree(), _ => null, OpenRecords: (_, _) => new RecordWriterTests.ThrowingStream());
         var e = new StringWriter();
-        int code = Cli.Run(["check", "--workers", "4", PlanFile(Usual), "R"], new FailingWriter(), e, check: deps);
-        Assert.Equal(1, code);
-        Assert.Contains("check: stopped: ", e.ToString());
-        Assert.Contains("the pipe is broken", e.ToString());
-        Assert.Contains("the check is incomplete", e.ToString());
+        var tmp = Path.Combine(Path.GetTempPath(), $"smbr-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            int code = Cli.Run(["check", "--workers", "4", "--records", tmp, PlanFile(Usual), "R"], new StringWriter(), e, check: deps);
+            Assert.Equal(1, code);
+            Assert.Contains("check: stopped: ", e.ToString());
+            Assert.Contains("the pipe is broken", e.ToString());
+            Assert.Contains("the check is incomplete", e.ToString());
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
 
     [Fact]
@@ -175,10 +181,10 @@ public sealed class CheckCliTests : IDisposable
         var deps = new CheckDeps(_ => { }, _ => tree, n => n == "owner@example.net" ? "S-1-5-21-1-2-3-1002" : null);
         var o = new StringWriter();
         var e = new StringWriter();
-        Assert.Equal(0, Cli.Run(["check", PlanFile(plan), "R"], o, e, check: deps));
+        Assert.Equal(0, Cli.Run(["check", "--records", "-", PlanFile(plan), "R"], o, e, check: deps));
         o = new StringWriter();
         e = new StringWriter();
-        Assert.Equal(1, Cli.Run(["check", "--validate", PlanFile(plan), "R"], o, e, check: deps));
+        Assert.Equal(1, Cli.Run(["check", "--records", "-", "--validate", PlanFile(plan), "R"], o, e, check: deps));
         Assert.Contains("\"outcome\":\"write\"", o.ToString());
     }
 
@@ -224,7 +230,7 @@ public sealed class CheckCliTests : IDisposable
         var deps = new CheckDeps(_ => { }, _ => RightTree(), n => n == "user@example.net" ? Users : null);
         var o = new StringWriter();
         var e = new StringWriter();
-        int code = Cli.Run(["check", PlanFile(named), "R"], o, e, check: deps);
+        int code = Cli.Run(["check", "--records", "-", PlanFile(named), "R"], o, e, check: deps);
         Assert.Equal(0, code);
         Assert.Contains($"check: principal user@example.net = {Users}", e.ToString());
     }
@@ -305,13 +311,26 @@ public sealed class CheckCliTests : IDisposable
     }
 
     // #93 review (6): check writes nothing in the tree, so --write-order cannot have been
-    // validated by it; a NOTE says so rather than accepting the flag silently.
+    // validated by it; a NOTE says so rather than accepting the flag silently. --combined-write
+    // and --no-combined-write are apply-only switches for the same reason and get the same
+    // treatment.
     [Fact]
     public void WriteOrderOnCheckPrintsANoteThatItHasNoEffect()
     {
         var (code, _, err) = Run(RightTree(), null, "check", "--write-order", "dacl-first", PlanFile(Usual), "R");
         Assert.Equal(0, code);
         Assert.Contains("check: NOTE: --write-order has no effect on check", err);
+        Assert.DoesNotContain("no effect", Run(RightTree(), null, "check", PlanFile(Usual), "R").Err);
+    }
+
+    [Theory]
+    [InlineData("--combined-write")]
+    [InlineData("--no-combined-write")]
+    public void CombinedWriteOnCheckPrintsANoteThatItHasNoEffect(string flag)
+    {
+        var (code, _, err) = Run(RightTree(), null, "check", flag, PlanFile(Usual), "R");
+        Assert.Equal(0, code);
+        Assert.Contains($"check: NOTE: {flag} has no effect on check", err);
         Assert.DoesNotContain("no effect", Run(RightTree(), null, "check", PlanFile(Usual), "R").Err);
     }
 }
