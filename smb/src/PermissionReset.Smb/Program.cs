@@ -79,7 +79,7 @@ static class Cli
                                         a sacl: plan. --write-order dacl-first writes access before
                                         auditing on a two-part object; a NOTE says what that risks.
                                         By default each two-part object's DACL and SACL go in one
-                                        combined write (unqualified on hardware, Q-SACL-COMBINED);
+                                        combined write;
                                         --no-combined-write selects the two-write path, and
                                         --combined-write is kept as a no-op for compatibility.
                                         --write-order orders the two-write path only; with the
@@ -552,7 +552,7 @@ static class Cli
     static int Apply(string[] args, TextWriter stdout, TextWriter stderr, CheckDeps? deps)
     {
         // combinedWrite is the CLI default: a two-part object goes out as one write
-        // (Q-SACL-COMBINED, unqualified on hardware). --no-combined-write selects the two-write
+        // (Q-SACL-COMBINED, resolved for default-on). --no-combined-write selects the two-write
         // path; --combined-write is accepted as a no-op, and the last of the two flags wins.
         bool rootProtected = false, rootSaclProtected = false, resume = false, combinedWrite = true, orderGiven = false;
         WriteOrder order = WriteOrder.SaclFirst;
@@ -660,7 +660,7 @@ static class Cli
         // printed for it and it keeps the split path's messages.
         if (combinedWrite && checker.SaclMode)
         {
-            stderr.WriteLine("apply: NOTE: each two-part object's DACL and SACL go in one combined write (unqualified on hardware, Q-SACL-COMBINED); --no-combined-write selects the two-write path");
+            stderr.WriteLine("apply: NOTE: each two-part object's DACL and SACL go in one combined write (the default); --no-combined-write selects the two-write path");
             if (orderGiven)
                 stderr.WriteLine("apply: NOTE: --write-order has no effect without --no-combined-write: a two-part object is one write, not two ordered ones; it orders only the split path");
         }

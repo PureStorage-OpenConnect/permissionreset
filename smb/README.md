@@ -5,7 +5,8 @@ array's own model over SMB: SIDs without id mapping, inherited flags as stored, 
 `SeSecurityPrivilege`. Why it exists, and what is still open before it can write anything, is in
 [the decision record](../docs/decision-flasharray-smb-20261107.md).
 
-**Status: released as `smb-v0.1.0`** (tag on `959c505`). It reads and decodes descriptors,
+**Status: `smb-v0.2.0` is the current release candidate; `smb-v0.1.0` is the last tagged release**
+(tag on `959c505`). It reads and decodes descriptors,
 validates plans, checks a tree against a plan (`check`, phase 1 of
 [the write-path design](DESIGN-write-path.md)) and resets DACLs (`apply`, phase 2) on FlashArray
 over SMB. `smb-v0.1.0` was qualified on FlashArray with a run at `2e0ad61`, then targeted
@@ -15,14 +16,14 @@ targeted because the change after `2e0ad61` only alters how the plan file is rea
 access. Earlier records: `apply` at `e834ac8`
 ([record](../benchmarks/qual-smb-apply-e834ac8-20261119/RESULTS.md)), `inspect` and `check`
 read-only at `700630b` ([results](../benchmarks/qual-smb-check-700630b-20261116/RESULTS.md)).
-Each release is qualified on its own assets. SACL writes (phase 3) are built but not qualified on hardware;
+Each release is qualified on its own assets. SACL writes (phase 3) are built, and only the combined-write path has a hardware run (#103, #105);
 a change to the write path needs its own hardware run before the next `smb-v*` tag.
 
 | Platform | Tool |
 |---|---|
 | FlashBlade, NFS-written data | `permissionreset` (repository root) |
 | FlashArray, any data | `permissionreset-smb` (this directory) |
-| SMB-written data, SACL only | `tools/set-saclonly/` (`permissionreset-smb`'s SACL writes are built but unqualified) |
+| SMB-written data, SACL only | `tools/set-saclonly/` (`permissionreset-smb`'s SACL writes are built; only the combined write has a hardware run) |
 
 ## Commands
 
@@ -122,7 +123,7 @@ and exits 1. With a schema 3 plan (any rule sets `sacl:`), `apply` writes SACLs 
 then proves the audit bypass, the root's desired audit ACEs on the probe's children and the
 recorded `S:AI` rule before any tree SACL is read; the probe's events are the
 `preflight-shard-000001.log` in the evidence directory. A two-part object (DACL and SACL both
-differ) goes in one combined write by default (unqualified on hardware, Q-SACL-COMBINED; a NOTE
+differ) goes in one combined write by default (lab-qualified on FlashArray, #105; a NOTE
 says so before any write, and the manifest records `write_mode: combined`);
 `--no-combined-write` selects the two-write path: one write per part, in `--write-order`
 order — `sacl-first` (default) or `dacl-first`, which prints a NOTE once (new access can go
