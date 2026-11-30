@@ -33,7 +33,7 @@ Requested items first, then everything else under `smb/` that is on `main` since
 | #105 | `925e927` | The combined write is `apply`'s default for two-part objects; `--no-combined-write` opts out to the previous two calls in `--write-order` order; `--combined-write` stays a no-op. DACL-only and SACL-only objects are written as before. A NOTE prints before any write on a plan with a `sacl:` rule | Smoke **PASS** in lab qualification, one hardware lab, at `cadb7d5`: default 1.54x, opt-out equals the pre-#103 behavior, read-back identical, `--validate` exit 0. Q-SACL-COMBINED is resolved for default-on by Robert's decision (the design file still lists it; see section 5). Offline tests as well |
 | #101 | closed | Superseded by #104, which includes its commit | n/a |
 | (stdout batching) | `9410c56`, `815afc3` | Intermediate commits on the path to #104; their stdout-batching design was replaced by the record file | See #104 |
-| #90, #91, #92, #93, #95 | `c94d959`, `5ecdaae`, `4776b78`, `bda30ed`, `cdec283` | Phase 3, SACL writes over SMB: SACL model and FakeTree, plan schema 3, the SACL walk and write path, the SACL preflight, checkpoint v2 | **Built, not qualified on hardware** (`smb/README.md`). Not in the requested list; it is in the binary, so it is listed |
+| #90, #91, #92, #93, #95 | `c94d959`, `5ecdaae`, `4776b78`, `bda30ed`, `cdec283` | Phase 3, SACL writes over SMB: SACL model and FakeTree, plan schema 3, the SACL walk and write path, the SACL preflight, checkpoint v2 | **Supported on FlashArray over SMB** (Robert's decision, option A): SACL-only and Both modes passed `--validate` and read-back in two hardware labs (lab qualification; evidence in the private lab repo). Not qualified: see section 4 |
 | #82 | `0767c85` | Phase 3 design, `smb/DESIGN-sacl-write.md` | Docs |
 | #86 | `cd4ed1e` | The release exe is reproducible (pinned SDK, private SDK copy, deterministic build) | Offline checks in CI |
 | #81 | `e481e53` | README: phase 1 evidence at `700630b`, requalification pending | Docs |
@@ -82,9 +82,13 @@ need their own run before they are called qualified.
   the combined-write encode-fallback path (a part or descriptor that fails to encode falls back to
   two calls), a non-default `--write-order` (it only orders the `--no-combined-write` path), and
   more than one kill point.
-- **Not claimed:** SACL writes (phase 3 as a whole), the preflight and checkpoint v2 are not
-  hardware qualified beyond the combined-write runs above. #96 and #100 have no run at this revision
-  other than the run-control kill scenario that #104 passed.
+- **Qualified (SACL writes, phase 3):** SACL-only and Both modes on FlashArray over SMB passed
+  `--validate` and read-back in two hardware labs. SACL writes are **supported** in v0.2.0 on that
+  combination.
+- **Not qualified:** SACL writes by an identity that holds `SeSecurityPrivilege` (the lab runs used an
+  identity without it), and SACL writes on FlashBlade SMB. Do not describe either as supported.
+- **No run at this revision:** #96 and #100, other than the run-control kill scenario that #104
+  passed.
 
 ## 5. Before a tag (decisions for the maintainers)
 
@@ -92,11 +96,13 @@ need their own run before they are called qualified.
    `pack.ps1` refuses a tag whose X.Y.Z differs. The bump changes the binary, so the section 6
    checksums are from the bumped head.
 2. **Combined write as the default.** Q-SACL-COMBINED is resolved for default-on by Robert's
-   decision, on the lab results in section 2. Update `smb/DESIGN-sacl-write.md` if it still lists the
-   question as open. The release text names `--no-combined-write` as the opt-out and lists the
+   decision, on the lab results in section 2; `smb/DESIGN-sacl-write.md` records it as resolved. The
+   release text names `--no-combined-write` as the opt-out and lists the
    unverified paths in section 4.
-3. **SACL writes in the same release.** They are in the binary and unqualified. Either qualify them
-   in this round or say in the release text that they are built but not supported.
+3. **SACL writes: decided, supported on FlashArray over SMB** (Robert, option A). SACL-only and Both
+   modes passed `--validate` and read-back in two hardware labs. The release text says supported on
+   FlashArray over SMB and lists as not qualified: an identity holding `SeSecurityPrivilege`, and
+   FlashBlade SMB.
 4. **Output change.** Per-object records no longer go to stdout (section 8).
 
 ## 6. Artifact checksums (dry-run of the pack)
@@ -140,7 +146,11 @@ release the tag workflow creates, and the qualification must run on those.
 >   restores two calls). In a lab Both-mode run this raised throughput from ~4,990 to ~7,660 parts/s
 >   (1.54x) and cut SMB operations per object from 22.81 to 13.81 (lab qualification, FlashArray over SMB; read-back
 >   identical to the two-call path).
-> - SACL writes (phase 3) are built. **They are not qualified on hardware.**
+> - SACL writes (phase 3) are supported on FlashArray over SMB: SACL-only and Both modes passed
+>   `--validate` and read-back in two hardware labs.
+>
+> Not qualified: SACL writes by an identity that holds `SeSecurityPrivilege` (the lab runs used an
+> identity without it) and SACL writes on FlashBlade SMB.
 >
 > Known limitations: the torn-line repair, the combined-write encode-fallback path and a non-default
 > `--write-order` are not exercised on hardware. Qualification of the tagged assets: TBD.
