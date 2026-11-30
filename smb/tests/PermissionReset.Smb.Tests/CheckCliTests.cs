@@ -311,13 +311,23 @@ public sealed class CheckCliTests : IDisposable
     }
 
     // #93 review (6): check writes nothing in the tree, so --write-order cannot have been
-    // validated by it; a NOTE says so rather than accepting the flag silently.
+    // validated by it; a NOTE says so rather than accepting the flag silently. --combined-write
+    // is an apply-only switch for the same reason and gets the same treatment.
     [Fact]
     public void WriteOrderOnCheckPrintsANoteThatItHasNoEffect()
     {
         var (code, _, err) = Run(RightTree(), null, "check", "--write-order", "dacl-first", PlanFile(Usual), "R");
         Assert.Equal(0, code);
         Assert.Contains("check: NOTE: --write-order has no effect on check", err);
+        Assert.DoesNotContain("no effect", Run(RightTree(), null, "check", PlanFile(Usual), "R").Err);
+    }
+
+    [Fact]
+    public void CombinedWriteOnCheckPrintsANoteThatItHasNoEffect()
+    {
+        var (code, _, err) = Run(RightTree(), null, "check", "--combined-write", PlanFile(Usual), "R");
+        Assert.Equal(0, code);
+        Assert.Contains("check: NOTE: --combined-write has no effect on check", err);
         Assert.DoesNotContain("no effect", Run(RightTree(), null, "check", PlanFile(Usual), "R").Err);
     }
 }

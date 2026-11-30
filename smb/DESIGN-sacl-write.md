@@ -668,7 +668,7 @@ the records in section 1 settle. **Blocks** is what stays blocked until the open
 | Q-SACL-SCOPE | Does a parent SACL change reach excluded subtrees and `Keep` subtrees under it? | **Answered for what is stored** (K15): excluded and left objects show the parent's inheritable ACEs. Open: nothing for the design; the operator docs state it. | nothing |
 | Q-SACL-OPAQUE | Does FlashArray store mandatory label, resource attribute or scoped policy ACEs over SMB? | **Partly answered** (K13): object and callback ACEs are dropped on write. Open: the three K8 types. | whether 4.5's refusal can fire in practice |
 | Q-SACL-SIZE | The largest SACL and the largest combined descriptor the array accepts. Is an over-size write refused cleanly, with both ACLs unchanged? | **Partly answered** (phase 3 qualification): the limit is 65,536 bytes of self-relative descriptor per write, so 65,516 bytes of ACL in a SACL-only write; ACLs of 65,520-65,532 bytes, which a 65,535-per-ACL check passed, are refused with error 87. The encoder now checks the descriptor (4.5). Open: whether both ACLs are unchanged after the refusal. | the error path |
-| Q-SACL-COMBINED | Is one `DACL\|SACL` write equivalent to two single-part writes, including when it fails? | open | nothing in phase 3; a later optimisation |
+| Q-SACL-COMBINED | Is one `DACL\|SACL` write equivalent to two single-part writes, including when it fails? | open | nothing in phase 3; a later optimisation. Apply's opt-in prototype flag `--combined-write` (unqualified on hardware) exists for the lab run that answers it |
 
 Q-OWN (design section 7) also gates the creator SIDs in `sacl:`, which stay refused until it is
 answered.

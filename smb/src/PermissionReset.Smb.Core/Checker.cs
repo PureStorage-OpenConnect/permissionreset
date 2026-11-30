@@ -113,9 +113,11 @@ public enum WriteOrder { SaclFirst, DaclFirst }
 // Options for a walk. Apply needs an IWritableTree. RootProtected forces the root's DACL form to
 // Protected (design 2.2: a frozen ID copy on the root cannot be detected); RootSaclProtected does
 // the same for its SACL, independently (3.2, decision 4). Order applies only to objects whose two
-// parts are both written.
+// parts are both written, and not under CombinedWrite, where they go out as one write.
+// CombinedWrite is the opt-in prototype for Q-SACL-COMBINED: a two-part object's DACL and SACL go
+// in a single DACL|SACL write instead of the default two calls. It is unqualified on hardware.
 public sealed record WalkOptions(bool Apply = false, bool RootProtected = false,
-    WriteOrder Order = WriteOrder.SaclFirst, bool RootSaclProtected = false);
+    WriteOrder Order = WriteOrder.SaclFirst, bool RootSaclProtected = false, bool CombinedWrite = false);
 
 // Checker is the top-down walk of the write path (smb/DESIGN-write-path.md, sections 2, 3 and 5;
 // the SACL half is smb/DESIGN-sacl-write.md). For every object it picks the desired DACL from the
@@ -957,12 +959,18 @@ public sealed class Checker
     readonly record struct TwoPartWrite(Outcome? Dacl, string? DaclDetail, Outcome? Sacl, string? SaclDetail,
         string? Parts, string? Before, string? After, string? Error, bool Guard, bool DropSubtree);
 
-    // WriteParts is the saclMode write path (smb/DESIGN-sacl-write.md, 4.1, 4.2, 4.4 and 4.5). Each
-    // part is its own Write call, never a combined DACL|SACL one (Q-SACL-COMBINED): the DACL call
+    // WriteParts is the saclMode write path (smb/DESIGN-sacl-write.md, 4.1, 4.2, 4.4 and 4.5). By
+    // default each part is its own Write call, never a combined DACL|SACL one (a combined write is
+    // unverified on hardware, Q-SACL-COMBINED): the DACL call
     // carries owner and group when the rule names them and they differ (4.1, decision 15) and never
     // names the SACL; the SACL call carries the SACL with exactly one protection flag stated and
     // the control word of 4.1, and never names anything else. When both parts differ the order is
     // opt.Order (4.2). compareSeen is the compare-time read, with the SACL.
+    //
+    // opt.CombinedWrite is the opt-in prototype for Q-SACL-COMBINED: a two-part object goes out as
+    // ONE Write with DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION (owner and group when
+    // the DACL side names them), one read-back and both parts' G2 against it; opt.Order has no
+    // effect there. A part refused at encode keeps the per-part behaviour below.
     //
     // The first write's pre-write check covers every part against the compare-time read; before
     // the second write the part the first write changed is compared against the first write's
@@ -1026,6 +1034,28 @@ public sealed class Checker
                 saclEncode = $"encode sacl: {e.Message}; that part was not written";
             }
         }
+
+        // opt.CombinedWrite (the Q-SACL-COMBINED prototype): a two-part object goes out as ONE
+        // DACL|SACL Write instead of the two ordered calls, and opt.Order has no effect on it.
+        // Only when both parts have a call and both encoded; a part refused at encode, or a
+        // descriptor that fits alone but not together, keeps the per-part behaviour below.
+        byte[]? combinedSd = null;
+        if (opt.CombinedWrite && daclCall && saclCall && daclEncode is null && saclEncode is null)
+        {
+            // The control word states exactly what the two separate writes would: the DACL's
+            // protection (F5) and the SACL's (4.1); Build sets each present bit from the ACLs it
+            // is given, so an owner-only DACL side never sets the DACL's.
+            ushort control = (ushort)((daclDesired!.Protected ? Control.DaclProtected : Control.DaclAutoInherited)
+                | SaclModel.WriteControl(saclDesired!.Protected));
+            try
+            {
+                combinedSd = DescriptorBuilder.Build(control, owner ? wantOwner : null, group ? wantGroup : null,
+                    saclDesired.Aces, daclInCall ? daclDesired.Aces : null);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { combinedSd = null; }
+        }
+        if (combinedSd is not null)
+            return CombinedCall(string.Join(",", daclParts.Append("sacl")), daclInfo | saclInfo, combinedSd, before);
 
         var calls = (daclCall, saclCall) switch
         {
@@ -1153,6 +1183,62 @@ public sealed class Checker
         TwoPartWrite WholeError(string? parts0, string? before0, string msg) => new(
             daclCall ? Outcome.Error : null, msg, saclCall ? Outcome.Error : null, msg,
             parts0, before0, null, msg, false, true);
+
+        // The one-write combined call (opt.CombinedWrite): the single Write carries both parts'
+        // info bits, then one read-back is compared by both parts' G2. A failure errors BOTH
+        // parts and drops the subtree, as a per-part failure does.
+        TwoPartWrite CombinedCall(string partList, uint info, byte[] sd, Descriptor before0)
+        {
+            Descriptor after;
+            try { ((IWritableTree)tree).Write(rel, info, sd); }
+            catch (Exception e)
+            {
+                // As per part (K13, 4.4): a write API error is not proof of what is stored, so the
+                // object is read back; a read that fails too leaves its state unknown and stops.
+                string msg;
+                string? afterRaw;
+                bool guard = false;
+                try
+                {
+                    afterRaw = Descriptor.Decode(tree.Read(rel, withSacl: true).Descriptor).Raw;
+                    msg = $"write {partList}: {e.Message}; the read back shows what is stored in the after image";
+                }
+                catch (Exception e2)
+                {
+                    afterRaw = null;
+                    msg = $"write {partList}: {e.Message}; the read back to learn what is stored failed too ({e2.Message}), so what is stored of {Show(rel)} is unknown. No further writes were started.";
+                    guard = true;
+                }
+                return new TwoPartWrite(Outcome.Error, msg, Outcome.Error, msg, null, before0.Raw, afterRaw, msg, guard, true);
+            }
+            try { after = Descriptor.Decode(tree.Read(rel, withSacl: true).Descriptor); }
+            catch (Exception e)
+            {
+                var msg = $"G2: {Show(rel)}: written ({partList}) but could not be read back: {e.Message}. No further writes were started.";
+                return new TwoPartWrite(Outcome.Error, msg, Outcome.Error, msg, partList, before0.Raw, null, msg, true, true);
+            }
+            // Each half's read-back check expects the other half's parts untouched, and here both
+            // moved, so each half runs against a before-image handed the other half's new state:
+            // the DACL half gets the SACL and its control bits as read back (its "the SACL
+            // changed" and SACL control rows pass it, leaving them to the SACL half), the SACL
+            // half gets the descriptor as read back with the expected owner and group (its owner,
+            // group, DACL and non-SACL control rows pass it, leaving them to the DACL half).
+            var wantOwnerG2 = owner ? wantOwner : before0.Owner;
+            var wantGroupG2 = group ? wantGroup : before0.Group;
+            var beforeForDacl = before0 with
+            {
+                Sacl = after.Sacl,
+                Control = (ushort)((before0.Control & ~KeptControl) | (after.Control & KeptControl)),
+            };
+            var g2 = ReadbackDiff(daclDesired!, beforeForDacl, after, wantOwnerG2, wantGroupG2, daclInCall)
+                ?? SaclModel.ReadbackDiff(saclDesired!, after with { Owner = wantOwnerG2, Group = wantGroupG2 }, after);
+            if (g2 is not null)
+            {
+                var msg = $"G2: {Show(rel)}: after writing {partList}, {g2}. No further writes were started.";
+                return new TwoPartWrite(Outcome.Error, msg, Outcome.Error, msg, partList, before0.Raw, after.Raw, msg, true, true);
+            }
+            return new TwoPartWrite(Outcome.Written, null, Outcome.Written, null, partList, before0.Raw, after.Raw, null, false, false);
+        }
     }
 
     const ushort KeptControl = Control.SaclAutoInherited | Control.SaclProtected | Control.SaclPresent;

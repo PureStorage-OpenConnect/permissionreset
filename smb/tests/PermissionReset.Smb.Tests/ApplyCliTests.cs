@@ -380,6 +380,75 @@ public sealed class ApplyCliTests : IDisposable
             saclFirst.Writes.First(w => w.Rel == "x.txt").Info);
     }
 
+    // ---- --combined-write (Q-SACL-COMBINED, opt-in) ---------------------------------------------
+
+    [Fact]
+    public void CombinedWritePrintsTheNoteOnceWritesOnceAndRecordsTheModeInTheManifest()
+    {
+        // The flag is recorded in the manifest as write_mode combined; without it the same field
+        // says split, and the object is the default's two writes.
+        int Notes(Result r) => r.Err.Split('\n').Count(l => l.Contains("NOTE: --combined-write"));
+        var tree = TwoPart();
+        var ev = Temp("ev");
+        var r = Run(tree, "apply", "--combined-write", "--evidence-dir", ev, PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.Equal(1, Notes(r));
+        Assert.Contains("unqualified on hardware", r.Err);
+        var w = Assert.Single(tree.Writes, w => w.Rel == "x.txt");
+        Assert.Equal(SecurityInformation.Dacl | SecurityInformation.Sacl,
+            w.Info & (SecurityInformation.Dacl | SecurityInformation.Sacl));
+        using var m = JsonDocument.Parse(File.ReadAllText(Path.Combine(ev, "manifest.json")));
+        Assert.Equal("combined", m.RootElement.GetProperty("write_mode").GetString());
+
+        var split = TwoPart();
+        var ev2 = Temp("ev");
+        var r2 = Run(split, "apply", "--evidence-dir", ev2, PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r2.Code);
+        Assert.Equal(0, Notes(r2));
+        Assert.Equal(2, split.Writes.Count(w => w.Rel == "x.txt"));
+        using var m2 = JsonDocument.Parse(File.ReadAllText(Path.Combine(ev2, "manifest.json")));
+        Assert.Equal("split", m2.RootElement.GetProperty("write_mode").GetString());
+    }
+
+    [Fact]
+    public void CombinedWriteWithAnExplicitWriteOrderSaysTheOrderHasNoEffect()
+    {
+        // --write-order is accepted (as check accepts it) but documented: one write, no order.
+        var tree = TwoPart();
+        var r = Run(tree, "apply", "--combined-write", "--write-order", "dacl-first", PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.Contains("--write-order has no effect with --combined-write", r.Err);
+        Assert.DoesNotContain("NOTE: --write-order dacl-first", r.Err);
+        Assert.Single(tree.Writes, w => w.Rel == "x.txt");
+    }
+
+    [Fact]
+    public void CombinedWriteWithoutAnExplicitWriteOrderStaysSilentAboutTheOrder()
+    {
+        var tree = TwoPart();
+        var r = Run(tree, "apply", "--combined-write", PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.DoesNotContain("--write-order", r.Err);
+    }
+
+    [Fact]
+    public void CombinedWriteRecordsGoToTheRecordsFileLikeTheSplitWriteOnes()
+    {
+        // #104's record file and --combined-write together: the per-object records land in the
+        // --records PATH file, not on stdout, exactly as they do in the default two-write mode.
+        var tree = TwoPart();
+        var rec = Temp("records") + ".jsonl";
+        _temp.Add(rec);
+        var r = Run(tree, "apply", "--combined-write", "--records", rec, PlanFile(AuditedPlan()), "R");
+        Assert.Equal(0, r.Code);
+        Assert.Contains($"apply: records: {rec}", r.Err);
+        Assert.DoesNotContain("\"outcome\":\"written\"", r.Out);      // no per-object records on stdout
+        var lines = File.ReadAllLines(rec);                            // in the file instead
+        var written = Assert.Single(lines, l => l.Contains("\"outcome\":\"written\""));
+        Assert.Contains("\"parts\":\"dacl,sacl\"", written);          // the one combined write, both parts
+        Assert.Contains(lines, l => l.Contains("\"outcome\":\"ok\""));
+    }
+
     [Theory]
     [InlineData("apply")]
     [InlineData("check")]
