@@ -457,6 +457,23 @@ public sealed class ApplyCliTests : IDisposable
         Assert.Single(tree.Writes, w => w.Rel == "x.txt");
     }
 
+    // A plan without a sacl: rule has no two-part objects: the combined default prints no NOTE
+    // for it, and an explicit dacl-first keeps the split path's NOTE as before.
+    [Fact]
+    public void APlanWithoutSaclPrintsNoCombinedWriteNote()
+    {
+        var r = Run(Flattened(), "apply", PlanFile(Usual), "R");
+        Assert.Equal(0, r.Code);
+        Assert.DoesNotContain("combined write", r.Err);
+        Assert.DoesNotContain("--write-order", r.Err);
+
+        var r2 = Run(Flattened(), "apply", "--write-order", "dacl-first", PlanFile(Usual), "R");
+        Assert.Equal(0, r2.Code);
+        Assert.DoesNotContain("combined write", r2.Err);
+        Assert.DoesNotContain("has no effect without --no-combined-write", r2.Err);
+        Assert.Contains("NOTE: --write-order dacl-first", r2.Err);
+    }
+
     [Fact]
     public void DefaultApplyWithoutAnExplicitWriteOrderStaysSilentAboutTheOrder()
     {

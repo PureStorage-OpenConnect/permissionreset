@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - permissionreset-smb: `apply` now writes a two-part object (its DACL and SACL both differ) in one
   combined `SetKernelObjectSecurity(DACL|SACL)` call by default, instead of PR #103's opt-in
   `--combined-write`. The combined write stays **unqualified on hardware** (Q-SACL-COMBINED is
-  still open); a NOTE before any write says so. The new `--no-combined-write` selects the old two-call path,
+  still open); on a plan with a `sacl:` rule a NOTE before any write says so. The new
+  `--no-combined-write` selects the old two-call path,
   which `--write-order` then orders as before (an explicit `--write-order` without
   `--no-combined-write` has no effect and a NOTE says so); `--combined-write` is kept as a no-op
   for compatibility, and `check --no-combined-write` prints the same no-effect NOTE as

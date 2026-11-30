@@ -656,8 +656,9 @@ static class Cli
         // default): each two-part object is one write, it is unverified on hardware
         // (Q-SACL-COMBINED), and --no-combined-write selects the two-write path. With it an
         // explicitly given --write-order does nothing and gets its own NOTE rather than
-        // dacl-first's.
-        if (combinedWrite)
+        // dacl-first's. A plan without a sacl: rule has no two-part objects, so neither NOTE is
+        // printed for it and it keeps the split path's messages.
+        if (combinedWrite && checker.SaclMode)
         {
             stderr.WriteLine("apply: NOTE: each two-part object's DACL and SACL go in one combined write (unqualified on hardware, Q-SACL-COMBINED); --no-combined-write selects the two-write path");
             if (orderGiven)
