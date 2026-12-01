@@ -80,7 +80,10 @@ flow: **Earlier runs...** in Run control (bottom of the left rail) opens it. It 
 step, a failed apply or validation, or an apply nobody has validated. The warning names the run folder
 and what is left. **Leave this run** goes on; **Stay here** changes nothing. Neither touches the old
 run's folder, which stays under Earlier runs and can be opened again. The warning appears under the
-Run control buttons, next to the button that raised it. Both are disabled while a process is
+Run control buttons, next to the button that raised it. When the list or the warning does not fit
+the left rail, the window grows to show it (down, then up, to the edge of the work area) and the rail
+scrolls past that; closing the list gives the height back unless the window was resized meanwhile.
+Both are disabled while a process is
 running or followed: force stop or wait first.
 
 Two files in a run folder are the console's own notes, never read by the CLI: `gui-run.json` (root,

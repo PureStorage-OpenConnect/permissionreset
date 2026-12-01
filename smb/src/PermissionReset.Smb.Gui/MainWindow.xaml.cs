@@ -26,6 +26,48 @@ public partial class MainWindow : Window
                 Records.ScrollIntoView(Records.Items[^1]);
         };
         LogBox.TextChanged += (_, _) => LogBox.ScrollToEnd();
+
+        // The list of earlier runs and the leave warning appear at the bottom of the left rail. When
+        // what appears does not fit, the window grows to show it, as far as the screen allows; past
+        // that the rail scrolls, and what was revealed is scrolled into view.
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.RunsOpen) or nameof(MainViewModel.LeaveWarning))
+                Dispatcher.BeginInvoke(FitRail, System.Windows.Threading.DispatcherPriority.Loaded);
+        };
+    }
+
+    double? heightBeforeGrowing;
+    double grownHeight;
+
+    void FitRail()
+    {
+        RailScroll.UpdateLayout();
+        var revealed = vm.RunsOpen || vm.LeaveWarning.Length > 0;
+        if (!revealed)
+        {
+            // Give back the height that was taken, unless the operator has resized the window since.
+            if (heightBeforeGrowing is { } before && Math.Abs(Height - grownHeight) < 1) Height = before;
+            heightBeforeGrowing = null;
+            return;
+        }
+        if (WindowState == WindowState.Normal)
+        {
+            var work = SystemParameters.WorkArea;
+            var deficit = RailScroll.ExtentHeight - RailScroll.ViewportHeight;
+            var (top, height) = Services.WindowFit.Grow(Top, Height, deficit, work.Top, work.Bottom);
+            if (height > Height)
+            {
+                heightBeforeGrowing ??= Height;
+                Top = top;
+                Height = height;
+                grownHeight = height;
+                RailScroll.UpdateLayout();
+            }
+        }
+        // Whatever still does not fit is reached by scrolling: bring the new part into view.
+        if (vm.LeaveWarning.Length > 0) LeavePanel.BringIntoView();
+        else RunsPanel.BringIntoView();
     }
 
     protected override void OnClosing(CancelEventArgs e)
