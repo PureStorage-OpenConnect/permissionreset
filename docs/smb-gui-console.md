@@ -2,7 +2,8 @@
 
 Status: **implementation done; hardware qualification pending.** This is the thin first piece of
 [plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
-It is not the Explore / Target ACL / Results GUI of that plan, and it is not released: no release
+The run console is the second tab; the first tab, "Spec from exemplars" (section below), adds Explore and the
+exemplar spec flow. It is not the full Explore / Target ACL / Results GUI of that plan, and it is not released: no release
 zip contains it yet.
 
 ## What it is
@@ -19,13 +20,13 @@ approved spec  ->  build-spec --smb-plan      (plan.json)
                ->  permissionreset-smb check --validate --state-dir ... (fresh check)
 ```
 
-It **spawns the CLI and nothing else**. It references no other project of this solution, parses no
-YAML, reads no descriptor, writes no ACL and decides no outcome: every gate reads the CLI's exit code
+It **spawns the CLI and `build-spec` and nothing else**. It references only the portable Core project (to decode descriptors and describe entries), parses no
+YAML, reads descriptors only through `permissionreset-smb inspect`, writes no ACL and decides no outcome: every gate reads the CLI's exit code
 or the counts in the `status.json` the CLI wrote. It needs `permissionreset-smb.exe` and `build-spec.exe`
 of the same version next to it (the CLI's `version` is compared with the console's, and a mismatch or a
 missing tool disables every step). `--tools DIR` points it at another directory.
 
-Out of scope, on purpose: browsing a share, an ACL editor, SACL / audit rules, effective access,
+Out of scope, on purpose: an ACL editor, SACL / audit rules in a run, effective access,
 identity switching, pause. A `schema 3` plan (any rule sets `sacl:`) is refused after `build-spec`,
 before any run.
 
@@ -107,6 +108,52 @@ The live record list is the last 500 records (default filter: write and error). 
 `status.json`, so its counts are a **live tally from its records** (an object in an incomplete
 directory is recorded again after a resume); the CLI's summary in the log is the final number.
 Progress shows a percentage only when `status.json` carries `previous_total`.
+
+
+## Spec from exemplars (the first tab)
+
+Status: **implementation done; hardware qualification pending.** This is plan-smb-gui.md phases G1
+(Explore, plain-language descriptors) and G2 (spec from an exemplar pair), cut down to what the DACL
+console needs. Out of scope still: Connect modes, Effective access, Copy SDDL, an ACL editor.
+
+The window has two tabs. **Spec from exemplars** comes first and hands its result to **Run console**:
+
+1. **Explore.** Open a share or folder. The tree lists names with `System.IO` (one level per expand;
+   reparse points are shown and not followed). Selecting an object reads its descriptor, and its parents'
+   in the same call, by spawning `permissionreset-smb inspect PATH...` (about 50 paths per call), and
+   `AceDescriber` (Core) says in plain words who can do what, what is audited, and where an inherited
+   entry came from. The raw entry is shown under each sentence.
+2. **Pick one folder and one file** whose permissions are right (the exemplars).
+3. **Make spec.** One `inspect --no-sacl` call for both exemplars (kept as `exemplars.inspect.jsonl`),
+   a `sidmap.json`, then `build-spec --from-smb-descriptor FILE --path P --sid-map M --allow-unresolved`
+   per exemplar, a schema-1 spec-JSON (`spec.json`: a `directory` rule and a `file` rule, no `sacl` key),
+   and `build-spec --from-spec-json` writes `spec.yaml`. All of it lands in
+   `%LOCALAPPDATA%\permissionreset-smb\gui-specs\<UTC>\`. The exact commands are shown. The console never
+   reads YAML, and the meaning of a descriptor stays in `build-spec`.
+4. **Target** (a share or subfolder) and **Use in Run**: a fresh run on that spec and target, through the
+   same unfinished-run guard as New run. Nothing starts by itself.
+
+Principals: a spec names `name@domain`. For each SID in an exemplar's explicit entries the console asks
+Windows for the account, tries `name@DOMAIN` and then `name@machineDnsDomain`, and accepts a candidate only
+if it translates back to the same SID. An SID that does not get a verified name is listed for the operator
+to name by hand, and that name is verified the same way. `build-spec` stops on anything it cannot represent
+and the problems are shown verbatim; there is no half spec.
+
+What it says plainly, because the spec cannot carry it:
+
+- A rule whose exemplar has no entry of its own (typical for a file that inherits) makes **no change** to
+  those objects; both empty is blocked.
+- Whether an object blocks inheritance is not in the spec; the screen notes it.
+- Audit (SACL) entries are described in Explore but **not carried**: the console stays DACL-only, keeps each
+  object's own audit entries, and never produces a schema 3 plan.
+
+Boundary: the GUI project references **Core only** (it decodes descriptors and describes entries). It never
+references the Windows project, never writes an ACL, and a test scans its sources for the write APIs
+(`GuiNeverWritesTests`). Account lookups go through `IAccountLookup` and read names only.
+
+Tests are offline (fake runner, lister and account lookup). `SpecMakerLiveTests` is gated with
+`PERMISSIONRESET_GUI_LIVE_TOOLS` and needs only `build-spec.exe` there: it runs the real tool on canned
+inspect output.
 
 ## Claims it makes, and does not make
 

@@ -963,8 +963,8 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 |---|---|---|
 | G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
-| G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0 |
-| G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1 |
+| G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0. **Partly built in the thin console** ([smb-gui-console.md](smb-gui-console.md)): Explore with the description engine, through `inspect`; Connect, Copy SDDL and Effective access are not |
+| G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1. **Partly built in the thin console**: the exemplar-pair spec pipeline (`inspect`, `--from-smb-descriptor`, `--from-spec-json`), DACL only; implementation done, qualification pending |
 | G3 | Run monitor with pause, resume, reattach; results store | run control, built for `check` only and qualified in part ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 4); `apply` has no `--state-dir`, STOP or `status.json` |
 | G4 | Apply | the write path, built and smoke-accepted on the tagged v0.2.0 assets ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 4); open question 3 (refined by open item 12) and open item 8 (apply run control) |
 

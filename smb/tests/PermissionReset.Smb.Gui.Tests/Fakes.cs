@@ -133,7 +133,7 @@ public sealed class Rig : TempDirTests
     public string DataRoot => Path.Combine(Temp, "data", "eng");
     public string GuiVersion => "0.2.0";
 
-    public Rig(string planSchema = "2", bool elevated = true, string cliVersionLine = "permissionreset-smb 0.2.0 (.NET 10.0.15)", bool toolsPresent = true)
+    public Rig(string planSchema = "2", bool elevated = true, string cliVersionLine = "permissionreset-smb 0.2.0 (.NET 10.0.15)", bool toolsPresent = true, ExploreViewModel? explore = null)
     {
         Cli = new FakeCli(planSchema);
         Host.Script = Cli.Run;
@@ -146,7 +146,7 @@ public sealed class Rig : TempDirTests
         Spec = Path.Combine(Temp, "spec.yaml");
         File.WriteAllText(Spec, "protocol: nfsv4\ndefault:\n  acl: [\"A:fd:EVERYONE@:rxtncy\"]\n");
         Vm = new MainViewModel(Host, ToolPaths.In(bin), () => RunFolder.Create(RunRoot, DateTime.UtcNow), elevated,
-            "EXAMPLE\\alice", GuiVersion, _ => Task.FromResult<string?>(cliVersionLine))
+            "EXAMPLE\\alice", GuiVersion, _ => Task.FromResult<string?>(cliVersionLine), explore)
         {
             PollInterval = TimeSpan.FromMilliseconds(5),
             RunsRoot = RunRoot,

@@ -60,3 +60,20 @@ public sealed class StateToBrushConverter : IValueConverter
     }
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
+
+// Shows a tab's content when the selected tab index equals the converter parameter. Both tabs stay
+// alive (only collapsed), so the window's named elements exist whichever tab is showing.
+public sealed class TabToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is int i && parameter is string p && int.TryParse(p, NumberStyles.Integer, CultureInfo.InvariantCulture, out var want) && i == want
+            ? Visibility.Visible : Visibility.Collapsed;
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+public sealed class InverseNonEmptyToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is string { Length: > 0 } ? Visibility.Collapsed : Visibility.Visible;
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}

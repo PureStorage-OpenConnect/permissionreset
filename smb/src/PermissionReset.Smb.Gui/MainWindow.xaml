@@ -1,11 +1,13 @@
 <Window x:Class="PermissionReset.Smb.Gui.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="permissionreset-smb run console" Width="1280" Height="800" MinWidth="1100" MinHeight="640"
+        xmlns:local="clr-namespace:PermissionReset.Smb.Gui"
+        Title="permissionreset-smb console" Width="1280" Height="800" MinWidth="1100" MinHeight="640"
         Background="{StaticResource Surface.App}" FontFamily="{StaticResource Font.Body}" FontSize="13"
         Foreground="{StaticResource Text.Primary}">
   <Grid>
     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
@@ -29,7 +31,7 @@
         </Border>
         <StackPanel Orientation="Vertical">
           <TextBlock Text="permissionreset-smb" FontFamily="{StaticResource Font.Display}" FontSize="20" FontWeight="SemiBold"/>
-          <TextBlock Style="{StaticResource Caption}" Text="DACL run console: plan, check, apply, validate. It drives the command line and writes nothing itself."/>
+          <TextBlock Style="{StaticResource Caption}" Text="Make a spec from exemplars, then plan, check, apply and validate the DACL. The console drives the command line and writes nothing itself."/>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -44,7 +46,17 @@
       </ItemsControl.ItemTemplate>
     </ItemsControl>
 
-    <Grid Grid.Row="2">
+    <!-- Tab strip. Both tabs stay alive; only the shown one is visible. -->
+    <Border Grid.Row="2" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,0,0,1" Padding="20,6,20,0">
+      <StackPanel Orientation="Horizontal">
+        <RadioButton x:Name="TabExplore" Content="Spec from exemplars" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabExplore_Click" AutomationProperties.Name="Spec from exemplars tab"/>
+        <RadioButton x:Name="TabRun" Content="Run console" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabRun_Click" AutomationProperties.Name="Run console tab"/>
+      </StackPanel>
+    </Border>
+
+    <local:ExploreView Grid.Row="3" DataContext="{Binding Explore}" Visibility="{Binding DataContext.SelectedTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource TabVis}, ConverterParameter=0}"/>
+
+    <Grid Grid.Row="3" Visibility="{Binding SelectedTab, Converter={StaticResource TabVis}, ConverterParameter=1}">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="430"/>
         <ColumnDefinition Width="*"/>
