@@ -1,0 +1,260 @@
+using System.IO;
+using System.Globalization;
+using PermissionReset.Smb.Gui.Services;
+
+namespace PermissionReset.Smb.Gui.ViewModels;
+
+public sealed partial class MainViewModel
+{
+    // ----- previews (what each step will run, shown before it does) -----
+
+    // RefreshPreviews fills the Command of the steps that have not run, so the operator reads the
+    // exact line before pressing the button. The state dir names are the ones the step will use.
+    void RefreshPreviews()
+    {
+        if (folder is null || commands is null) return;
+        var check = Step(StepKind.Check);
+        if (check.State == StepState.Pending)
+            check.Command = commands.Check(folder.Plan, Root, folder.PeekStep("check").Dir).Display;
+        var apply = Step(StepKind.Apply);
+        if (apply.State == StepState.Pending)
+            apply.Command = commands.Apply(folder.Plan, Root, folder.ApplyCheckpoint, folder.ApplyRecords).Display;
+        var validate = Step(StepKind.Validate);
+        if (validate.State == StepState.Pending)
+            validate.Command = commands.Validate(folder.Plan, Root, folder.PeekStep("validate").Dir).Display;
+    }
+
+    // ----- steps -----
+
+    bool TryReadInputs()
+    {
+        InputError = "";
+        SpecPath = SpecPath.Trim().Trim('"');
+        Root = Root.Trim().Trim('"');
+        if (SpecPath.Length == 0 || !File.Exists(SpecPath)) { InputError = "Choose the approved spec file (it must exist)."; return false; }
+        if (Root.Length == 0) { InputError = "Enter the root to reset (a local folder or \\\\server\\share path)."; return false; }
+        if (!Path.IsPathFullyQualified(Root)) { InputError = "The root must be a full path (C:\\folder or \\\\server\\share\\folder)."; return false; }
+        if (!int.TryParse(WorkersText, NumberStyles.None, CultureInfo.InvariantCulture, out var w) || w is < 1 or > 256)
+        { InputError = "Workers must be a whole number from 1 to 256."; return false; }
+        return true;
+    }
+
+    public async Task BuildPlanAsync()
+    {
+        if (!CanBuildPlan || !TryReadInputs()) return;
+        var step = Step(StepKind.Plan);
+        folder ??= newRunFolder();
+        RunFolderPath = folder.Path;
+        commands = new CommandBuilder(tools, int.Parse(WorkersText, CultureInfo.InvariantCulture));
+        try
+        {
+            File.Copy(SpecPath, folder.SpecCopy, overwrite: true);
+            SpecSha256 = RunFolder.Sha256(folder.SpecCopy);
+        }
+        catch (IOException e) { Fail(step, null, $"Could not copy the spec into the run folder: {e.Message}"); return; }
+
+        // build-spec gets the run's own copy of the spec, so the run keeps exactly what it used.
+        var build = commands.BuildPlan(folder.SpecCopy);
+        var show = commands.PlanSummary(folder.Plan);
+        step.Command = $"{build.Display}{Environment.NewLine}{show.Display}";
+        step.State = StepState.Running;
+        Live.Begin(null, null, folder.PlanLog);
+        var exit = await RunProcessAsync(step, build, folder.Plan, folder.PlanLog, final: false);
+        if (step.State != StepState.Running) return;      // failed to start, or stopped, or exited non-zero: already settled
+        if (PlanInfo.Read(folder.Plan).Refusal is { } refusal) { Fail(step, exit, refusal); return; }
+        PlanSha256 = RunFolder.Sha256(folder.Plan);
+
+        // permissionreset-smb plan validates the plan and summarizes it, in the CLI's own words.
+        Live.Begin(null, null, folder.PlanSummaryLog);
+        exit = await RunProcessAsync(step, show, folder.PlanSummaryLog, folder.PlanSummaryLog, final: true);
+        PlanSummary = File.Exists(folder.PlanSummaryLog) ? File.ReadAllText(folder.PlanSummaryLog).Trim() : "";
+        if (step.State != StepState.Succeeded) { step.Note = $"permissionreset-smb plan refused the plan (exit {exit}): {PlanSummary}"; return; }
+        step.Note = "The plan is valid.";
+        PlanReady = true;
+        RefreshPreviews();
+        NotifyCommands();
+    }
+
+    public async Task CheckAsync()
+    {
+        if (!CanCheck || folder is null || commands is null) return;
+        var step = Step(StepKind.Check);
+        checkPaths = folder.NextStep("check");
+        CheckResult = null;
+        ConfirmText = "";
+        await RunStateDirStepAsync(step, commands.Check(folder.Plan, Root, checkPaths.Dir), checkPaths);
+        FinishCheck(step);
+    }
+
+    void FinishCheck(StepViewModel step)
+    {
+        CheckResult = ReadResult(checkPaths!.Dir);
+        if (step.State == StepState.Succeeded && CheckResult is { } r) step.Note = r.Text;
+        else if (step.State == StepState.Failed) step.Note = $"The check exited {step.ExitCode}; it did not finish cleanly. The log pane has the CLI's reason. Run it again.";
+        RefreshPreviews();
+        NotifyCommands();
+    }
+
+    public async Task ApplyAsync()
+    {
+        if (!CanApply || folder is null || commands is null) return;
+        await RunApplyAsync(resume: false);
+    }
+
+    async Task RunApplyAsync(bool resume)
+    {
+        var step = Step(StepKind.Apply);
+        var cmd = commands!.Apply(folder!.Plan, Root, folder.ApplyCheckpoint, folder.ApplyRecords, resume);
+        var log = resume ? folder.ApplyResumeLog() : folder.ApplyLog;
+        Live.Begin(null, folder.ApplyRecords, log);
+        await RunProcessAsync(step, cmd, log, log, final: true);
+        if (step.State == StepState.Succeeded)
+        {
+            step.Note = "Apply exited 0. The CLI's summary is in the log pane. Validate next.";
+            NotifyCommands();
+            if (AutoValidateAfterApply) await ValidateAsync();
+        }
+        else if (step.State == StepState.Failed)
+            step.Note = $"The apply exited {step.ExitCode}. It may have stopped on a guard or an error; the log pane has the CLI's reason. Nothing is retried for you.";
+        NotifyCommands();
+    }
+
+    public async Task ValidateAsync()
+    {
+        if (!CanValidate || folder is null || commands is null) return;
+        var step = Step(StepKind.Validate);
+        validatePaths = folder.NextStep("validate");
+        ValidateVerdict = "";
+        await RunStateDirStepAsync(step, commands.Validate(folder.Plan, Root, validatePaths.Dir), validatePaths);
+        FinishValidate(step);
+    }
+
+    void FinishValidate(StepViewModel step)
+    {
+        var result = ReadResult(validatePaths!.Dir);
+        if (step.State == StepState.Succeeded)
+        {
+            ValidateVerdict = "Every object checked reads right against the plan (the CLI's check --validate exited 0). " +
+                "That is structural DACL agreement as the CLI read it; it does not prove effective access or SMB inheritance fidelity.";
+            step.Note = result?.Text ?? "";
+        }
+        else if (step.State == StepState.Failed)
+            ValidateVerdict = $"Validation failed (exit {step.ExitCode}): {(result is null ? "the CLI gave no counts." : result.Text)}";
+        NotifyCommands();
+    }
+
+    public async Task ResumeAsync()
+    {
+        if (!CanResume || resumable is not { } step || folder is null || commands is null) return;
+        resumable = null;
+        switch (step.Kind)
+        {
+            case StepKind.Check:
+            {
+                var paths = checkPaths!;
+                await RunStateDirStepAsync(step, commands.Check(folder.Plan, Root, paths.Dir, resume: true), paths with { Log = folder.ResumeLog(paths.Dir) });
+                FinishCheck(step);
+                break;
+            }
+            case StepKind.Apply:
+                await RunApplyAsync(resume: true);
+                break;
+            case StepKind.Validate:
+            {
+                var paths = validatePaths!;
+                await RunStateDirStepAsync(step, commands.Validate(folder.Plan, Root, paths.Dir, resume: true), paths with { Log = folder.ResumeLog(paths.Dir) });
+                FinishValidate(step);
+                break;
+            }
+        }
+        NotifyCommands();
+    }
+
+    static CheckResult? ReadResult(string stateDir) => RunStatus.Read(stateDir) is { } s ? CheckResult.From(s) : null;
+
+    async Task RunStateDirStepAsync(StepViewModel step, CommandLine cmd, StepPaths paths)
+    {
+        Live.Begin(paths.Dir, null, paths.Log);
+        await RunProcessAsync(step, cmd, paths.Log, paths.Log, final: true);
+    }
+
+    // RunProcessAsync starts one child and follows it until it exits. Everything that changes a
+    // step's state happens here, so the rules are in one place: killed by the operator is Stopped
+    // and resumable (the plan step is not: it just failed), exit 0 is Succeeded, any other exit or a
+    // failure to start is Failed. With final false a clean exit leaves the step Running for the
+    // next process of the same step (the plan step runs two).
+    async Task<int?> RunProcessAsync(StepViewModel step, CommandLine cmd, string stdout, string stderr, bool final)
+    {
+        if (step.Kind != StepKind.Plan) step.Command = cmd.Display;    // the plan step shows both of its commands
+        step.State = StepState.Running;
+        step.ExitCode = null;
+        step.Note = "";
+        IsBusy = true;
+        killRequested = false;
+        try { running = host.Start(cmd, stdout, stderr); }
+        catch (InvalidOperationException e)
+        {
+            running = null;
+            Fail(step, null, $"Could not start: {e.Message}");
+            return null;
+        }
+        NotifyCommands();
+        var exited = running.Exited;
+        while (!exited.IsCompleted)
+        {
+            await Task.WhenAny(exited, Task.Delay(PollInterval));
+            await Live.PollAsync();
+        }
+        var exit = await exited;
+        await Live.PollAsync(final: true);         // what the child wrote last
+        Live.End();
+        running = null;
+        step.ExitCode = exit;
+        if (killRequested)
+        {
+            if (step.Kind == StepKind.Plan) { Fail(step, exit, "Stopped before the plan was finished. Build the plan again."); return exit; }
+            IsBusy = false;
+            step.State = StepState.Stopped;
+            step.Note = "Force stopped. Resume continues from the CLI's checkpoint and repeats the work since it.";
+            resumable = step;
+        }
+        else if (exit != 0) Fail(step, exit, "");
+        else if (final) { IsBusy = false; step.State = StepState.Succeeded; }
+        NotifyCommands();
+        return exit;
+    }
+
+    void Fail(StepViewModel step, int? exit, string note)
+    {
+        IsBusy = false;
+        step.ExitCode = exit;
+        step.State = StepState.Failed;
+        if (note.Length > 0 || step.Note.Length == 0) step.Note = note.Length > 0 ? note : $"The process exited {exit}. Its message is in the log pane.";
+        NotifyCommands();
+    }
+
+    public void ForceStop()
+    {
+        if (running is null) return;
+        killRequested = true;
+        running.Kill();
+    }
+
+    public void NewRun()
+    {
+        if (!CanNewRun) return;
+        folder = null;
+        commands = null;
+        resumable = null;
+        checkPaths = validatePaths = null;
+        foreach (var s in Steps) { s.State = StepState.Pending; s.ExitCode = null; s.Note = ""; s.Command = ""; }
+        PlanReady = false;
+        CheckResult = null;
+        ConfirmText = "";
+        PlanSummary = "";
+        SpecSha256 = PlanSha256 = RunFolderPath = ValidateVerdict = "";
+        InputError = "";
+        Live.Begin(null, null, null);
+        NotifyCommands();
+    }
+}
