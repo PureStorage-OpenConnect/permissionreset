@@ -185,6 +185,18 @@ public class SidNamesTests
         var map = names.Map([Sds.Everyone, Sds.Admins, Sds.Alice]);
         Assert.Equal(new Dictionary<string, string> { [Sds.Admins] = "Administrators@BUILTIN" }, map);
     }
+
+    [Fact]
+    public void ABuiltinAccount_ThatOnlyTranslatesAsDomainBackslashName_UsesThatForm()
+    {
+        // BUILTIN\Users and NT AUTHORITY\SYSTEM translate as DOMAIN\name but not as name@DOMAIN (seen on Windows).
+        var l = new FakeLookup { MachineDnsDomain = "corp.example" };
+        l.Accounts["S-1-5-32-545"] = "BUILTIN\\Users";
+        l.Translate["BUILTIN\\Users"] = "S-1-5-32-545";
+        var r = new SidNames(l).Resolve("S-1-5-32-545");
+        Assert.Equal("BUILTIN\\Users", r.Principal);
+        Assert.Equal(new Dictionary<string, string> { ["S-1-5-32-545"] = "BUILTIN\\Users" }, new SidNames(l).Map(["S-1-5-32-545"]));
+    }
 }
 
 // SpecMaker through a scripted build-spec: the console composes and moves files; the fragment's

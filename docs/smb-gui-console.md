@@ -133,8 +133,8 @@ The window has two tabs. **Spec from exemplars** comes first and hands its resul
 4. **Target** (a share or subfolder) and **Use in Run**: a fresh run on that spec and target, through the
    same unfinished-run guard as New run. Nothing starts by itself.
 
-Principals: a spec names `name@domain`. For each SID in an exemplar's explicit entries the console asks
-Windows for the account, tries `name@DOMAIN` and then `name@machineDnsDomain`, and accepts a candidate only
+Principals: a spec names an account. For each SID in an exemplar's explicit entries the console asks
+Windows for the account, tries `name@DOMAIN`, `name@machineDnsDomain` and then `DOMAIN\name` (the only form that works for `BUILTIN\Users`, `NT AUTHORITY\SYSTEM` and the like), and accepts a candidate only
 if it translates back to the same SID. An SID that does not get a verified name is listed for the operator
 to name by hand, and that name is verified the same way. `build-spec` stops on anything it cannot represent
 and the problems are shown verbatim; there is no half spec.

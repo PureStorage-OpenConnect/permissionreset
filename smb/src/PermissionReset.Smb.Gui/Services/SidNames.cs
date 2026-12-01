@@ -63,7 +63,10 @@ public sealed class SidNames(IAccountLookup lookup)
         return known[sid] = new SidResolution(sid, account, principal, false);
     }
 
-    // Candidates are name@DOMAIN (as Windows names the account), then name@machineDnsDomain.
+    // Candidates, in order: name@DOMAIN, name@machineDnsDomain, then the account as Windows names it
+    // (DOMAIN-backslash-name). The last one is what works for the BUILTIN groups, NT AUTHORITY\SYSTEM and
+    // the like, which do not translate in name@domain form; the plan and the CLI accept it. Each
+    // candidate is verified by round trip before it is used.
     public IEnumerable<string> Candidates(string account)
     {
         var i = account.IndexOf('\\');
@@ -73,6 +76,7 @@ public sealed class SidNames(IAccountLookup lookup)
         yield return $"{name}@{dom}";
         if (lookup.MachineDnsDomain is { } dns && !string.Equals(dns, dom, StringComparison.OrdinalIgnoreCase))
             yield return $"{name}@{dns}";
+        yield return account;
     }
 
     bool Verified(string principal, string sid) =>

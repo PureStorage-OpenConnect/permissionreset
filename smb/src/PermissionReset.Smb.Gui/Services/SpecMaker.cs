@@ -86,7 +86,14 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
         {
             if (f.Error is not null) { problems.Add($"{label}: {f.Error}"); continue; }
             if (f.Complete) continue;
-            foreach (var u in f.Unresolved) { problems.Add($"{label}: no account name for {u}"); unresolvedSids.Add(u); }
+            foreach (var u in f.Unresolved)
+            {
+                var acct = sids.Resolve(u).Account;
+                problems.Add(acct is null
+                    ? $"{label}: no account name for {u}"
+                    : $"{label}: no spec name that resolves back to {u} ({acct})");
+                unresolvedSids.Add(u);
+            }
             foreach (var u in f.Unrepresentable) problems.Add($"{label}: {u}");
             if (f.Unresolved.Count == 0 && f.Unrepresentable.Count == 0) problems.Add($"{label}: build-spec reported an incomplete fragment");
         }
