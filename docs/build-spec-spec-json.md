@@ -73,9 +73,11 @@ build-spec --from-smb-descriptor -  ...            # FILE - reads stdin
 2. **A self-relative descriptor** (MS-DTYP 2.4.6) as base64, the `raw` field of an inspect line or
    `GetKernelObjectSecurity` output, alone in the file. Malformed bytes are refused, nothing guessed.
 3. **SDDL** (for example `O:BAG:SYD:PAI(A;OICI;FA;;;BA)(A;;0x1200a9;;;WD)S:(AU;SAFA;WD;;;WD)`),
-   starting with `O:`, `G:`, `D:` or `S:`. Supports hex and the standard rights tokens (`FA FR FW FX
-   GA GR GW GX SD RC WD WO RP WP AD WA CC DC LC SW LO RD`), the well-known SID aliases
-   (`WD BA BU BG SY LS NS AU CO CG AN IU`) and `S-1-...` strings. Anything else is refused.
+   starting with `O:`, `G:`, `D:` or `S:`. Supports numbers (hex or decimal) and the rights tokens
+   `FA FR FW FX GA GR GW GX SD RC WD WO`, the SID aliases
+   (`WD BA BU BG SY LS NS AU CO CG AN IU`) and `S-1-...` strings, ACE types `A D AU AL`, and the
+   ACL flags `P AI AR`. Anything else (object, conditional and label ACEs, domain-relative aliases such
+   as `DA`, other rights tokens) is refused. A generic right (`GA`...) parses but is then unrepresentable.
 
 ### 2.2 Output
 
