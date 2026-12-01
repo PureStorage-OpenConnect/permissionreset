@@ -52,6 +52,7 @@ public sealed partial class MainViewModel
             SpecSha256 = RunFolder.Sha256(folder.SpecCopy);
         }
         catch (IOException e) { Fail(step, null, $"Could not copy the spec into the run folder: {e.Message}"); return; }
+        WriteMeta();
 
         // build-spec gets the run's own copy of the spec, so the run keeps exactly what it used.
         var build = commands.BuildPlan(folder.SpecCopy);
@@ -63,6 +64,7 @@ public sealed partial class MainViewModel
         if (step.State != StepState.Running) return;      // failed to start, or stopped, or exited non-zero: already settled
         if (PlanInfo.Read(folder.Plan).Refusal is { } refusal) { Fail(step, exit, refusal); return; }
         PlanSha256 = RunFolder.Sha256(folder.Plan);
+        WriteMeta();
 
         // permissionreset-smb plan validates the plan and summarizes it, in the CLI's own words.
         Live.Begin(null, null, folder.PlanSummaryLog);
@@ -134,8 +136,7 @@ public sealed partial class MainViewModel
         var result = ReadResult(validatePaths!.Dir);
         if (step.State == StepState.Succeeded)
         {
-            ValidateVerdict = "Every object checked reads right against the plan (the CLI's check --validate exited 0). " +
-                "That is structural DACL agreement as the CLI read it; it does not prove effective access or SMB inheritance fidelity.";
+            ValidateVerdict = ValidatePassText;
             step.Note = result?.Text ?? "";
         }
         else if (step.State == StepState.Failed)
@@ -170,6 +171,18 @@ public sealed partial class MainViewModel
         NotifyCommands();
     }
 
+    const string ValidatePassText = "Every object checked reads right against the plan (the CLI's check --validate exited 0). " +
+        "That is structural DACL agreement as the CLI read it; it does not prove effective access or SMB inheritance fidelity.";
+
+    // gui-run.json: the root and inputs of this run, so a later window can open the folder and
+    // resume (an apply keeps no run.json that names its root).
+    void WriteMeta()
+    {
+        if (folder is null) return;
+        _ = new RunMeta(1, Root, int.Parse(WorkersText, CultureInfo.InvariantCulture), SpecSha256, PlanSha256,
+            DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)).Write(folder.MetaFile);
+    }
+
     static CheckResult? ReadResult(string stateDir) => RunStatus.Read(stateDir) is { } s ? CheckResult.From(s) : null;
 
     async Task RunStateDirStepAsync(StepViewModel step, CommandLine cmd, StepPaths paths)
@@ -198,6 +211,7 @@ public sealed partial class MainViewModel
             Fail(step, null, $"Could not start: {e.Message}");
             return null;
         }
+        folder?.Journal("start", JournalName(step.Kind), running.Id);
         NotifyCommands();
         var exited = running.Exited;
         while (!exited.IsCompleted)
@@ -208,6 +222,7 @@ public sealed partial class MainViewModel
         var exit = await exited;
         await Live.PollAsync(final: true);         // what the child wrote last
         Live.End();
+        folder?.Journal("end", JournalName(step.Kind), running.Id, exit, killRequested);
         running = null;
         step.ExitCode = exit;
         if (killRequested)
@@ -220,9 +235,15 @@ public sealed partial class MainViewModel
         }
         else if (exit != 0) Fail(step, exit, "");
         else if (final) { IsBusy = false; step.State = StepState.Succeeded; }
+        RefreshRuns();
         NotifyCommands();
         return exit;
     }
+
+    static string JournalName(StepKind kind) => kind switch
+    {
+        StepKind.Plan => "plan", StepKind.Check => "check", StepKind.Apply => "apply", _ => "validate",
+    };
 
     void Fail(StepViewModel step, int? exit, string note)
     {
@@ -240,9 +261,24 @@ public sealed partial class MainViewModel
         running.Kill();
     }
 
+    // NewRun leaves the run in the window, which may be unfinished: a stopped step, a failed apply, an
+    // apply nobody validated. It then asks first (LeaveWarning), and ConfirmLeaveAsync does it. The
+    // run's folder is never touched either way; it is listed under Runs and can be opened again.
     public void NewRun()
     {
         if (!CanNewRun) return;
+        _ = RequestLeaveAsync(() => { StartFresh(); return Task.CompletedTask; });
+    }
+
+    void StartFresh()
+    {
+        ResetRun();
+        RefreshRuns();
+        NotifyCommands();
+    }
+
+    void ResetRun()
+    {
         folder = null;
         commands = null;
         resumable = null;
@@ -255,6 +291,5 @@ public sealed partial class MainViewModel
         SpecSha256 = PlanSha256 = RunFolderPath = ValidateVerdict = "";
         InputError = "";
         Live.Begin(null, null, null);
-        NotifyCommands();
     }
 }

@@ -49,6 +49,41 @@ is the only stop, and it says so: the next **Resume** repeats the work since the
 Resume is the CLI's own: `check --resume --state-dir` for a check, `apply --resume --checkpoint` for an
 apply. The console never offers a fresh apply over a half-done one.
 
+## Runs: open, follow, resume, and leaving one
+
+A run is not tied to its window. The CLI keeps going if the console closes, a force stop or a crash
+leaves a half-done run, and a restart kills one. The **Runs** list in the left rail shows every folder
+under `gui-runs` (newest first, with where it stands) and **Open run** takes one over:
+
+- It reads the folder only. A check or validate takes its state from the CLI's own `run.json` (and
+  `status.json` for the counts). An apply has no `run.json`, so the console's journal
+  (`gui-steps.jsonl`) and the last line of the apply log (`apply: complete` or `apply: incomplete`)
+  answer. The root comes from the console's `gui-run.json`, or from the CLI's `run.json` of an older run.
+- A `run.json` that still says `running` while its process is gone (same pid and start time, within a
+  minute, as the CLI's own resume check) is **interrupted**: the step is shown as stopped and
+  **Resume** runs the CLI's own `check --resume --state-dir ...` or `apply --resume --checkpoint ...`
+  against that run's files, with a new numbered log (`check-1.resume-2.log`). It never starts a second
+  segment over a live one: with the process alive the step is shown as **running** and the console
+  **follows** it (live counts, records and log, **Force stop** works), and Resume stays off until it
+  ends. When it ends the console reads the folder again and shows how the CLI says it ended; it does
+  not trust an exit code it did not get as the parent.
+- A folder it cannot open says why and is not opened: no finished plan or a SACL plan, no root
+  recorded, or a `plan.json` whose hash differs from the one recorded.
+- An apply started by a console that kept no journal, with no closing line in its log, cannot be told
+  from one that is still running. It opens, but Resume stays off with that reason: check Task Manager
+  for `permissionreset-smb.exe`, then resume with the command line.
+
+**New run** and **Open run** ask first when the window holds a run that is not finished: a stopped
+step, a failed apply or validation, or an apply nobody has validated. The warning names the run folder
+and what is left. **Leave this run** goes on; **Stay here** changes nothing. Neither touches the old
+run's folder, which stays under Runs and can be opened again. Both are disabled while a process is
+running or followed: force stop or wait first.
+
+Two files in a run folder are the console's own notes, never read by the CLI: `gui-run.json` (root,
+workers, the spec's and the plan's hashes) and `gui-steps.jsonl` (the pid and start time of each
+process it started, and how it ended). The console still writes no ACL and starts only the CLI and
+`build-spec`.
+
 ## Logs belong to the child
 
 The console never holds a pipe to a run. Each child starts through `cmd.exe`, which opens the log files
@@ -59,7 +94,7 @@ Arguments containing `%` or `"` are refused, because `cmd.exe` would expand the 
 
 Every run lives in `%LOCALAPPDATA%\permissionreset-smb\gui-runs\<UTC time>\`: a copy of the spec, the
 plan, `apply.checkpoint`, `apply.records.jsonl`, one `check-N` / `validate-N` state dir and log per
-start, and a log per resumed segment.
+start, a log per resumed segment, and the console's two notes (`gui-run.json`, `gui-steps.jsonl`).
 
 The live record list is the last 500 records (default filter: write and error). An apply has no
 `status.json`, so its counts are a **live tally from its records** (an object in an incomplete
@@ -87,7 +122,9 @@ a fake CLI and a few real `cmd.exe` / `attrib.exe` / `ping.exe` processes; they 
 elevation. `LiveToolsTests` is skipped unless `PERMISSIONRESET_GUI_LIVE_TOOLS` names a directory with
 the built `permissionreset-smb.exe` and `build-spec.exe`, and the shell is elevated. It then drives the
 real tools on a local NTFS temp tree (plan, check, an apply the CLI's preflight refuses on NTFS, and a
-force stop and resume of a 20,000-object check).
+force stop and resume of a 20,000-object check, a check killed behind the console's back that a
+second view model opens and resumes, and a live check that a second view model follows, force stops
+and resumes).
 
 ## Single-file size and first start
 
@@ -99,6 +136,9 @@ force stop and resume of a 20,000-object check).
 |---|---|---|---|
 | compressed (this project) | 64,990,202 bytes | 958 ms | 753 to 786 ms |
 | uncompressed | 140,024,042 bytes | 824 ms | 594 to 617 ms |
+
+Measured before the Runs list was added; the exe grew by a few kilobytes of code since and was not
+measured again.
 
 Compression halves the exe and costs about 150 ms per start. The time is from process start to the
 console starting its `permissionreset-smb version` probe, which it does right after `Show()`; the

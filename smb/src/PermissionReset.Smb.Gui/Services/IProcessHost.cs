@@ -21,6 +21,15 @@ public interface IProcessHost
     // holds a pipe, so a console that is slow, frozen or closed cannot block the CLI on a full pipe,
     // and a run keeps going after the console exits.
     IRunningProcess Start(CommandLine command, string stdoutPath, string stderrPath);
+
+    // IsAlive says whether pid is still the process that started at startUtc. The same rule as the
+    // CLI's own resume check (a start time within a minute), so a reused pid is not mistaken for it.
+    bool IsAlive(int pid, DateTime startUtc);
+
+    // Attach follows a process this console did not start in this window (a run left going when the
+    // console closed, or started by an earlier window): the same Exited and Kill as a started one.
+    // It returns null when that process is gone. It starts nothing and writes nothing.
+    IRunningProcess? Attach(int pid, DateTime startUtc);
 }
 
 // CmdProcessHost starts the child through cmd.exe, which opens the redirect files and hands the
@@ -50,6 +59,23 @@ public sealed class CmdProcessHost : IProcessHost
         try { process = Process.Start(psi) ?? throw new InvalidOperationException("cmd.exe did not start"); }
         catch (Win32Exception e) { throw new InvalidOperationException($"{e.Message} (Win32 error {e.NativeErrorCode})", e); }
         return new Running(process);
+    }
+
+    public bool IsAlive(int pid, DateTime startUtc)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return !p.HasExited && Math.Abs((p.StartTime.ToUniversalTime() - startUtc).TotalSeconds) < 60;
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException) { return false; }
+    }
+
+    public IRunningProcess? Attach(int pid, DateTime startUtc)
+    {
+        if (!IsAlive(pid, startUtc)) return null;
+        try { return new Running(Process.GetProcessById(pid)); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception) { return null; }
     }
 
     sealed class Running : IRunningProcess

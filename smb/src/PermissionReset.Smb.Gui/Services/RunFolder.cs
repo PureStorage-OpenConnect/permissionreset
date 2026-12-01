@@ -32,6 +32,47 @@ public sealed class RunFolder
         return new RunFolder(path);
     }
 
+    // Open takes over a run folder an earlier window (or an earlier console) made, so a new check
+    // gets the next numbered state dir and a resumed segment the next log number rather than
+    // overwriting one. It only counts names; it reads and changes nothing in the folder.
+    public static RunFolder Open(string path)
+    {
+        var folder = new RunFolder(path);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(path))
+        {
+            var name = System.IO.Path.GetFileName(entry);
+            var m = System.Text.RegularExpressions.Regex.Match(name, @"^(?<base>.+?)\.resume-(?<n>\d+)\.log$");
+            if (m.Success)
+            {
+                var key = System.IO.Path.Combine(path, m.Groups["base"].Value);
+                folder.resumes[key] = Math.Max(folder.resumes.GetValueOrDefault(key), int.Parse(m.Groups["n"].Value, CultureInfo.InvariantCulture));
+                continue;
+            }
+            m = System.Text.RegularExpressions.Regex.Match(name, @"^(?<kind>check|validate)-(?<n>\d+)$");
+            if (m.Success && Directory.Exists(entry))
+            {
+                var kind = m.Groups["kind"].Value;
+                folder.counters[kind] = Math.Max(folder.counters.GetValueOrDefault(kind), int.Parse(m.Groups["n"].Value, CultureInfo.InvariantCulture));
+            }
+        }
+        return folder;
+    }
+
+    // gui-run.json holds what the console knew when it made the run (the root, the workers, the
+    // spec's and the plan's hashes); gui-steps.jsonl is its journal of the processes it started.
+    // Both are the console's own notes about its own run folder. Neither is read by the CLI.
+    public string MetaFile => Combine("gui-run.json");
+    public string JournalFile => Combine("gui-steps.jsonl");
+
+    // Journal appends one line about a process the console started. A failure to write it is
+    // ignored: it is a note for a later window, and never a reason to stop a run.
+    public void Journal(string ev, string step, int pid, int? exit = null, bool killed = false)
+    {
+        var time = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        try { File.AppendAllText(JournalFile, JournalEntry.Line(new JournalEntry(ev, step, pid, time, exit, killed))); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     public string SpecCopy => Combine("spec.yaml");
     public string Plan => Combine("plan.json");
     public string PlanLog => Combine("build-spec.log");

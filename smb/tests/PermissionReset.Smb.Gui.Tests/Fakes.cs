@@ -15,10 +15,10 @@ public abstract class TempDirTests : IDisposable
     }
 }
 
-public sealed class FakeProcess : IRunningProcess
+public sealed class FakeProcess(int id = 4242) : IRunningProcess
 {
     readonly TaskCompletionSource<int> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public int Id => 4242;
+    public int Id => id;
     public Task<int> Exited => done.Task;
     public bool Killed { get; private set; }
     public void Complete(int exit) => done.TrySetResult(exit);
@@ -51,6 +51,20 @@ public sealed class FakeHost : IProcessHost
     }
 
     public IEnumerable<string> Names => Calls.Select(c => c.Name);
+
+    // Processes that are "alive" for the run catalog and for Attach: a test names the pids it wants
+    // to be running. Attach hands back the FakeProcess registered for that pid.
+    public Dictionary<int, FakeProcess> Alive { get; } = [];
+    public List<int> Attached { get; } = [];
+
+    public bool IsAlive(int pid, DateTime startUtc) => Alive.TryGetValue(pid, out var p) && !p.Exited.IsCompleted;
+
+    public IRunningProcess? Attach(int pid, DateTime startUtc)
+    {
+        if (!IsAlive(pid, startUtc)) return null;
+        Attached.Add(pid);
+        return Alive[pid];
+    }
 }
 
 // FakeCli is the script of a CLI that behaves as the real one does on a good tree. Counts are what
@@ -131,6 +145,7 @@ public sealed class Rig : TempDirTests
             "EXAMPLE\\alice", GuiVersion, _ => Task.FromResult<string?>(cliVersionLine))
         {
             PollInterval = TimeSpan.FromMilliseconds(5),
+            RunsRoot = RunRoot,
         };
         Vm.SpecPath = Spec;
         Vm.Root = DataRoot;

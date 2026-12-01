@@ -91,7 +91,16 @@ public sealed partial class MainViewModel : ObservableObject
         ResumeCommand = new AsyncRelayCommand(ResumeAsync, () => CanResume);
         ForceStopCommand = new RelayCommand(ForceStop, () => CanForceStop);
         NewRunCommand = new RelayCommand(NewRun, () => CanNewRun);
+        OpenRunCommand = new AsyncRelayCommand(OpenRunAsync, () => CanOpenRun);
+        RefreshRunsCommand = new RelayCommand(RefreshRuns);
+        ConfirmLeaveCommand = new AsyncRelayCommand(ConfirmLeaveAsync);
+        StayCommand = new RelayCommand(StayHere);
     }
+
+    public IAsyncRelayCommand OpenRunCommand { get; }
+    public IRelayCommand RefreshRunsCommand { get; }
+    public IAsyncRelayCommand ConfirmLeaveCommand { get; }
+    public IRelayCommand StayCommand { get; }
 
     public ObservableCollection<StepViewModel> Steps { get; }
     public LiveRunViewModel Live { get; } = new();
@@ -163,6 +172,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (!isElevated)
             Banners.Add("This console is not elevated. The CLI needs SeBackupPrivilege and SeSecurityPrivilege, which a standard token does not hold; runs will fail until it is restarted as administrator.");
         toolsChecked = true;
+        RefreshRuns();
         NotifyCommands();
     }
 
@@ -209,6 +219,7 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(CanResume));
         OnPropertyChanged(nameof(CanForceStop));
         OnPropertyChanged(nameof(CanNewRun));
+        OnPropertyChanged(nameof(CanOpenRun));
         OnPropertyChanged(nameof(ApplyBlockedReason));
         OnPropertyChanged(nameof(HasRunningProcess));
         BuildPlanCommand.NotifyCanExecuteChanged();
@@ -218,6 +229,7 @@ public sealed partial class MainViewModel : ObservableObject
         ResumeCommand.NotifyCanExecuteChanged();
         ForceStopCommand.NotifyCanExecuteChanged();
         NewRunCommand.NotifyCanExecuteChanged();
+        OpenRunCommand.NotifyCanExecuteChanged();
     }
 }
 
