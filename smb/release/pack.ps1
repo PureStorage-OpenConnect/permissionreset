@@ -1,5 +1,8 @@
 # Builds the permissionreset-smb release archive for Windows and checks it the way an operator
-# receives it: extracted into a fresh directory away from the checkout, then run.
+# receives it: extracted into a fresh directory away from the checkout, then run. The archive holds
+# permissionreset-smb.exe, permissionreset-smb-gui.exe (the DACL run console) and build-spec.exe
+# (the console's plan builder, built from this commit with Go), so the console finds both tools next
+# to itself (docs/smb-gui-console.md). Needs Go on PATH, the version go.mod asks for.
 #
 #   pwsh smb/release/pack.ps1 [-Version X.Y.Z[-suffix]] [-OutDir dist-smb]
 #
@@ -8,7 +11,9 @@
 # source it was built from. The release workflow passes the tag's version; CI passes nothing.
 #
 # Writes OutDir/permissionreset-smb_vVERSION_windows_amd64.zip and OutDir/SHA256SUMS (sha256sum
-# format, so `sha256sum -c SHA256SUMS` works on Linux too). Throws on any failure.
+# format, so `sha256sum -c SHA256SUMS` works on Linux too). SHA256SUMS lists the zip and each exe
+# inside it, so the three exes can be checked after unzipping beside the file
+# (`sha256sum -c --ignore-missing SHA256SUMS`). Throws on any failure.
 [CmdletBinding()]
 param(
     [string]$Version,
@@ -36,6 +41,8 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $out = (Resolve-Path $OutDir).Path
 $stage = Join-Path $out $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+$guiStage = Join-Path $out "$name.gui"
+if (Test-Path $guiStage) { Remove-Item -Recurse -Force $guiStage }
 
 # Self-contained single file: the target server needs no .NET runtime installed. The PDB is
 # embedded so a crash still reports file and line.
@@ -106,6 +113,16 @@ try {
         -p:ContinuousIntegrationBuild=true -p:EnableSourceLink=false `
         -o $stage
     if ($LASTEXITCODE -ne 0) { throw "pack: dotnet publish exited $LASTEXITCODE" }
+
+    # The run console: win-x64, self-contained, one compressed file (its csproj sets that). The same
+    # pinned SDK and reproducibility switches, and the same version, because the console refuses
+    # to run a step when the CLI's version differs from its own.
+    & $dotnetExe publish 'src/PermissionReset.Smb.Gui/PermissionReset.Smb.Gui.csproj' `
+        -c Release --nologo -nodeReuse:false `
+        -p:UseSharedCompilation=false -p:Version=$Version `
+        -p:ContinuousIntegrationBuild=true -p:EnableSourceLink=false `
+        -o $guiStage
+    if ($LASTEXITCODE -ne 0) { throw "pack: dotnet publish (gui) exited $LASTEXITCODE" }
 }
 finally {
     Pop-Location
@@ -114,10 +131,43 @@ finally {
 
 $extra = Get-ChildItem $stage | Where-Object { $_.Name -ne 'permissionreset-smb.exe' }
 if ($extra) { throw "pack: publish left more than the exe: $($extra.Name -join ', ')" }
+$guiExtra = Get-ChildItem $guiStage | Where-Object { $_.Name -ne 'permissionreset-smb-gui.exe' }
+if ($guiExtra) { throw "pack: gui publish left more than the exe: $($guiExtra.Name -join ', ')" }
+Move-Item (Join-Path $guiStage 'permissionreset-smb-gui.exe') $stage
+Remove-Item -Recurse -Force $guiStage
+
+# build-spec.exe, from this commit: the Go tool the console runs to make the plan. Static, trimmed
+# paths, no VCS stamping, and a version, commit and date taken from the commit rather than the
+# clock, so the same commit gives the same bytes under the Go toolchain go.mod asks for.
+$goExe = Get-Command go -ErrorAction SilentlyContinue
+if (-not $goExe) { throw 'pack: go is not on PATH (build-spec.exe is built from this commit)' }
+$commitShort = (git -C $root rev-parse --short=12 HEAD).Trim()
+$commitIso = [DateTimeOffset]::FromUnixTimeSeconds([long]((git -C $root log -1 --format=%ct).Trim())).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
+$goSaved = @{}
+foreach ($k in 'GOOS', 'GOARCH', 'CGO_ENABLED') { $goSaved[$k] = [Environment]::GetEnvironmentVariable($k) }
+Push-Location $root
+try {
+    $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
+    & $goExe.Source build -trimpath -buildvcs=false `
+        -ldflags "-s -w -X main.version=smb-v$Version -X main.commit=$commitShort -X main.date=$commitIso" `
+        -o (Join-Path $stage 'build-spec.exe') ./cmd/build_spec/
+    if ($LASTEXITCODE -ne 0) { throw "pack: go build build-spec exited $LASTEXITCODE" }
+}
+finally {
+    Pop-Location
+    foreach ($k in $goSaved.Keys) { [Environment]::SetEnvironmentVariable($k, $goSaved[$k]) }
+}
+
 Copy-Item (Join-Path $root 'smb/README.md') $stage
+Copy-Item (Join-Path $root 'docs/smb-gui-console.md') $stage
 Copy-Item (Join-Path $root 'LICENSE') $stage
 
-$exeHash = (Get-FileHash -Algorithm SHA256 (Join-Path $stage 'permissionreset-smb.exe')).Hash.ToLowerInvariant()
+$exeNames = 'permissionreset-smb.exe', 'permissionreset-smb-gui.exe', 'build-spec.exe'
+$exeHashes = [ordered]@{}
+foreach ($e in $exeNames) {
+    $exeHashes[$e] = (Get-FileHash -Algorithm SHA256 (Join-Path $stage $e)).Hash.ToLowerInvariant()
+    Write-Host ('pack: {0}: {1:N0} bytes' -f $e, (Get-Item (Join-Path $stage $e)).Length)
+}
 
 # Zip by hand rather than with Compress-Archive, which stamps each entry with the file's write
 # time and whose entry names differ between Windows PowerShell and PowerShell 7. Entries go in a
@@ -134,7 +184,7 @@ $fs = [IO.File]::Open($zip, [IO.FileMode]::CreateNew)
 try {
     $archive = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        foreach ($f in 'LICENSE', 'README.md', 'permissionreset-smb.exe') {
+        foreach ($f in @('LICENSE', 'README.md', 'smb-gui-console.md') + $exeNames) {
             $entry = $archive.CreateEntry("$name/$f", [IO.Compression.CompressionLevel]::Optimal)
             $entry.LastWriteTime = $commitTime
             $dst = $entry.Open()
@@ -156,7 +206,7 @@ try {
     Expand-Archive -Path $zip -DestinationPath $check
     $top = @(Get-ChildItem $check)
     if ($top.Count -ne 1 -or $top[0].Name -ne $name) { throw "pack: $name.zip does not unpack into one directory named $name" }
-    foreach ($f in 'permissionreset-smb.exe', 'README.md', 'LICENSE') {
+    foreach ($f in @('README.md', 'smb-gui-console.md', 'LICENSE') + $exeNames) {
         if (-not (Test-Path (Join-Path $top[0].FullName $f))) { throw "pack: $name.zip is missing $f" }
     }
     $exe = Join-Path $top[0].FullName 'permissionreset-smb.exe'
@@ -169,13 +219,46 @@ try {
         & $exe plan (Join-Path $root "cmd/build_spec/testdata/$p") | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "pack: plan $p exited $LASTEXITCODE" }
     }
+
+    # The console's own pipeline, with the shipped tools: build-spec makes a plan from a spec and the
+    # CLI accepts it (exit 0, schema 2: the console refuses anything else).
+    $bs = Join-Path $top[0].FullName 'build-spec.exe'
+    $ErrorActionPreference = 'Continue'   # build-spec prints its version on stderr; 2>&1 would raise under Stop
+    $bsv = (& $bs --version 2>&1 | Out-String).Trim()
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0 -or $bsv -notmatch [regex]::Escape("build-spec smb-v$Version ")) { throw "pack: build-spec --version printed '$bsv' (exit $LASTEXITCODE), want smb-v$Version" }
+    $planFile = Join-Path $check 'smoke-plan.json'
+    & $bs --smb-plan (Join-Path $root 'cmd/build_spec/testdata/smbplan-dacl.yaml') | Set-Content -Encoding utf8 $planFile
+    if ($LASTEXITCODE -ne 0) { throw "pack: build-spec --smb-plan exited $LASTEXITCODE" }
+    if ((Get-Content -Raw $planFile | ConvertFrom-Json).schema -ne 2) { throw 'pack: build-spec --smb-plan did not write a schema 2 plan' }
+    & $exe plan $planFile | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "pack: plan of the build-spec plan exited $LASTEXITCODE" }
+
+    # The console: an x64 GUI-subsystem exe, versioned like the CLI, that starts and stays up with
+    # the shipped tools beside it (a self-extract or runtime failure ends the process at once).
+    # It is then stopped; no step is run and nothing is written beyond its own extract cache.
+    $gui = Join-Path $top[0].FullName 'permissionreset-smb-gui.exe'
+    $pe = [IO.File]::ReadAllBytes($gui)
+    $peAt = [BitConverter]::ToInt32($pe, 0x3C)
+    $machine = [BitConverter]::ToUInt16($pe, $peAt + 4)
+    $subsystem = [BitConverter]::ToUInt16($pe, $peAt + 24 + 68)
+    if ($machine -ne 0x8664 -or $subsystem -ne 2) { throw ('pack: gui is not an x64 Windows GUI exe (machine 0x{0:X}, subsystem {1})' -f $machine, $subsystem) }
+    if (-not $onUnix) {
+        $gp = Start-Process -FilePath $gui -PassThru
+        try {
+            Start-Sleep -Seconds 8
+            if ($gp.HasExited) { throw "pack: the console exited within 8 s of starting (exit $($gp.ExitCode))" }
+        }
+        finally { if (-not $gp.HasExited) { Stop-Process -Id $gp.Id -Force } }
+    }
 }
 finally {
     Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
 }
 
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), "$hash  $name.zip`n")
+$sums = "$hash  $name.zip`n"
+foreach ($e in $exeNames) { $sums += "$($exeHashes[$e])  $name/$e`n" }
+[IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), $sums)
 Write-Host "packed $name.zip ($Version)"
 Get-Content (Join-Path $out 'SHA256SUMS')
-Write-Host "$exeHash  $name/permissionreset-smb.exe"

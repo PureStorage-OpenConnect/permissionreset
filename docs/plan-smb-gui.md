@@ -1,6 +1,6 @@
 # Plan: permissionreset-smb Windows GUI
 
-Status: **plan. One thin piece is built: the DACL run console ([smb-gui-console.md](smb-gui-console.md), option C); nothing else here is implemented.** Written against `main` at `2980615`, updated
+Status: **plan. One thin piece is built and lab-accepted for DACL runs: the run console ([smb-gui-console.md](smb-gui-console.md), option C, shipping in `smb-v0.3.0`); nothing else here is implemented.** Written against `main` at `2980615`, updated
 for `main` at `79e8205`. `smb-v0.2.0` is published; its tag is on `0dee0bb`.
 
 State of the CLI at `smb-v0.2.0`:

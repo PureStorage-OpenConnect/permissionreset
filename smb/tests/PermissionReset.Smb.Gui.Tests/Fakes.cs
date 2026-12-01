@@ -131,9 +131,9 @@ public sealed class Rig : TempDirTests
     public string Spec { get; }
     public string RunRoot => Path.Combine(Temp, "runs");
     public string DataRoot => Path.Combine(Temp, "data", "eng");
-    public string GuiVersion => "0.2.0";
+    public string GuiVersion => "0.3.0";
 
-    public Rig(string planSchema = "2", bool elevated = true, string cliVersionLine = "permissionreset-smb 0.2.0 (.NET 10.0.15)", bool toolsPresent = true)
+    public Rig(string planSchema = "2", bool elevated = true, string cliVersionLine = "permissionreset-smb 0.3.0 (.NET 10.0.15)", bool toolsPresent = true)
     {
         Cli = new FakeCli(planSchema);
         Host.Script = Cli.Run;
