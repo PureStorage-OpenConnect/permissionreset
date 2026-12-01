@@ -200,13 +200,13 @@ func TestParseRefusals(t *testing.T) {
 // A document the loader would refuse produces no YAML.
 func TestYAMLValidatesWithTheLoader(t *testing.T) {
 	for name, in := range map[string]string{
-		"no protocol":      `{"schema":1,"default":{"mode":"0755"}}`,
-		"bad ACE":          `{"schema":1,"protocol":"nfsv4","default":{"acl":["nonsense"]}}`,
-		"posix with acl":   `{"schema":1,"protocol":"posix","default":{"acl":["A::EVERYONE@:r"]}}`,
-		"empty spec":       `{"schema":1,"protocol":"nfsv4"}`,
-		"bad match type":   `{"schema":1,"protocol":"nfsv4","rules":[{"match":{"type":"symlink"},"acl":["A::EVERYONE@:r"]}]}`,
-		"absolute exclude": `{"schema":1,"protocol":"nfsv4","exclude":["/abs"],"default":{"acl":["A::EVERYONE@:r"]}}`,
-		"smb protocol":     `{"schema":1,"protocol":"smb","default":{"acl":["A::EVERYONE@:r"]}}`,
+		"no protocol":    `{"schema":1,"default":{"mode":"0755"}}`,
+		"bad ACE":        `{"schema":1,"protocol":"nfsv4","default":{"acl":["nonsense"]}}`,
+		"posix with acl": `{"schema":1,"protocol":"posix","default":{"acl":["A::EVERYONE@:r"]}}`,
+		"empty spec":     `{"schema":1,"protocol":"nfsv4"}`,
+		"bad match type": `{"schema":1,"protocol":"nfsv4","rules":[{"match":{"type":"symlink"},"acl":["A::EVERYONE@:r"]}]}`,
+		"recursive glob": `{"schema":1,"protocol":"nfsv4","exclude":["a/**"],"default":{"acl":["A::EVERYONE@:r"]}}`,
+		"smb protocol":   `{"schema":1,"protocol":"smb","default":{"acl":["A::EVERYONE@:r"]}}`,
 	} {
 		d, err := Parse([]byte(in))
 		if err != nil {

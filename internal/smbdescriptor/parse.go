@@ -184,7 +184,7 @@ var sddlACEFlags = []struct {
 func ParseSDDL(s string) (*Descriptor, error) {
 	s = strings.TrimSpace(s)
 	if !isSDDLStart([]byte(s)) {
-		return nil, errors.New("SDDL must start with O:, G:, D: or S:")
+		return nil, errors.New("SDDL must start with one of the components O:, G:, D: or S")
 	}
 	d := &Descriptor{Control: CtlSelfRelative}
 	// Split into components at top-level "X:" markers.
@@ -202,7 +202,7 @@ func ParseSDDL(s string) (*Descriptor, error) {
 		case ')':
 			depth--
 			if depth < 0 {
-				return nil, errors.New("SDDL has an unbalanced )")
+				return nil, errors.New("SDDL has an unbalanced closing parenthesis")
 			}
 		}
 		if depth == 0 && i+1 < len(s) && s[i+1] == ':' && strings.IndexByte("OGDS", s[i]) >= 0 {
@@ -215,7 +215,7 @@ func ParseSDDL(s string) (*Descriptor, error) {
 		}
 	}
 	if depth != 0 {
-		return nil, errors.New("SDDL has an unbalanced (")
+		return nil, errors.New("SDDL has an unbalanced opening parenthesis")
 	}
 	comps[len(comps)-1].text = s[start:]
 
