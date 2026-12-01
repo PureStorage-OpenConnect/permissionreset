@@ -86,23 +86,26 @@ public sealed record RunSummary(string Path, string Name, DateTime? Created, str
 // exit code.
 public static class RunCatalog
 {
-    public static IReadOnlyList<RunSummary> List(string root, Func<int, DateTime, bool> alive, int max = 40)
+    // cliRunning says whether any permissionreset-smb process runs on this machine. It decides one
+    // case only: an apply of an older console, which kept no record of its process. When it is
+    // not supplied that case stays unresolved (not resumable).
+    public static IReadOnlyList<RunSummary> List(string root, Func<int, DateTime, bool> alive, Func<bool>? cliRunning = null, int max = 40)
     {
         if (!Directory.Exists(root)) return [];
         return Directory.EnumerateDirectories(root)
             .OrderByDescending(d => System.IO.Path.GetFileName(d), StringComparer.Ordinal)
             .Take(max)
-            .Select(d => Inspect(d, alive))
+            .Select(d => Inspect(d, alive, cliRunning))
             .ToList();
     }
 
-    public static RunSummary Inspect(string path, Func<int, DateTime, bool> alive)
+    public static RunSummary Inspect(string path, Func<int, DateTime, bool> alive, Func<bool>? cliRunning = null)
     {
         var name = System.IO.Path.GetFileName(path);
         var meta = RunMeta.Read(path);
         var check = StateDirStep(path, StepKind.Check, "check", alive);
         var validate = StateDirStep(path, StepKind.Validate, "validate", alive);
-        var apply = ApplyStep(path, alive);
+        var apply = ApplyStep(path, alive, cliRunning);
         var plan = PlanStep(path);
 
         var root = FirstNonEmpty(meta?.Root, check.Manifest?.Root, validate.Manifest?.Root);
@@ -239,7 +242,7 @@ public static class RunCatalog
 
     // ----- apply: the journal, then the CLI's own closing line in its log -----
 
-    static StepSummary ApplyStep(string path, Func<int, DateTime, bool> alive)
+    static StepSummary ApplyStep(string path, Func<int, DateTime, bool> alive, Func<bool>? cliRunning)
     {
         var checkpoint = System.IO.Path.Combine(path, "apply.checkpoint");
         var records = System.IO.Path.Combine(path, "apply.records.jsonl");
@@ -270,6 +273,16 @@ public static class RunCatalog
         if (marker == "apply: complete") return new StepSummary(StepKind.Apply, StepState.Succeeded, 0, "The apply's log ends with \"apply: complete\".", null, null, null);
         if (marker == "apply: incomplete") return new StepSummary(StepKind.Apply, StepState.Failed, null, "The apply's log ends with \"apply: incomplete\".", null, null, null);
         if (journal.Count > 0) return Interrupted("Interrupted: the apply process is gone and its log has no closing line.", null);
+
+        // An older console kept no record of its process. If no permissionreset-smb.exe runs on this
+        // machine at all, this apply is not still going, so it is interrupted like any other.
+        if (cliRunning is not null)
+        {
+            if (!cliRunning())
+                return Interrupted("Interrupted: the apply's log has no closing line and no permissionreset-smb.exe is running on this machine, so it is not still going.", null);
+            return Interrupted("Interrupted, or still running: its log has no closing line.",
+                "A permissionreset-smb.exe is running on this machine, and this console cannot tell whether it is this apply. Wait for it to end (or end it in Task Manager), then open the run again.");
+        }
         return Interrupted("Interrupted, or still running: this run was made by an earlier console that kept no record of its apply process.",
             "This console cannot tell whether that apply is still running. Look for permissionreset-smb.exe in Task Manager first. Once it is gone, resume with the command line (apply --resume with this run's checkpoint).");
 

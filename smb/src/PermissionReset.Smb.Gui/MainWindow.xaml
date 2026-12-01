@@ -54,39 +54,6 @@
       <Border Grid.Column="0" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,0,1,0">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="20,6,20,20">
-            <!-- Asked before a new run or another run replaces one that is not finished. -->
-            <Border Background="{StaticResource Warn.Back}" BorderBrush="{StaticResource Border.Default}" BorderThickness="1" CornerRadius="6"
-                    Padding="12,10" Margin="0,10,0,0" Visibility="{Binding LeaveWarning, Converter={StaticResource NonEmptyToVis}}">
-              <StackPanel>
-                <TextBlock Text="{Binding LeaveWarning}" Foreground="{StaticResource Warn.Text}" TextWrapping="Wrap" FontWeight="SemiBold"
-                           AutomationProperties.Name="Unfinished run warning"/>
-                <WrapPanel Margin="0,8,0,0">
-                  <Button Content="Leave this run" Style="{StaticResource SecondaryButton}" Command="{Binding ConfirmLeaveCommand}"/>
-                  <Button Content="Stay here" Style="{StaticResource PrimaryButton}" Command="{Binding StayCommand}"/>
-                </WrapPanel>
-              </StackPanel>
-            </Border>
-
-            <TextBlock Style="{StaticResource SectionLabel}" Text="RUNS"/>
-            <ListBox ItemsSource="{Binding Runs}" SelectedItem="{Binding SelectedRun}" MaxHeight="150" BorderThickness="1"
-                     BorderBrush="{StaticResource Border.Default}" AutomationProperties.Name="Earlier runs">
-              <ListBox.ItemTemplate>
-                <DataTemplate>
-                  <StackPanel Margin="2,3">
-                    <TextBlock Text="{Binding Display}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock Style="{StaticResource Caption}" Text="{Binding Root}" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Error.Text}" Text="{Binding Problem}" TextWrapping="Wrap"
-                               Visibility="{Binding Problem, Converter={StaticResource NonEmptyToVis}}"/>
-                  </StackPanel>
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-            <WrapPanel Margin="0,6,0,0">
-              <Button Content="Open run" Style="{StaticResource SecondaryButton}" Command="{Binding OpenRunCommand}"
-                      ToolTip="Opens the selected run folder, shows where each step stands, and follows or resumes it."/>
-              <Button Content="Refresh" Style="{StaticResource SecondaryButton}" Command="{Binding RefreshRunsCommand}"/>
-            </WrapPanel>
-
             <TextBlock Style="{StaticResource SectionLabel}" Text="APPROVED SPEC"/>
             <DockPanel>
               <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="14,0"
@@ -189,8 +156,47 @@
               <Button Content="Resume" Style="{StaticResource PrimaryButton}" Command="{Binding ResumeCommand}"/>
               <Button Content="New run" Style="{StaticResource SecondaryButton}" Command="{Binding NewRunCommand}"/>
               <Button Content="Open run folder" Style="{StaticResource SecondaryButton}" Click="OpenRunFolder_Click"/>
+              <Button Content="Earlier runs..." Style="{StaticResource SecondaryButton}" Command="{Binding ToggleRunsCommand}"
+                      ToolTip="Open a run left half done, or still going, by this window or an earlier one."/>
             </WrapPanel>
             <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="There is no pause: a stopped run resumes from the CLI's checkpoint."/>
+
+            <!-- Asked before a new run or another run replaces one that is not finished. -->
+            <Border Background="{StaticResource Warn.Back}" BorderBrush="{StaticResource Border.Default}" BorderThickness="1" CornerRadius="6"
+                    Padding="12,10" Margin="0,10,0,0" Visibility="{Binding LeaveWarning, Converter={StaticResource NonEmptyToVis}}">
+              <StackPanel>
+                <TextBlock Text="{Binding LeaveWarning}" Foreground="{StaticResource Warn.Text}" TextWrapping="Wrap" FontWeight="SemiBold"
+                           AutomationProperties.Name="Unfinished run warning"/>
+                <WrapPanel Margin="0,8,0,0">
+                  <Button Content="Leave this run" Style="{StaticResource SecondaryButton}" Command="{Binding ConfirmLeaveCommand}"/>
+                  <Button Content="Stay here" Style="{StaticResource PrimaryButton}" Command="{Binding StayCommand}"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Earlier runs: shown only on request, because opening one is the exception, not the flow. -->
+            <StackPanel Margin="0,10,0,0" Visibility="{Binding RunsOpen, Converter={StaticResource BoolToVis}}">
+              <TextBlock Style="{StaticResource SectionLabel}" Text="EARLIER RUNS"/>
+              <ListBox ItemsSource="{Binding Runs}" SelectedItem="{Binding SelectedRun}" MaxHeight="190" BorderThickness="1"
+                       BorderBrush="{StaticResource Border.Default}" AutomationProperties.Name="Earlier runs">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Margin="2,3">
+                      <TextBlock Text="{Binding Display}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock Style="{StaticResource Caption}" Text="{Binding Root}" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Error.Text}" Text="{Binding Problem}" TextWrapping="Wrap"
+                                 Visibility="{Binding Problem, Converter={StaticResource NonEmptyToVis}}"/>
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="No earlier runs." Visibility="{Binding HasNoRuns, Converter={StaticResource BoolToVis}}"/>
+              <WrapPanel Margin="0,6,0,0">
+                <Button Content="Open run" Style="{StaticResource PrimaryButton}" Command="{Binding OpenRunCommand}"
+                        ToolTip="Opens the selected run folder, shows where each step stands, and follows or resumes it."/>
+                <Button Content="Refresh" Style="{StaticResource SecondaryButton}" Command="{Binding RefreshRunsCommand}"/>
+              </WrapPanel>
+            </StackPanel>
             <Button Content="Restart as administrator" Style="{StaticResource SecondaryButton}" Margin="0,10,0,0" HorizontalAlignment="Left"
                     Click="RestartAsAdmin_Click" Visibility="{Binding IsElevated, Converter={StaticResource InvBoolToVis}}"/>
           </StackPanel>

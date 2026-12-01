@@ -52,8 +52,9 @@ apply. The console never offers a fresh apply over a half-done one.
 ## Runs: open, follow, resume, and leaving one
 
 A run is not tied to its window. The CLI keeps going if the console closes, a force stop or a crash
-leaves a half-done run, and a restart kills one. The **Runs** list in the left rail shows every folder
-under `gui-runs` (newest first, with where it stands) and **Open run** takes one over:
+leaves a half-done run, and a restart kills one. That is the exception, so the list is not part of the
+flow: **Earlier runs...** in Run control (bottom of the left rail) opens it. It shows every folder under
+`gui-runs` (newest first, with where it stands), and **Open run** takes one over and closes the list:
 
 - It reads the folder only. A check or validate takes its state from the CLI's own `run.json` (and
   `status.json` for the counts). An apply has no `run.json`, so the console's journal
@@ -69,14 +70,17 @@ under `gui-runs` (newest first, with where it stands) and **Open run** takes one
   not trust an exit code it did not get as the parent.
 - A folder it cannot open says why and is not opened: no finished plan or a SACL plan, no root
   recorded, or a `plan.json` whose hash differs from the one recorded.
-- An apply started by a console that kept no journal, with no closing line in its log, cannot be told
-  from one that is still running. It opens, but Resume stays off with that reason: check Task Manager
-  for `permissionreset-smb.exe`, then resume with the command line.
+- An apply started by a console that kept no journal, with no closing line in its log, has no pid to
+  test. The console asks whether any `permissionreset-smb.exe` runs on this machine. If none does, that
+  apply is not still going: it is interrupted and Resume is the CLI's own `apply --resume`. If one
+  does, the console cannot tell whether it is this apply, so Resume stays off with that reason; wait for
+  it or end it, then open the run again. The CLI is still the judge on resume.
 
 **New run** and **Open run** ask first when the window holds a run that is not finished: a stopped
 step, a failed apply or validation, or an apply nobody has validated. The warning names the run folder
 and what is left. **Leave this run** goes on; **Stay here** changes nothing. Neither touches the old
-run's folder, which stays under Runs and can be opened again. Both are disabled while a process is
+run's folder, which stays under Earlier runs and can be opened again. The warning appears under the
+Run control buttons, next to the button that raised it. Both are disabled while a process is
 running or followed: force stop or wait first.
 
 Two files in a run folder are the console's own notes, never read by the CLI: `gui-run.json` (root,

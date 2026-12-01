@@ -93,12 +93,14 @@ public sealed partial class MainViewModel : ObservableObject
         NewRunCommand = new RelayCommand(NewRun, () => CanNewRun);
         OpenRunCommand = new AsyncRelayCommand(OpenRunAsync, () => CanOpenRun);
         RefreshRunsCommand = new RelayCommand(RefreshRuns);
+        ToggleRunsCommand = new RelayCommand(ToggleRuns);
         ConfirmLeaveCommand = new AsyncRelayCommand(ConfirmLeaveAsync);
         StayCommand = new RelayCommand(StayHere);
     }
 
     public IAsyncRelayCommand OpenRunCommand { get; }
     public IRelayCommand RefreshRunsCommand { get; }
+    public IRelayCommand ToggleRunsCommand { get; }
     public IAsyncRelayCommand ConfirmLeaveCommand { get; }
     public IRelayCommand StayCommand { get; }
 

@@ -57,6 +57,10 @@ public sealed class FakeHost : IProcessHost
     public Dictionary<int, FakeProcess> Alive { get; } = [];
     public List<int> Attached { get; } = [];
 
+    // Image names that "run" on the machine, for the apply of an older console that kept no pid.
+    public HashSet<string> RunningImages { get; } = [];
+    public bool IsAnyRunning(string imageName) => RunningImages.Contains(imageName);
+
     public bool IsAlive(int pid, DateTime startUtc) => Alive.TryGetValue(pid, out var p) && !p.Exited.IsCompleted;
 
     public IRunningProcess? Attach(int pid, DateTime startUtc)

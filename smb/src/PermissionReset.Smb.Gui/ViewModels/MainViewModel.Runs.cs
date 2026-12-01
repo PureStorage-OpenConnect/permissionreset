@@ -31,16 +31,33 @@ public sealed partial class MainViewModel
 
     Func<Task>? pendingLeave;
 
+    // The earlier runs are an exception to the flow, so the list is behind a button (Run control)
+    // and closed until asked for.
+    [ObservableProperty] bool runsOpen;
+
+    public bool HasNoRuns => Runs.Count == 0;
+
+    public void ToggleRuns()
+    {
+        RunsOpen = !RunsOpen;
+        if (RunsOpen) RefreshRuns();
+    }
+
     partial void OnSelectedRunChanged(RunSummary? value) => OpenRunCommand.NotifyCanExecuteChanged();
 
     public bool CanOpenRun => Idle && SelectedRun is { CanOpen: true };
+
+    // Is any permissionreset-smb process running on this machine? It settles only a run that kept no
+    // record of its own process.
+    bool CliRunning() => host.IsAnyRunning(Path.GetFileNameWithoutExtension(ToolPaths.CliName));
 
     public void RefreshRuns()
     {
         var keep = SelectedRun?.Path;
         Runs.Clear();
-        foreach (var r in RunCatalog.List(RunsRoot, host.IsAlive)) Runs.Add(r);
+        foreach (var r in RunCatalog.List(RunsRoot, host.IsAlive, CliRunning)) Runs.Add(r);
         SelectedRun = keep is null ? null : Runs.FirstOrDefault(r => string.Equals(r.Path, keep, StringComparison.OrdinalIgnoreCase));
+        OnPropertyChanged(nameof(HasNoRuns));
     }
 
     // ----- leaving a run -----
@@ -106,7 +123,7 @@ public sealed partial class MainViewModel
     // they stand, and, when a step's process is still alive, a follower on that process.
     async Task AdoptAsync(string path)
     {
-        var summary = RunCatalog.Inspect(path, host.IsAlive);
+        var summary = RunCatalog.Inspect(path, host.IsAlive, CliRunning);
         if (!summary.CanOpen) { InputError = summary.Problem!; return; }
 
         ResetRun();
@@ -120,6 +137,7 @@ public sealed partial class MainViewModel
         PlanSha256 = RunFolder.Sha256(folder.Plan);
         PlanSummary = File.Exists(folder.PlanSummaryLog) ? File.ReadAllText(folder.PlanSummaryLog).Trim() : "";
         PlanReady = true;
+        RunsOpen = false;
         await ShowSummaryAsync(summary);
         RefreshRuns();
     }
@@ -217,7 +235,7 @@ public sealed partial class MainViewModel
         running = null;
         IsBusy = false;
         killRequested = false;
-        if (folder is not null) await ShowSummaryAsync(RunCatalog.Inspect(folder.Path, host.IsAlive));
+        if (folder is not null) await ShowSummaryAsync(RunCatalog.Inspect(folder.Path, host.IsAlive, CliRunning));
         RefreshRuns();
     }
 }

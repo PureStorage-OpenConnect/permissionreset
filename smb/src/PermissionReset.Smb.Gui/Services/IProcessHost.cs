@@ -30,6 +30,11 @@ public interface IProcessHost
     // console closed, or started by an earlier window): the same Exited and Kill as a started one.
     // It returns null when that process is gone. It starts nothing and writes nothing.
     IRunningProcess? Attach(int pid, DateTime startUtc);
+
+    // IsAnyRunning says whether any process with this image name (no extension) runs on this machine.
+    // It is how a run with no record of its process is told apart from one that is still going: if
+    // the CLI is not running at all, none of its runs is.
+    bool IsAnyRunning(string imageName);
 }
 
 // CmdProcessHost starts the child through cmd.exe, which opens the redirect files and hands the
@@ -69,6 +74,13 @@ public sealed class CmdProcessHost : IProcessHost
             return !p.HasExited && Math.Abs((p.StartTime.ToUniversalTime() - startUtc).TotalSeconds) < 60;
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException) { return false; }
+    }
+
+    public bool IsAnyRunning(string imageName)
+    {
+        var all = Process.GetProcessesByName(imageName);
+        try { return all.Any(p => { try { return !p.HasExited; } catch (Exception e) when (e is InvalidOperationException or Win32Exception) { return false; } }); }
+        finally { foreach (var p in all) p.Dispose(); }
     }
 
     public IRunningProcess? Attach(int pid, DateTime startUtc)

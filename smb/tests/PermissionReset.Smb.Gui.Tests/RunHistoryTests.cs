@@ -208,6 +208,14 @@ public sealed class RunCatalogTests : IDisposable
         Assert.False(a.Resumable);
         Assert.Contains("Task Manager", a.ResumeBlocked);
 
+        // With a probe, it is told apart: no CLI anywhere means it is not still going; a CLI means unknown.
+        var gone = RunCatalog.Inspect(run, Dead, () => false).Step(StepKind.Apply);
+        Assert.True(gone.Resumable);
+        Assert.Contains("no permissionreset-smb.exe is running", gone.Note);
+        var maybe = RunCatalog.Inspect(run, Dead, () => true).Step(StepKind.Apply);
+        Assert.False(maybe.Resumable);
+        Assert.Contains("running on this machine", maybe.ResumeBlocked);
+
         // Its closing line still settles it when there is one.
         File.AppendAllText(Path.Combine(run, "apply.log"), "apply: complete\n");
         Assert.Equal(StepState.Succeeded, Inspect(run).Step(StepKind.Apply).State);
@@ -340,18 +348,80 @@ public sealed class OpenRunTests : IDisposable
     }
 
     [Fact]
-    public async Task AnApplyOfAnOlderConsole_IsOpenedButNotResumed_AndSaysWhy()
+    public async Task AnApplyOfAnOlderConsole_WhileACliRuns_IsOpenedButNotResumed_AndSaysWhy()
     {
         var run = OnDisk.Run(rig);
         OnDisk.StateDir(run, "check-1", "completed", "completed", 0, 9001);
         OnDisk.ApplyFiles(run, "apply: dir x\n");
+        rig.Host.RunningImages.Add("permissionreset-smb");      // some CLI runs here, and nothing says it is not this apply
         await rig.ReadyAsync();
         await OpenAsync(run);
 
         Assert.Equal(StepState.Stopped, Vm.Step(StepKind.Apply).State);
         Assert.False(Vm.CanResume);
-        Assert.Contains("Task Manager", Vm.Step(StepKind.Apply).Note);
+        Assert.Contains("running on this machine", Vm.Step(StepKind.Apply).Note);
         Assert.Empty(rig.Host.Calls);
+
+        // Once it is gone, opening the run again lets it resume.
+        rig.Host.RunningImages.Clear();
+        Vm.SelectedRun = Vm.Runs.Single();
+        await Vm.OpenRunAsync();
+        Assert.True(Vm.CanResume);
+    }
+
+    [Fact]
+    public async Task AnApplyOfAnOlderConsole_WithNoCliRunningAnywhere_IsInterrupted_AndResumes()
+    {
+        // The L4 run from the lab: an apply with records and a checkpoint, no closing line, no journal.
+        var run = OnDisk.Run(rig);
+        OnDisk.StateDir(run, "check-1", "completed", "completed", 0, 9001);
+        OnDisk.Status(Path.Combine(run, "check-1"), 3, 7);
+        OnDisk.ApplyFiles(run, "apply: dir x\n");
+        await rig.ReadyAsync();
+        await OpenAsync(run);
+
+        Assert.Equal(StepState.Stopped, Vm.Step(StepKind.Apply).State);
+        Assert.True(Vm.CanResume);
+        Assert.Contains("no permissionreset-smb.exe is running", Vm.Step(StepKind.Apply).Note);
+
+        Vm.AutoValidateAfterApply = false;
+        await Vm.ResumeAsync();
+        var call = rig.Host.Calls.Single();
+        Assert.Equal("permissionreset-smb apply", call.Name);
+        Assert.Contains("--resume", call.Command.Args);
+        Assert.Equal(Path.Combine(run, "apply.checkpoint"), call.Command.Args[call.Command.Args.ToList().IndexOf("--checkpoint") + 1]);
+        Assert.Equal(StepState.Succeeded, Vm.Step(StepKind.Apply).State);
+    }
+
+    [Fact]
+    public async Task TheRunsList_IsClosedUntilAskedFor_AndClosesWhenARunIsOpened()
+    {
+        var run = OnDisk.Run(rig);
+        OnDisk.StateDir(run, "check-1", "running", null, null, 9001);
+        await rig.ReadyAsync();
+        Assert.False(Vm.RunsOpen);
+
+        Vm.ToggleRuns();
+        Assert.True(Vm.RunsOpen);
+        Assert.Single(Vm.Runs);
+        Assert.False(Vm.HasNoRuns);
+
+        Vm.SelectedRun = Vm.Runs[0];
+        await Vm.OpenRunAsync();
+        Assert.False(Vm.RunsOpen);
+        Assert.Equal(run, Vm.RunFolderPath);
+
+        Vm.ToggleRuns();
+        Vm.ToggleRuns();
+        Assert.False(Vm.RunsOpen);
+    }
+
+    [Fact]
+    public async Task WithNoEarlierRuns_TheListSaysSo()
+    {
+        await rig.ReadyAsync();
+        Vm.ToggleRuns();
+        Assert.True(Vm.HasNoRuns);
     }
 
     [Fact]
