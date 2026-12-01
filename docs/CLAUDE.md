@@ -9,6 +9,7 @@ Operator-facing documentation, design documents, and field deployment materials.
 | `spec-guide.md` / `spec-guide.html` | Operators | Full spec-file reference: ACE syntax, inheritance, rules engine, worked examples |
 | `usage.md` | Operators | Common `permissionreset` invocations; compare, validate, checkpoint and partition behavior |
 | `build-spec.md` | Operators | `build-spec` capture: flags, the audit-bypass probe, audit ACE handling, `--sacl-plan`, the differential test |
+| `build-spec-spec-json.md` | Developers, maintainers | The spec-JSON (schema 1) and spec-fragment contract of `build-spec --spec-json`, `--from-spec-json` and `--from-smb-descriptor`, for the `permissionreset-smb` GUI (`plan-smb-gui.md` section 15, question 1); input forms, principals, refusals, round-trip guarantee, Windows CI |
 | `build-spec-gui.md` | Operators | Building and using the build-spec desktop app |
 | `transports.md` | Operators | `--transport kernel` vs `userspace`, userspace tunables, per-transport restrictions, platform availability and flag gating, the AUTH_SYS credential, Kerberos |
 | `tuning-sweep.md` | Operators | The `sweep` tool: prerequisites, trial sizing, tree reuse, sidecar format, key precedence |

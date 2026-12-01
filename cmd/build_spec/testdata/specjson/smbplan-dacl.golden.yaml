@@ -1,0 +1,12 @@
+protocol: nfsv4
+default:
+  acl:
+    - "A:fd:EVERYONE@:rxtncy"
+    - "A:fdg:smb-admins@example.net:rwaDdxtTnNcCoy"
+rules:
+  - match: {type: directory}
+    acl:
+      - "A:fd:EVERYONE@:rxtncy"
+  - match: {type: file}
+    acl:
+      - "A::EVERYONE@:rtncy"

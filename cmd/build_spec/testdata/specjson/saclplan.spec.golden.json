@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "protocol": "nfsv4",
+  "exclude": [
+    ".snapshot",
+    "./logs/*.gz"
+  ],
+  "default": {
+    "mode": "",
+    "acl": [],
+    "dacl": [],
+    "owner": "",
+    "group": "",
+    "sacl": [
+      "U:fdSF:EVERYONE@:rwadDxtTcCoy"
+    ]
+  },
+  "rules": [
+    {
+      "match": {
+        "type": "directory",
+        "pattern": "audit*"
+      },
+      "mode": "",
+      "acl": [],
+      "dacl": [],
+      "owner": "",
+      "group": "",
+      "sacl": [
+        "U:fdiS:sacl-map2@example.net:wadD",
+        "U:gF:GROUP@:d"
+      ]
+    },
+    {
+      "match": {
+        "type": "file",
+        "pattern": "*.tmp"
+      },
+      "mode": "",
+      "acl": [],
+      "dacl": [],
+      "owner": "",
+      "group": "",
+      "sacl": []
+    },
+    {
+      "match": {
+        "type": "",
+        "pattern": "*.db"
+      },
+      "mode": "",
+      "acl": [
+        "A::OWNER@:rwaxtTcCoy"
+      ],
+      "dacl": [],
+      "owner": "",
+      "group": "",
+      "sacl": [
+        "U:IS:1000003:w"
+      ]
+    },
+    {
+      "match": {
+        "type": "file",
+        "pattern": ""
+      },
+      "mode": "",
+      "acl": [
+        "A::OWNER@:rwatTcCoy"
+      ],
+      "dacl": [],
+      "owner": "",
+      "group": "",
+      "sacl": null
+    }
+  ]
+}

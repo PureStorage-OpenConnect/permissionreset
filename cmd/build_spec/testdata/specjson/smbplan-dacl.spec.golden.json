@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "protocol": "nfsv4",
+  "exclude": [],
+  "default": {
+    "mode": "",
+    "acl": [
+      "A:fd:EVERYONE@:rxtncy",
+      "A:fdg:smb-admins@example.net:rwaDdxtTnNcCoy"
+    ],
+    "dacl": [],
+    "owner": "",
+    "group": "",
+    "sacl": null
+  },
+  "rules": [
+    {
+      "match": {
+        "type": "directory",
+        "pattern": ""
+      },
+      "mode": "",
+      "acl": [
+        "A:fd:EVERYONE@:rxtncy"
+      ],
+      "dacl": [],
+      "owner": "",
+      "group": "",
+      "sacl": null
+    },
+    {
+      "match": {
+        "type": "file",
+        "pattern": ""
+      },
+      "mode": "",
+      "acl": [
+        "A::EVERYONE@:rtncy"
+      ],
+      "dacl": [],
+      "owner": "",
+      "group": "",
+      "sacl": null
+    }
+  ]
+}

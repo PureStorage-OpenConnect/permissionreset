@@ -63,6 +63,10 @@ type deps struct {
 	// Reader for Capture, the ReplayVerifier for --verify-write, and a closer
 	// that sends DESTROY_SESSION. Tests inject fakes so no network is required.
 	newUserspace func(ctx context.Context, cfg nfs41.Config) (speccapture.Reader, speccapture.ReplayVerifier, func() error, error)
+
+	// stdin is read by the contract modes when their input is "-". Nil means
+	// os.Stdin in production use (see run).
+	stdin io.Reader
 }
 
 func productionDeps() deps {
@@ -75,22 +79,28 @@ func productionDeps() deps {
 }
 
 type buildSpecFlags struct {
-	output      *string
-	transportFl *string
-	server      *string
-	export      *string
-	verifyWrite *string
-	rpcTimeout  *time.Duration
-	retryBudget *int
-	retryBase   *time.Duration
-	showVersion *bool
-	withDACL    *bool
-	probeDir    *string
-	acceptRead  *bool
-	saclPlan    *string
-	smbPlan     *string
-	auth        *cmdflags.AuthFlags
-	gate        *cmdflags.Gate
+	output          *string
+	transportFl     *string
+	server          *string
+	export          *string
+	verifyWrite     *string
+	rpcTimeout      *time.Duration
+	retryBudget     *int
+	retryBase       *time.Duration
+	showVersion     *bool
+	withDACL        *bool
+	probeDir        *string
+	acceptRead      *bool
+	saclPlan        *string
+	smbPlan         *string
+	specJSON        *string
+	fromSpecJSON    *string
+	fromSMBDesc     *string
+	descPath        *string
+	sidMap          *string
+	allowUnresolved *bool
+	auth            *cmdflags.AuthFlags
+	gate            *cmdflags.Gate
 }
 
 func registerFlags(fs *flag.FlagSet, errOut io.Writer) (*flag.FlagSet, *buildSpecFlags) {
@@ -119,11 +129,22 @@ func registerFlags(fs *flag.FlagSet, errOut io.Writer) (*flag.FlagSet, *buildSpe
 		"tools/set-saclonly/Set-SaclOnly.ps1; reads only the spec and takes no other flag or argument")
 	f.smbPlan = fs.String("smb-plan", "", "print the permissionreset-smb plan (schema 2 for a DACL-only spec; schema 3, DACL and SACL, when "+
 		"any rule sets sacl:) for this spec as JSON on stdout and exit; reads only the spec and takes no other flag or argument")
+	f.specJSON = fs.String(modeSpecJSON, "", "print this permissionreset spec as spec-JSON (schema 1) on stdout and exit "+
+		"(docs/build-spec-spec-json.md); reads only the spec and takes no other flag or argument")
+	f.fromSpecJSON = fs.String(modeFromSpecJSON, "", "read spec-JSON (- for stdin) and print the canonical spec YAML on stdout and exit; "+
+		"the YAML is validated first; takes no other flag or argument")
+	f.fromSMBDesc = fs.String(modeFromSMBDesc, "", "read a Windows security descriptor (permissionreset-smb inspect JSON lines, a base64 "+
+		"self-relative descriptor, or SDDL; - for stdin) and print a spec fragment as JSON on stdout and exit; "+
+		"takes only --path, --sid-map and --allow-unresolved")
+	f.descPath = fs.String("path", "", "with --from-smb-descriptor: pick the inspect line whose path matches exactly")
+	f.sidMap = fs.String("sid-map", "", "with --from-smb-descriptor: JSON file mapping each SID to its spec principal (name@domain)")
+	f.allowUnresolved = fs.Bool("allow-unresolved", false, "with --from-smb-descriptor: print an incomplete fragment (perms null) instead "+
+		"of refusing when a SID has no name or an ACE has no spec form")
 	f.showVersion = fs.Bool("version", false, "print version and exit")
 	f.auth = cmdflags.RegisterAuth(fs, func(s string) string { return s + " (--transport=userspace only)" })
 
 	fs.Usage = func() {
-		fmt.Fprintln(errOut, "usage: build-spec [flags] DIRECTORY FILE\n       build-spec --sacl-plan SPEC.yaml\n       build-spec --smb-plan SPEC.yaml")
+		fmt.Fprintln(errOut, "usage: build-spec [flags] DIRECTORY FILE\n       build-spec --sacl-plan SPEC.yaml\n       build-spec --smb-plan SPEC.yaml\n       build-spec --spec-json SPEC.yaml\n       build-spec --from-spec-json SPEC.json\n       build-spec --from-smb-descriptor FILE [--path P] [--sid-map MAP.json] [--allow-unresolved]")
 		fs.VisitAll(func(ff *flag.Flag) {
 			if ff.Usage == "" {
 				return // hidden flag
@@ -161,6 +182,25 @@ func run(args []string, stdout, stderr io.Writer, d deps) int {
 	}
 
 	explicit := tuning.Explicit(fs)
+
+	if mode, _ := activeSpecMode(explicit); mode == "" {
+		for _, c := range []string{"path", "sid-map", "allow-unresolved"} {
+			if explicit[c] {
+				return fail("--%s is only used with --%s", c, modeFromSMBDesc)
+			}
+		}
+	}
+
+	if mode, named := activeSpecMode(explicit); mode != "" {
+		if len(named) > 1 {
+			return fail("%s are modes of their own and cannot be combined", "--"+strings.Join(named, ", --"))
+		}
+		in := d.stdin
+		if in == nil {
+			in = os.Stdin
+		}
+		return runSpecMode(mode, f, explicit, fs.Args(), in, stdout, stderr)
+	}
 
 	if explicit["sacl-plan"] {
 		return runPlan("sacl-plan", *f.saclPlan, saclplan.Build, explicit, fs.Args(), stdout, stderr)

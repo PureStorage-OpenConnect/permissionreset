@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "kind": "spec_fragment",
+  "input": "sddl",
+  "path": "",
+  "complete": true,
+  "owner": {
+    "sid": "S-1-5-32-544",
+    "principal": "Administrators@corp.example.net"
+  },
+  "group": {
+    "sid": "S-1-5-18",
+    "principal": "SYSTEM@corp.example.net"
+  },
+  "dacl_form": "protected",
+  "control": {
+    "dacl_protected": true,
+    "dacl_auto_inherited": true,
+    "sacl_protected": false,
+    "sacl_auto_inherited": false
+  },
+  "perms": {
+    "acl": [
+      "A:fd:Administrators@corp.example.net:rwanNxDtTdcCoy",
+      "A:fd:eng-rw@corp.example.net:rnxtcy",
+      "D:d:eng-blocked@corp.example.net:waC",
+      "A::EVERYONE@:rnxtcy"
+    ],
+    "sacl": [
+      "U:fdSF:EVERYONE@:waNTcy",
+      "U:diS:eng-rw@corp.example.net:rd"
+    ]
+  },
+  "entries": {
+    "dacl": [
+      {
+        "index": 0,
+        "type": "allow",
+        "flags": 3,
+        "mask": 2032127,
+        "sid": "S-1-5-32-544",
+        "principal": "Administrators@corp.example.net",
+        "line": "A:fd:Administrators@corp.example.net:rwanNxDtTdcCoy"
+      },
+      {
+        "index": 1,
+        "type": "allow",
+        "flags": 3,
+        "mask": 1179817,
+        "sid": "S-1-5-21-1-2-3-1105",
+        "principal": "eng-rw@corp.example.net",
+        "line": "A:fd:eng-rw@corp.example.net:rnxtcy"
+      },
+      {
+        "index": 2,
+        "type": "deny",
+        "flags": 2,
+        "mask": 262150,
+        "sid": "S-1-5-21-1-2-3-1106",
+        "principal": "eng-blocked@corp.example.net",
+        "line": "D:d:eng-blocked@corp.example.net:waC"
+      },
+      {
+        "index": 3,
+        "type": "allow",
+        "flags": 0,
+        "mask": 1179817,
+        "sid": "S-1-1-0",
+        "principal": "EVERYONE@",
+        "line": "A::EVERYONE@:rnxtcy"
+      }
+    ],
+    "sacl": [
+      {
+        "index": 0,
+        "type": "audit",
+        "flags": 195,
+        "mask": 1179926,
+        "sid": "S-1-1-0",
+        "principal": "EVERYONE@",
+        "line": "U:fdSF:EVERYONE@:waNTcy"
+      },
+      {
+        "index": 1,
+        "type": "audit",
+        "flags": 74,
+        "mask": 65537,
+        "sid": "S-1-5-21-1-2-3-1105",
+        "principal": "eng-rw@corp.example.net",
+        "line": "U:diS:eng-rw@corp.example.net:rd"
+      }
+    ]
+  },
+  "inherited_entries": {
+    "dacl": [
+      {
+        "index": 4,
+        "type": "allow",
+        "flags": 19,
+        "mask": 1179817,
+        "sid": "S-1-5-11",
+        "principal": "Authenticated Users@corp.example.net",
+        "line": null
+      }
+    ],
+    "sacl": []
+  },
+  "unresolved": [],
+  "unrepresentable": [],
+  "notes": [
+    "inherited ACEs (ID) are listed in inherited_entries and are not part of perms: permissionreset-smb computes inheritance from the parent"
+  ]
+}
