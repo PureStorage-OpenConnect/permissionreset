@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Win32 layer: backup-intent listing and descriptor reads and writes, privileges, and
+       principal lookup, moved out of the CLI so the CLI and the GUI share one implementation
+       (docs/plan-smb-gui.md, section 3.2). It targets net10.0, not net10.0-windows, so it still
+       builds and its portable parts (DirInfo) are tested on Linux; every P/Invoke is marked
+       SupportedOSPlatform("windows"). -->
+  <PropertyGroup>
+    <RootNamespace>PermissionReset.Smb</RootNamespace>
+    <!-- LibraryImport generates the P/Invoke marshalling as unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="permissionreset-smb" />
+    <InternalsVisibleTo Include="PermissionReset.Smb.Gui" />
+    <InternalsVisibleTo Include="PermissionReset.Smb.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PermissionReset.Smb.Core\PermissionReset.Smb.Core.csproj" />
+  </ItemGroup>
+</Project>
