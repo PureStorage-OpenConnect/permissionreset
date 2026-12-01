@@ -5,8 +5,8 @@ array's own model over SMB: SIDs without id mapping, inherited flags as stored, 
 `SeSecurityPrivilege`. Why it exists, and what is still open before it can write anything, is in
 [the decision record](../docs/decision-flasharray-smb-20261107.md).
 
-**Status: tagged `smb-v0.2.0`** (tag on `0dee0bb`; the GitHub release is a draft until the exact assets
-pass acceptance). `smb-v0.1.0` is the last published release (tag on `959c505`). It reads and decodes descriptors,
+**Status: released as `smb-v0.2.0`** (tag on `0dee0bb`; the exact assets passed a lab acceptance smoke
+on FlashArray over SMB before publishing). `smb-v0.1.0` is the previous release (tag on `959c505`). It reads and decodes descriptors,
 validates plans, checks a tree against a plan (`check`, phase 1 of
 [the write-path design](DESIGN-write-path.md)) and resets DACLs (`apply`, phase 2) on FlashArray
 over SMB. `smb-v0.1.0` was qualified on FlashArray with a run at `2e0ad61`, then targeted
