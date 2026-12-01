@@ -1,9 +1,9 @@
 # permissionreset-smb v0.2.0: release notes and change list
 
-Status: **DRAFT. No release is cut, no tag exists, nothing is published.** This is release prep
-on public `main` @ `925e927`. Implementation is done for the items below. **Lab qualification of
-#104, #103 and #105 passed on the candidate commits** (section 4); the exact tagged assets still
-need their own run (`docs/release-acceptance.md`). Do not tag from this file.
+Status: **tagged `smb-v0.2.0` on `main` @ `0dee0bb`; the GitHub release is a DRAFT and is not
+published.** Implementation is done for the items below. **Lab qualification of #104, #103 and
+#105 passed on the candidate commits** (section 4); the exact tagged assets still need their own
+acceptance run before a maintainer publishes (`docs/release-acceptance.md`).
 
 The release record that [MAINTAINERS.md](../MAINTAINERS.md) section 5 asks for is assembled here:
 candidate revision, artifact checksums, qualification, limitations, compatibility and upgrade
@@ -105,28 +105,25 @@ need their own run before they are called qualified.
    FlashBlade SMB.
 4. **Output change.** Per-object records no longer go to stdout (section 8).
 
-## 6. Artifact checksums (dry-run of the pack)
+## 6. Artifact checksums (the tagged release assets)
 
-`smb/release/pack.ps1` is PowerShell and builds a Windows exe, and its smoke check runs that exe.
-This host (Linux) has no `pwsh`, and the check cannot run a Windows exe here, so no local pack was
-run. The dry-run is the `smb-windows` job of CI, which runs `pack.ps1` on every pull request and
-push without publishing. Values below are from CI run `46536945441` on PR #102 at head `0b9328b`
-(the bumped version, `<Version>0.2.0</Version>`, and the final NOTE and help text); `smb-windows` passed. The artifact is
-`permissionreset-smb-96bc13300a339c138f6682a2a983598a43b8c3b7`, named for the pull request's merge
-ref (`main` @ `925e927` plus the head), which is not a commit in the repository. I downloaded it,
-ran `sha256sum -c SHA256SUMS` (OK) and hashed the extracted files.
+Tag `smb-v0.2.0` (annotated, tag object `62834b891db78add15d3111174e1dd7e82a06724`) is on `main` @
+`0dee0bbe19a94f6e7ffb099967be3b955d668e70`. The tag workflow (run `46540270179`: build, test,
+pack and smoke-check, draft release) passed and created the draft release. I downloaded both
+assets, ran `sha256sum -c SHA256SUMS` (OK; it matches the API digests) and hashed the extracted
+files. `SHA256SUMS` lists only the zip.
 
 | File | SHA-256 | Size |
 |---|---|---|
-| `permissionreset-smb_v0.2.0_windows_amd64.zip` | `90d67e6dd979d0d5d39738908aae855164f663ea09441ba2f0b4cc6cb31fec48` | 33,183,354 B |
-| `permissionreset-smb.exe` | `02db9c6a919f80c25a7d0bf372e624a6e9aa3da70101d80dbcf023fb32f835b4` | 73,878,952 B |
-| `README.md` | `3432e9114485c2bfb1138a1ab3495e54446e27f31b92adfc41f0abd6bb9d9fb6` | 16,021 B |
-| `LICENSE` | `10f04dd5f021fd43bd4c0113a6095bc8b9c256407ea16994cd8ef1cd9c051cee` | 10,769 B |
+| `permissionreset-smb_v0.2.0_windows_amd64.zip` | `9e53a08d393482dde211bc18f7909119d88f2eaccb9a3198dc4e25ee6dbb831e` | 33,183,345 B |
+| `permissionreset-smb.exe` (in the zip) | `64d51c8b2d109f0a7a9346b163e09bd289969a14986d265328898cd7bf451867` | 73,878,952 B |
+| `README.md` (in the zip) | `3432e9114485c2bfb1138a1ab3495e54446e27f31b92adfc41f0abd6bb9d9fb6` | 16,021 B |
+| `LICENSE` (in the zip) | `10f04dd5f021fd43bd4c0113a6095bc8b9c256407ea16994cd8ef1cd9c051cee` | 10,769 B |
 
-These are **dry-run values, not release checksums.** I did not run the exe, and I did not confirm
-that a pack of the tagged commit gives the same exe SHA-256: the exe may embed the commit, so the
-tagged build can differ from this one. The release checksums are the `SHA256SUMS` of the draft
-release the tag workflow creates, and the qualification must run on those.
+The pull-request dry run (CI run `46536945441` at `0b9328b`) gave a different exe and zip
+(`02db9c6a...35b4`, `90d67e6d...ec48`) of the same exe size; the README and LICENSE matched. The
+dry-run values are superseded by the table above. I did not run the exe, and the acceptance run on
+these exact assets has not happened.
 
 ## 7. Draft release text
 
