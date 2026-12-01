@@ -1,0 +1,7 @@
+{
+  "S-1-5-32-544": "Administrators@corp.example.net",
+  "S-1-5-21-1-2-3-1105": "eng-rw@corp.example.net",
+  "S-1-5-21-1-2-3-1106": "eng-blocked@corp.example.net",
+  "S-1-5-18": "SYSTEM@corp.example.net",
+  "S-1-5-11": "Authenticated Users@corp.example.net"
+}

@@ -794,8 +794,11 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 
 ## 15. Open questions
 
-1. `build-spec --from-smb-descriptor` and `--spec-json` / `--from-spec-json` (7.3): owners, schema
-   for the spec JSON, round-trip tests. The Target ACL screen depends on them.
+1. `build-spec --from-smb-descriptor` and `--spec-json` / `--from-spec-json` (7.3): **built** on the
+   Go side, with the schema, input forms and round-trip tests in
+   [build-spec-spec-json.md](build-spec-spec-json.md). Not yet used by any GUI code; the
+   Target ACL screen (G2) can now depend on them. A GUI must make the SID-to-name map itself
+   (`LookupAccountSid`) and pass it as `--sid-map`.
 2. A CLI option to check a list of paths, for "Re-run errors only" (7.5).
 3. A CLI capability report (`permissionreset-smb version --json` with a `capabilities` list), so the
    GUI can unlock Apply without parsing version numbers.

@@ -194,6 +194,76 @@ jobs:
           if ($r.SkippedCount -ne 0) { throw "Pester: $($r.SkippedCount) skipped; the tree and -Spec tests must run here" }
           if ($r.PassedCount -eq 0) { throw 'Pester: no tests ran' }
 
+  # build-spec on Windows: the permissionreset-smb GUI runs build-spec.exe, so its file-to-file modes
+  # (--smb-plan, --spec-json, --from-spec-json, --from-smb-descriptor; docs/build-spec-spec-json.md)
+  # must build and give the same bytes there as on Linux. The pure-Go packages and the CLI tests of
+  # those modes run natively, and the built exe's output is compared with the golden files the Linux
+  # tests write (line endings normalised: a Windows checkout may turn LF into CRLF).
+  build-spec-windows:
+    if: github.repository == 'PureStorage-OpenConnect/permissionreset'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: build build-spec.exe
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -o "$env:RUNNER_TEMP\build-spec.exe" ./cmd/build_spec/
+          if ($LASTEXITCODE -ne 0) { throw "go build exited $LASTEXITCODE" }
+
+      - name: tests of the file-to-file modes
+        run: |
+          go test ./internal/smbdescriptor/ ./internal/specjson/ ./internal/saclplan/
+          if ($LASTEXITCODE -ne 0) { throw "go test (internal) exited $LASTEXITCODE" }
+          go test ./cmd/build_spec/ -run 'SmbPlan|SaclPlan|SpecJSON|Descriptor|SIDMap|FromSpecJSON'
+          if ($LASTEXITCODE -ne 0) { throw "go test (cmd/build_spec) exited $LASTEXITCODE" }
+
+      - name: build-spec.exe output matches the golden files
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'build-spec.exe'
+          $script:failed = 0
+          function Check([string]$golden, [string[]]$argv) {
+            $out = Join-Path $env:RUNNER_TEMP 'bs-out.txt'
+            $err = Join-Path $env:RUNNER_TEMP 'bs-err.txt'
+            $p = Start-Process -FilePath $exe -ArgumentList $argv -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            if ($p.ExitCode -ne 0) {
+              Write-Host (Get-Content -Raw $err)
+              Write-Host "FAIL: exit $($p.ExitCode): $argv"
+              $script:failed++
+              return
+            }
+            $got = [IO.File]::ReadAllText($out).Replace("`r`n", "`n")
+            $want = [IO.File]::ReadAllText($golden).Replace("`r`n", "`n")
+            if ($got -ne $want) {
+              Write-Host "FAIL: output of '$argv' differs from $golden"
+              $script:failed++
+            } else {
+              Write-Host "ok: $argv"
+            }
+          }
+          # Run from the test directory, as the Go tests do: a plan records the spec path it was given.
+          Push-Location cmd/build_spec
+          foreach ($n in 'smbplan', 'smbplan-dacl') {
+            Check "testdata/$n.golden.json" @('--smb-plan', "testdata/$n.yaml")
+          }
+          Check 'testdata/saclplan.golden.json' @('--sacl-plan', 'testdata/saclplan.yaml')
+          foreach ($n in 'smbplan', 'smbplan-dacl', 'saclplan') {
+            Check "testdata/specjson/$n.spec.golden.json" @('--spec-json', "testdata/$n.yaml")
+            Check "testdata/specjson/$n.golden.yaml" @('--from-spec-json', "testdata/specjson/$n.spec.golden.json")
+          }
+          $m = 'testdata/descriptor/sidmap.json'
+          Check 'testdata/descriptor/dept.sddl.fragment.golden.json' @('--from-smb-descriptor', 'testdata/descriptor/dept.sddl', '--sid-map', $m)
+          Check 'testdata/descriptor/dept.inspect.fragment.golden.json' @('--from-smb-descriptor', 'testdata/descriptor/dept.inspect.jsonl', '--sid-map', $m)
+          Check 'testdata/descriptor/dept.b64.fragment.golden.json' @('--from-smb-descriptor', 'testdata/descriptor/dept.b64', '--sid-map', $m)
+          Check 'testdata/descriptor/dept-nomap.fragment.golden.json' @('--from-smb-descriptor', 'testdata/descriptor/dept.sddl', '--allow-unresolved')
+          Pop-Location
+          if ($script:failed -ne 0) { throw "$($script:failed) build-spec.exe check(s) failed" }
+
   # Builds the release archives exactly as the release workflow does and smoke-checks them, so a
   # packaging break shows up on the pull request rather than at tag time. Nothing is published.
   release-smoke:

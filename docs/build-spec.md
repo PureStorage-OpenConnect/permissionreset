@@ -85,6 +85,18 @@ Windows allow and deny ACEs (`dacl`). It refuses what the SMB tool can't write f
 and the `dacl:` field (`smb/DESIGN-write-path.md`, section 2.3). `--sacl-plan` output is unchanged,
 because Set-SaclOnly reads only schema 1.
 
+## `--spec-json`, `--from-spec-json` and `--from-smb-descriptor`
+
+Three more modes of their own, for the `permissionreset-smb` GUI, which must not parse YAML or
+translate ACEs itself. `--spec-json SPEC.yaml` prints the loaded spec as versioned JSON (schema 1),
+`--from-spec-json SPEC.json` prints the canonical YAML for such a JSON document (validated first, so
+it always loads), and `--from-smb-descriptor FILE` turns one object's Windows security descriptor
+(`permissionreset-smb inspect` JSON lines, a base64 self-relative descriptor, or SDDL) into the `acl:`
+and `sacl:` lines of one rule. A principal needs a name from `--sid-map`; an unnamed SID or an ACE the
+spec cannot express is refused, or printed with `perms` null under `--allow-unresolved`. Each reads only
+its input file. The formats, the refusals and the round-trip guarantee are in
+[build-spec-spec-json.md](build-spec-spec-json.md).
+
 ## Live differential test
 
 `tools/build-spec-differential.sh` verifies that kernel and userspace transports produce
