@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The thin DACL run console for permissionreset-smb (docs/plan-smb-gui.md, option C). It only
+       spawns the CLI and build-spec and reads the files they write; it references no other
+       project of this solution. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>permissionreset-smb-gui</AssemblyName>
+    <RootNamespace>PermissionReset.Smb.Gui</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Self-contained single file, win-x64 only. WPF does not support trimming. The exe is
+         compressed (EnableCompressionInSingleFile); that costs first-start time, which the pull
+         request measures against the uncompressed exe. -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PublishTrimmed>false</PublishTrimmed>
+    <DebugType>embedded</DebugType>
+    <!-- ThemeMode (the .NET 10 Fluent theme) is marked experimental. -->
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <InternalsVisibleTo Include="PermissionReset.Smb.Gui.Tests" />
+  </ItemGroup>
+</Project>

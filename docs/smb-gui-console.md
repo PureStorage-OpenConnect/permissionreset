@@ -1,0 +1,153 @@
+# permissionreset-smb run console (thin DACL GUI)
+
+Status: **implementation done; hardware qualification pending.** This is the thin first piece of
+[plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
+It is not the Explore / Target ACL / Results GUI of that plan, and it is not released: no release
+zip contains it yet.
+
+## What it is
+
+A WPF window (`smb/src/PermissionReset.Smb.Gui`, `permissionreset-smb-gui.exe`) that walks an
+operator through one DACL reset, and shows the exact command line of every step:
+
+```text
+approved spec  ->  build-spec --smb-plan      (plan.json)
+               ->  permissionreset-smb plan   (the CLI's own validation and summary)
+               ->  permissionreset-smb check  --state-dir ...           (dry run, writes nothing)
+               ->  summary + exact commands, type the root's name to confirm
+               ->  permissionreset-smb apply  --checkpoint ... --records ...
+               ->  permissionreset-smb check --validate --state-dir ... (fresh check)
+```
+
+It **spawns the CLI and nothing else**. It references no other project of this solution, parses no
+YAML, reads no descriptor, writes no ACL and decides no outcome: every gate reads the CLI's exit code
+or the counts in the `status.json` the CLI wrote. It needs `permissionreset-smb.exe` and `build-spec.exe`
+of the same version next to it (the CLI's `version` is compared with the console's, and a mismatch or a
+missing tool disables every step). `--tools DIR` points it at another directory.
+
+Out of scope, on purpose: browsing a share, an ACL editor, SACL / audit rules, effective access,
+identity switching, pause. A `schema 3` plan (any rule sets `sacl:`) is refused after `build-spec`,
+before any run.
+
+## Gates
+
+| Step | Offered when |
+|---|---|
+| Build plan | both tools found and same version; spec exists; root is a full path; workers 1 to 256 |
+| Check | the plan is valid (`permissionreset-smb plan` exit 0, schema 2) |
+| Apply | the last check exited 0, recorded no errors and found something to write, no apply has started, and the operator typed the last part of the root (the share name for `\\server\share`) |
+| Validate | automatic after an apply that exits 0; by hand after any other apply end |
+
+The inputs are locked once a plan exists; **New run** starts over with a new run folder. An apply that
+the CLI refuses (a failed preflight, guard G1 or G2) is shown as failed with the CLI's own message.
+Nothing is retried and no validation starts by itself.
+
+## Stop and resume
+
+There is no pause. **Force stop** ends the child's whole process tree (`Kill(entireProcessTree)`). It
+is the only stop, and it says so: the next **Resume** repeats the work since the CLI's last checkpoint.
+Resume is the CLI's own: `check --resume --state-dir` for a check, `apply --resume --checkpoint` for an
+apply. The console never offers a fresh apply over a half-done one.
+
+## Runs: open, follow, resume, and leaving one
+
+A run is not tied to its window. The CLI keeps going if the console closes, a force stop or a crash
+leaves a half-done run, and a restart kills one. That is the exception, so the list is not part of the
+flow: **Earlier runs...** in Run control (bottom of the left rail) opens it. It shows every folder under
+`gui-runs` (newest first, with where it stands), and **Open run** takes one over and closes the list:
+
+- It reads the folder only. A check or validate takes its state from the CLI's own `run.json` (and
+  `status.json` for the counts). An apply has no `run.json`, so the console's journal
+  (`gui-steps.jsonl`) and the last line of the apply log (`apply: complete` or `apply: incomplete`)
+  answer. The root comes from the console's `gui-run.json`, or from the CLI's `run.json` of an older run.
+- A `run.json` that still says `running` while its process is gone (same pid and start time, within a
+  minute, as the CLI's own resume check) is **interrupted**: the step is shown as stopped and
+  **Resume** runs the CLI's own `check --resume --state-dir ...` or `apply --resume --checkpoint ...`
+  against that run's files, with a new numbered log (`check-1.resume-2.log`). It never starts a second
+  segment over a live one: with the process alive the step is shown as **running** and the console
+  **follows** it (live counts, records and log, **Force stop** works), and Resume stays off until it
+  ends. When it ends the console reads the folder again and shows how the CLI says it ended; it does
+  not trust an exit code it did not get as the parent.
+- A folder it cannot open says why and is not opened: no finished plan or a SACL plan, no root
+  recorded, or a `plan.json` whose hash differs from the one recorded.
+- An apply started by a console that kept no journal, with no closing line in its log, has no pid to
+  test. The console asks whether any `permissionreset-smb.exe` runs on this machine. If none does, that
+  apply is not still going: it is interrupted and Resume is the CLI's own `apply --resume`. If one
+  does, the console cannot tell whether it is this apply, so Resume stays off with that reason; wait for
+  it or end it, then open the run again. The CLI is still the judge on resume.
+
+**New run** and **Open run** ask first when the window holds a run that is not finished: a stopped
+step, a failed apply or validation, or an apply nobody has validated. The warning names the run folder
+and what is left. **Leave this run** goes on; **Stay here** changes nothing. Neither touches the old
+run's folder, which stays under Earlier runs and can be opened again. The warning appears under the
+Run control buttons, next to the button that raised it. When the list or the warning does not fit
+the left rail, the window grows to show it (down, then up, to the edge of the work area) and the rail
+scrolls past that; closing the list gives the height back unless the window was resized meanwhile.
+Both are disabled while a process is
+running or followed: force stop or wait first.
+
+Two files in a run folder are the console's own notes, never read by the CLI: `gui-run.json` (root,
+workers, the spec's and the plan's hashes) and `gui-steps.jsonl` (the pid and start time of each
+process it started, and how it ended). The console still writes no ACL and starts only the CLI and
+`build-spec`.
+
+## Logs belong to the child
+
+The console never holds a pipe to a run. Each child starts through `cmd.exe`, which opens the log files
+and hands the handles over, so a slow or frozen console cannot block the CLI on a full pipe, and a run
+keeps going if the console closes (no job object). The console only tails the files: `status.json` and
+`records.jsonl` (check, validate), the apply's records file, and the step's log (stdout and stderr).
+Arguments containing `%` or `"` are refused, because `cmd.exe` would expand the first inside quotes.
+
+Every run lives in `%LOCALAPPDATA%\permissionreset-smb\gui-runs\<UTC time>\`: a copy of the spec, the
+plan, `apply.checkpoint`, `apply.records.jsonl`, one `check-N` / `validate-N` state dir and log per
+start, a log per resumed segment, and the console's two notes (`gui-run.json`, `gui-steps.jsonl`).
+
+The live record list is the last 500 records (default filter: write and error). An apply has no
+`status.json`, so its counts are a **live tally from its records** (an object in an incomplete
+directory is recorded again after a resume); the CLI's summary in the log is the final number.
+Progress shows a percentage only when `status.json` carries `previous_total`.
+
+## Claims it makes, and does not make
+
+A passing validation means: the CLI's `check --validate` exited 0, so every object it read has the
+DACL form the plan wants. That is structural DACL agreement as the CLI read it (MAINTAINERS.md,
+section 4). It is not effective access, identity fidelity or SMB inheritance fidelity, and the console
+says so. It is not hardware qualification of the apply path: that stays with the CLI candidate.
+
+## Build, test, publish
+
+```powershell
+cd smb
+dotnet build PermissionResetSmb.Gui.sln -c Release
+dotnet test  PermissionResetSmb.Gui.sln -c Release
+dotnet publish src/PermissionReset.Smb.Gui/PermissionReset.Smb.Gui.csproj -c Release -o out-gui
+```
+
+The GUI has its own solution so `PermissionResetSmb.sln` keeps building on Linux. The default tests use
+a fake CLI and a few real `cmd.exe` / `attrib.exe` / `ping.exe` processes; they need no tools and no
+elevation. `LiveToolsTests` is skipped unless `PERMISSIONRESET_GUI_LIVE_TOOLS` names a directory with
+the built `permissionreset-smb.exe` and `build-spec.exe`, and the shell is elevated. It then drives the
+real tools on a local NTFS temp tree (plan, check, an apply the CLI's preflight refuses on NTFS, and a
+force stop and resume of a 20,000-object check, a check killed behind the console's back that a
+second view model opens and resumes, and a live check that a second view model follows, force stops
+and resumes).
+
+## Single-file size and first start
+
+`PublishSingleFile` is self-contained, win-x64, not trimmed (WPF cannot be), with
+`EnableCompressionInSingleFile`. Measured on one Windows Server VM at commit `79e8205` plus this change
+(CommunityToolkit.Mvvm 8.4.0, .NET 10.0.15 runtime):
+
+| Variant | Size | Start to the startup version probe, extract cache cleared | Same, warm (5 runs) |
+|---|---|---|---|
+| compressed (this project) | 64,990,202 bytes | 958 ms | 753 to 786 ms |
+| uncompressed | 140,024,042 bytes | 824 ms | 594 to 617 ms |
+
+Measured before the Runs list was added; the exe grew by a few kilobytes of code since and was not
+measured again.
+
+Compression halves the exe and costs about 150 ms per start. The time is from process start to the
+console starting its `permissionreset-smb version` probe, which it does right after `Show()`; the
+session had no interactive desktop, so a window handle could not be used. Treat it as a proxy for "window
+shown", measured the same way for both variants.
