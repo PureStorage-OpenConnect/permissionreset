@@ -1,7 +1,10 @@
 # Plan: move permissionreset-smb from .NET 8 to .NET 10
 
-Status: sections 3 and 4.1 are implemented on branch `smb/dotnet10` (SDK `10.0.115`, runtime
-10.0.15). Sections 4.2, 4.3 and 4.4 are pending. Written against `main` at `2980615`.
+Status: **merged as #99; shipped in `smb-v0.2.0`** (SDK `10.0.115`, runtime 10.0.15). Sections 4.2
+(output identity), 4.3 (requalification) and 4.4 (clean server) are reported PASS at `2fa0c9c`,
+evidence on the lab branch `qual/fa-smb-dotnet10-2fa0c9c-20261128` (as relayed; not re-read here —
+[release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 2).
+Written against `main` at `2980615`.
 
 Owner of the code work: the developer who takes this plan. Hardware qualification of the result
 is arranged by the maintainers ([MAINTAINERS.md](../MAINTAINERS.md), section 4).
@@ -44,6 +47,11 @@ Out of scope:
 
 Keep `TreatWarningsAsErrors`, `AnalysisLevel latest`, `Nullable` and `Deterministic` as they are.
 
+As built (#99): `global.json` pins `"10.0.115"` with `rollForward: "disable"` — not the planned
+feature band with `latestFeature` — because the reproducible release build (#86) pins the exact
+SDK. `Directory.Build.props` is `net10.0` with `LangVersion` 14, and the test project carries
+`Microsoft.NET.Test.Sdk` 18.12.0, `xunit` 2.9.3 and `xunit.runner.visualstudio` 3.1.5.
+
 ### 3.2 New analyzer warnings
 
 `AnalysisLevel latest` turns on the .NET 10 analyzer rules, and `TreatWarningsAsErrors` makes each
@@ -60,11 +68,14 @@ Add the runtime version to the `version` command output, so an operator, an audi
 report can tie a binary to its runtime:
 
 ```text
-permissionreset-smb 0.1.0 (.NET 10.0.x)
+permissionreset-smb 0.2.0 (.NET 10.0.15)
 ```
 
 Use `System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription`. Update the CLI test
 that checks `version`. This is the only output change in this plan.
+
+As built: `version` prints the three-part assembly version and the runtime description on one line,
+exactly as above; the CLI test checking it is updated.
 
 ### 3.4 CI and release
 
