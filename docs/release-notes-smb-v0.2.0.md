@@ -1,13 +1,15 @@
 # permissionreset-smb v0.2.0: release notes and change list
 
-Status: **DRAFT. No release is cut, no tag exists, nothing is published.** This is release prep
-on public `main` @ `925e927`. Implementation is done for the items below. **Lab qualification of
-#104, #103 and #105 passed on the candidate commits** (section 4); the exact tagged assets still
-need their own run (`docs/release-acceptance.md`). Do not tag from this file.
+Status: **`smb-v0.2.0` is published** (tag on `main` @ `0dee0bb`; release
+https://github.com/PureStorage-OpenConnect/permissionreset/releases/tag/smb-v0.2.0, published
+2026-12-01 by Robert). The tagged assets passed a lab acceptance smoke on FlashArray over SMB
+(Both, DACL-only and SACL-only at 4 processes; hard kill plus `--resume` lost 0 records;
+`check --validate` exit 0). Lab qualification of #104, #103 and #105 also passed on the candidate
+commits (section 4).
 
 The release record that [MAINTAINERS.md](../MAINTAINERS.md) section 5 asks for is assembled here:
 candidate revision, artifact checksums, qualification, limitations, compatibility and upgrade
-implications. Fill the `TBD` cells from the qualification of the exact tagged assets.
+implications. The `TBD` cells in section 2 are rows with no hardware run claimed; they were not filled by the tagged-asset smoke.
 
 ## 1. Candidate
 
@@ -67,17 +69,19 @@ measurement did not explain. It is not answered here.
 
 ## 4. Qualification state
 
-Each release is qualified on its own assets (`docs/release-acceptance.md`). The lab results below
-are on the candidate commits named in section 2, not on the tagged assets; the tagged assets still
-need their own run before they are called qualified.
+Each release is qualified on its own assets (`docs/release-acceptance.md`). The tagged assets
+passed a lab acceptance smoke (first bullet below). The other lab results are on the candidate
+commits named in section 2.
 
-- **Done (implementation):** every item in section 2 is merged on `main` @ `925e927`. CI on that
-  commit is not re-read for this draft.
+- **Done (tagged assets):** lab acceptance smoke PASS on the exact published assets (checked against
+  `SHA256SUMS`), FlashArray over SMB: Both, DACL-only and SACL-only at 4 processes; hard kill plus
+  `--resume` lost 0 records; `check --validate` exit 0. Reported by the orchestrator; evidence is in
+  the private lab repo.
+- **Done (implementation):** every item in section 2 is merged on `main`; the tag is on `0dee0bb`.
 - **Done (lab qualification, FlashArray over SMB, candidate commits):** #104 at `12e0642` PASS in
   two hardware labs; #103 at `24345f4` rebased PASS in one lab; #105 at `cadb7d5` smoke PASS in one
   lab. Details in section 2. Evidence is in the private lab repo.
-- **Pending:** the exact v0.2.0 draft-release assets, against their `SHA256SUMS`, and the scenarios
-  not covered above: `inspect`, `check`, `apply` (DACL) and the write-path change in #96.
+- **Not named in the acceptance smoke result:** `inspect` and the over-limit refusal from #96.
 - **Unverified on hardware, still open:** the torn-line repair (the kill landed on a whole line),
   the combined-write encode-fallback path (a part or descriptor that fails to encode falls back to
   two calls), a non-default `--write-order` (it only orders the `--no-combined-write` path), and
@@ -105,33 +109,31 @@ need their own run before they are called qualified.
    FlashBlade SMB.
 4. **Output change.** Per-object records no longer go to stdout (section 8).
 
-## 6. Artifact checksums (dry-run of the pack)
+## 6. Artifact checksums (the tagged release assets)
 
-`smb/release/pack.ps1` is PowerShell and builds a Windows exe, and its smoke check runs that exe.
-This host (Linux) has no `pwsh`, and the check cannot run a Windows exe here, so no local pack was
-run. The dry-run is the `smb-windows` job of CI, which runs `pack.ps1` on every pull request and
-push without publishing. Values below are from CI run `46536945441` on PR #102 at head `0b9328b`
-(the bumped version, `<Version>0.2.0</Version>`, and the final NOTE and help text); `smb-windows` passed. The artifact is
-`permissionreset-smb-96bc13300a339c138f6682a2a983598a43b8c3b7`, named for the pull request's merge
-ref (`main` @ `925e927` plus the head), which is not a commit in the repository. I downloaded it,
-ran `sha256sum -c SHA256SUMS` (OK) and hashed the extracted files.
+Tag `smb-v0.2.0` (annotated, tag object `62834b891db78add15d3111174e1dd7e82a06724`) is on `main` @
+`0dee0bbe19a94f6e7ffb099967be3b955d668e70`. The tag workflow (run `46540270179`: build, test,
+pack and smoke-check, draft release) passed and created the draft release, which Robert then
+published with the assets unchanged (the digests below are the published ones). I downloaded both
+assets before publishing, ran `sha256sum -c SHA256SUMS` (OK; it matches the API digests) and hashed the extracted
+files. `SHA256SUMS` lists only the zip.
 
 | File | SHA-256 | Size |
 |---|---|---|
-| `permissionreset-smb_v0.2.0_windows_amd64.zip` | `90d67e6dd979d0d5d39738908aae855164f663ea09441ba2f0b4cc6cb31fec48` | 33,183,354 B |
-| `permissionreset-smb.exe` | `02db9c6a919f80c25a7d0bf372e624a6e9aa3da70101d80dbcf023fb32f835b4` | 73,878,952 B |
-| `README.md` | `3432e9114485c2bfb1138a1ab3495e54446e27f31b92adfc41f0abd6bb9d9fb6` | 16,021 B |
-| `LICENSE` | `10f04dd5f021fd43bd4c0113a6095bc8b9c256407ea16994cd8ef1cd9c051cee` | 10,769 B |
+| `permissionreset-smb_v0.2.0_windows_amd64.zip` | `9e53a08d393482dde211bc18f7909119d88f2eaccb9a3198dc4e25ee6dbb831e` | 33,183,345 B |
+| `permissionreset-smb.exe` (in the zip) | `64d51c8b2d109f0a7a9346b163e09bd289969a14986d265328898cd7bf451867` | 73,878,952 B |
+| `README.md` (in the zip) | `3432e9114485c2bfb1138a1ab3495e54446e27f31b92adfc41f0abd6bb9d9fb6` | 16,021 B |
+| `LICENSE` (in the zip) | `10f04dd5f021fd43bd4c0113a6095bc8b9c256407ea16994cd8ef1cd9c051cee` | 10,769 B |
 
-These are **dry-run values, not release checksums.** I did not run the exe, and I did not confirm
-that a pack of the tagged commit gives the same exe SHA-256: the exe may embed the commit, so the
-tagged build can differ from this one. The release checksums are the `SHA256SUMS` of the draft
-release the tag workflow creates, and the qualification must run on those.
+The pull-request dry run (CI run `46536945441` at `0b9328b`) gave a different exe and zip
+(`02db9c6a...35b4`, `90d67e6d...ec48`) of the same exe size; the README and LICENSE matched. The
+dry-run values are superseded by the table above. I did not run the exe; the acceptance smoke on
+these exact assets was run by the lab (section 4).
 
-## 7. Draft release text
+## 7. Release text (as published)
 
-> **permissionreset-smb v0.2.0.** Draft text: run the acceptance scenarios on these exact assets
-> against `SHA256SUMS` before publishing (`docs/release-acceptance.md`).
+> **permissionreset-smb v0.2.0.** These exact assets (checked against `SHA256SUMS`) passed a lab
+> acceptance smoke on FlashArray over SMB before publishing.
 >
 > Changes since v0.1.0:
 > - .NET 10 LTS (was .NET 8, end of support 2026-11-10). The exe is self-contained and carries its
@@ -153,7 +155,8 @@ release the tag workflow creates, and the qualification must run on those.
 > identity without it) and SACL writes on FlashBlade SMB.
 >
 > Known limitations: the torn-line repair, the combined-write encode-fallback path and a non-default
-> `--write-order` are not exercised on hardware. Qualification of the tagged assets: TBD.
+> `--write-order` are not exercised on hardware. Qualification of the tagged assets: lab acceptance smoke PASS (Both, DACL-only, SACL-only at 4
+> processes; hard kill + `--resume` lost 0 records; `check --validate` exit 0).
 
 ## 8. Compatibility and upgrade implications
 
