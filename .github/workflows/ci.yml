@@ -226,11 +226,15 @@ jobs:
       - name: build-spec.exe output matches the golden files
         run: |
           $exe = Join-Path $env:RUNNER_TEMP 'build-spec.exe'
+          # Run in the test directory, as the Go tests do: a plan records the spec path it was given.
+          # .NET resolves relative paths against the process directory, not PowerShell's location,
+          # so every path handed to it below is absolute.
+          $dir = (Resolve-Path 'cmd/build_spec').Path
           $script:failed = 0
           function Check([string]$golden, [string[]]$argv) {
             $out = Join-Path $env:RUNNER_TEMP 'bs-out.txt'
             $err = Join-Path $env:RUNNER_TEMP 'bs-err.txt'
-            $p = Start-Process -FilePath $exe -ArgumentList $argv -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            $p = Start-Process -FilePath $exe -ArgumentList $argv -WorkingDirectory $dir -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
             if ($p.ExitCode -ne 0) {
               Write-Host (Get-Content -Raw $err)
               Write-Host "FAIL: exit $($p.ExitCode): $argv"
@@ -238,7 +242,7 @@ jobs:
               return
             }
             $got = [IO.File]::ReadAllText($out).Replace("`r`n", "`n")
-            $want = [IO.File]::ReadAllText($golden).Replace("`r`n", "`n")
+            $want = [IO.File]::ReadAllText((Join-Path $dir $golden)).Replace("`r`n", "`n")
             if ($got -ne $want) {
               Write-Host "FAIL: output of '$argv' differs from $golden"
               $script:failed++
@@ -246,8 +250,6 @@ jobs:
               Write-Host "ok: $argv"
             }
           }
-          # Run from the test directory, as the Go tests do: a plan records the spec path it was given.
-          Push-Location cmd/build_spec
           foreach ($n in 'smbplan', 'smbplan-dacl') {
             Check "testdata/$n.golden.json" @('--smb-plan', "testdata/$n.yaml")
           }
@@ -261,7 +263,6 @@ jobs:
           Check 'testdata/descriptor/dept.inspect.fragment.golden.json' @('--from-smb-descriptor', 'testdata/descriptor/dept.inspect.jsonl', '--sid-map', $m)
           Check 'testdata/descriptor/dept.b64.fragment.golden.json' @('--from-smb-descriptor', 'testdata/descriptor/dept.b64', '--sid-map', $m)
           Check 'testdata/descriptor/dept-nomap.fragment.golden.json' @('--from-smb-descriptor', 'testdata/descriptor/dept.sddl', '--allow-unresolved')
-          Pop-Location
           if ($script:failed -ne 0) { throw "$($script:failed) build-spec.exe check(s) failed" }
 
   # Builds the release archives exactly as the release workflow does and smoke-checks them, so a
