@@ -1,6 +1,20 @@
 # Plan: permissionreset-smb Windows GUI
 
-Status: **plan only. Nothing here is implemented.** Written against `main` at `2980615`.
+Status: **plan only. The GUI is not implemented.** Written against `main` at `2980615`, updated
+for `main` at `79e8205`. `smb-v0.2.0` is published; its tag is on `0dee0bb`.
+
+State of the CLI at `smb-v0.2.0`:
+
+- .NET 10 LTS (SDK `10.0.115`, roll-forward disabled); `version` prints the runtime version.
+- Run control — `--state-dir`, `--resume`, `--status-interval`, the STOP file, `status.json`, exit
+  3 — is built for `check` only, and qualified in part. `apply` has none of it.
+- `check` and `apply` write per-object records to a durable record file (`--records`; never stdout
+  unless `--records -`).
+- `apply`, with DACL and SACL writes, is built and supported on FlashArray SMB; FlashBlade SMB and
+  SACL writes by an identity holding `SeSecurityPrivilege` are not qualified
+  ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 4).
+- The combined DACL|SACL write is `apply`'s default for two-part objects; `--no-combined-write`
+  opts out to the two-call path.
 
 This is the design brief for designers and developers. It defines what the GUI does, how it is
 built, every screen, and the design system. Code planning (classes, tickets, order of work inside a
@@ -12,8 +26,22 @@ Related plans:
   .NET 10.
 - [plan-smb-run-control.md](plan-smb-run-control.md): state dir, stop, resume and status files in
   the CLI. The Run monitor (section 9) depends on it.
-- [DESIGN-write-path.md](../smb/DESIGN-write-path.md): the write path. Apply in the GUI depends on
-  its phase 2.
+- [DESIGN-write-path.md](../smb/DESIGN-write-path.md): the write path. Apply is built; what blocks
+  its GUI unlock is the capability report (open question 3 in section 15).
+
+## Decisions (2026-12-01)
+
+Decided by Robert on 2026-12-01 (option C):
+
+1. **Work runs in parallel:** G0, the thin DACL run console (G-1), and the open-question-1 Go work
+   (`build-spec --from-smb-descriptor` and the spec JSON).
+2. **A thin, DACL-only WPF run console ships first**, as a new phase G-1 ahead of G0–G4 (section
+   7.6, and the first row of section 16). It does no in-process reads, so it does not need G0.
+3. **The WPF exe is published single-file with compression** (`EnableCompressionInSingleFile=true`,
+   self-contained; section 13). A smaller download at the cost of a slower first start while the
+   exe decompresses; runtime throughput is unaffected, because the CLI is a separate exe. The exe
+   size is measured, and the reproducible-build contract re-verified (two clean builds, same
+   SHA-256), per `smb/release/pack.ps1`.
 
 ## 1. Purpose
 
@@ -84,7 +112,7 @@ section 5). The About box and `--version` print the runtime version.
 |  Explorer reads (in process)            Runs (child processes)         Spec conversion      |
 |  - list directories                     - permissionreset-smb check    (child process)      |
 |  - read descriptors (backup intent)     - permissionreset-smb apply    - build-spec.exe     |
-|  - describe ACEs (Core)                   (phase 2 only)                 --smb-plan ...     |
+|  - describe ACEs (Core)                                                  --smb-plan ...     |
 |  - effective access (Authz)             reads: run.json, status.json,                       |
 |                                         records.jsonl                                      |
 |  uses PermissionReset.Smb.Core          writes: STOP                                       |
@@ -490,9 +518,22 @@ Validation runs `build-spec --smb-plan` then `permissionreset-smb plan` on every
 
 The "Stored form" radio maps to the 3 cases of section 4; the hint text under it explains each one.
 
-Check (dry run) saves the spec and plan into a new state dir (9.1) and opens the Run monitor.
-Apply is shown locked until the CLI reports write support (`permissionreset-smb version` lists
-capabilities; to be added with phase 2) and the operator types the share name to confirm.
+Check (dry run) saves the spec and plan into a new run envelope (9.1) and opens the Run monitor.
+Apply is shown locked until the CLI reports write support through a per-command capability report
+(open question 3 in section 15, refined by open item 12) and the operator types the share name to
+confirm.
+
+Write-path spec notes, from the CLI at v0.2.0:
+
+- The combined DACL|SACL write is `apply`'s default for two-part objects. `--no-combined-write`
+  selects the two-call path; `--write-order` applies only to that path.
+- The CLI's pre-write NOTEs — which write path is in effect, what a dacl-first order risks — are
+  shown verbatim, like errors (10).
+- A plan with a `sacl:` rule runs the CLI's audit-bypass probe before any write, on a disposable
+  object the CLI creates under `--probe-dir`, or under ROOT when `--probe-dir` is not given. The
+  GUI always passes `--evidence-dir` with a path inside the run envelope; without one, the probe's
+  events go to stderr NOTE lines and one `probe` JSON line on stdout, and the GUI would have to
+  parse both. The run whose probe succeeds is the one the audit chip of 6.3 names.
 
 ### 7.4 Runs (Run monitor)
 
@@ -511,7 +552,7 @@ Purpose: watch a run, pause it, resume it, stop it.
 |                | [ok 1,201,377][write 412][follows 80,915]        | Pause stops at the... |
 |                | [keep 1,630][excluded 204][reparse 3][error 9]   |                       |
 |                |                                                  | APPLY IS LOCKED       |
-|                | LIVE RECORDS          [x] only write and error   | Writes need phase 2...|
+|                | LIVE RECORDS          [x] only write and error   | waits on cap report...|
 |                | write    dept\...\vendor-sow.pdf  explicit ACE...|                       |
 |                | error    dept\...\locked.vhdx  open: The proc... | COMMAND               |
 |                | ...                                              | permissionreset-smb   |
@@ -577,6 +618,37 @@ Purpose: understand a run's outcome and act on it.
   a path list; record it as an open question (15) rather than building a GUI-side workaround.
 - Export writes exactly what the CLI wrote (JSON lines), or a CSV of the visible columns.
 
+### 7.6 The thin run console (G-1)
+
+G-1 is a thin, DACL-only WPF run console that ships ahead of G0–G4 (Decisions 2026-12-01, item 2;
+first row of 16). It drives `build-spec` and the CLI as child processes, each with child-owned
+stdout and stderr files (9.3). It does no in-process reads — no directory listing, no descriptor
+reads — so it does not need G0. It shows the record file and the stderr tails, and nothing else.
+Its flow, every step named by the CLI command it runs:
+
+1. An approved `spec.yaml` and a root are chosen. G-1 refuses a plan with a `sacl:` rule, and any
+   owner or group change — it is a DACL tool only.
+2. `build-spec --smb-plan spec.yaml`, then `permissionreset-smb plan plan.json`. Errors of either
+   tool show verbatim.
+3. `permissionreset-smb check` into an empty `check-state\` inside a run envelope (9.1), then its
+   records and stderr tail.
+4. An explicit confirmation of root and spec, then `permissionreset-smb apply --checkpoint FILE
+   --records PATH --evidence-dir DIR`, all inside the same envelope. Its records and stderr tail
+   show.
+5. After apply, a fresh, non-resumed `check --validate` (9.4). Success means exit 0 of that
+   validate, not the exit of the apply run.
+
+Rules:
+
+- No Pause for apply. A force-stop only, confirmed, and labelled as an interruption: it kills the
+  process. Resume happens with `--resume` on the checkpoint, and only after the old process is
+  confirmed gone.
+- No Explore, no Authz effective access, no ACL editor, no SQLite index.
+
+Acceptance: CLI-only versus GUI-driven throughput, measured with matched initial ACL states, the
+identical CLI exe hash, the same worker count and the same output options. The tolerance is agreed
+before the measurement.
+
 ## 8. Spec files and the pipeline
 
 ```text
@@ -584,7 +656,8 @@ Explore --Copy as target ACL--> build-spec --from-smb-descriptor --> spec JSON (
                                                                         |
 Target ACL editor (edits spec JSON) --build-spec --from-spec-json--> spec.yaml
                                                                         |
-                                  build-spec --smb-plan spec.yaml --> plan.json (schema 2)
+                                  build-spec --smb-plan spec.yaml --> plan.json (schema 2, or 3 when
+                                  any rule sets sacl:)
                                                                         |
                                   permissionreset-smb plan plan.json --> valid / errors
                                                                         |
@@ -594,40 +667,94 @@ Target ACL editor (edits spec JSON) --build-spec --from-spec-json--> spec.yaml
 - `build-spec.exe` ships in the same release zip. Its Windows build exists
   (`cmd/build_spec/kernel_windows.go`); confirm that `--smb-plan` works on Windows and add a CI
   check for it.
-- The GUI writes `spec.yaml` and `plan.json` into the run's state dir before it starts the CLI, so
-  a run always keeps the exact inputs it used.
+- The GUI copies `spec.yaml` and `plan.json` into the run's envelope (9.1) before it starts the
+  CLI, so a run always keeps the exact inputs it used. They never go into the CLI's state dir:
+  `check` refuses a non-empty state dir on a fresh run.
 
 ## 9. Run management
 
-### 9.1 State dirs
+### 9.1 Run envelopes and state dirs
 
-- Root: `%LOCALAPPDATA%\permissionreset-smb\runs\`. One directory per run, named by `run_id`.
-- The Runs list is the set of state dirs under that root, read at start and watched with a
+Each run lives in a **run envelope**, a GUI-owned directory
+`%LOCALAPPDATA%\permissionreset-smb\runs\<id>\` (the id is the GUI's; the CLI's `run_id` lives in
+`check-state\run.json`). The envelope holds:
+
+- The immutable inputs: `spec.yaml`, `plan.json`, their SHA-256 hashes, and the SHA-256 hash of the
+  CLI exe that ran them. Copied at run start and never written again.
+- GUI metadata (`run-meta.json`): display name, root, the root protection flags and the resolved
+  principals the run used (9.4), `--workers` and other control options, launch and end times.
+- `check-state\`, passed to `check` as `--state-dir`. `check` refuses a non-empty state dir on a
+  fresh run, so `check-state\` does not exist, or is empty, when `check` starts. Nothing else is
+  put inside it: `run.json`, `records.jsonl`, `checkpoint.jsonl`, `status.json` and `segments/` are
+  the CLI's files and belong only there.
+- `apply\`, for apply's checkpoint, record file and evidence (`--checkpoint`, `--records`,
+  `--evidence-dir` paths inside it). Apply's own files never go inside `check-state\` either.
+- `logs\`, one child-owned stdout and one stderr file per launched CLI process (9.3).
+- `results.sqlite`, the results index (9.2) — in the envelope, never in `check-state\`.
+
+- The Runs list is the set of envelopes under that root, read at start and watched with a
   `FileSystemWatcher`. Runs started from a shell with a state dir elsewhere can be added with
-  "Open run folder…".
-- The GUI reads `run.json` and `status.json` every second for the selected run, and every 5 seconds
-  for the others.
+  "Open run folder…"; the GUI makes an envelope around that state dir.
+- The GUI reads `run.json` and `status.json` from the run's `check-state\` every second for the
+  selected run, and every 5 seconds for the others.
 
 ### 9.2 Results store
 
-`records.jsonl` can hold millions of lines. The GUI builds a SQLite index beside it
-(`results.sqlite`, with `Microsoft.Data.Sqlite`, bundled native library):
+The record file can hold millions of lines. The GUI builds a SQLite index for it in the envelope —
+never in `check-state\` — with `Microsoft.Data.Sqlite` (bundled native library; needs approval,
+open item 9 in section 15):
 
 - One row per path, last line wins (plan-smb-run-control.md, 4.3).
 - Indexes on outcome and on path.
 - Built incrementally while the run goes, from the last read offset.
-- The index is a cache. Deleting it is safe; the GUI rebuilds it from `records.jsonl`. The JSON
+- The index is a cache. Deleting it is safe; the GUI rebuilds it from the record file. The JSON
   lines stay the record of truth.
+
+The record file rules at v0.2.0, from the CLI's usage text:
+
+- `check` without `--state-dir`: `permissionreset-smb-check-records-<UTC>.jsonl` in the current
+  directory, or PATH with `--records`, or stdout with `--records -`.
+- `check` with `--state-dir`: always `DIR\records.jsonl`; `--records` (including `-`) is refused.
+- `apply`: `FILE.records.jsonl` with `--checkpoint FILE`, else
+  `permissionreset-smb-apply-records-<UTC>.jsonl` in the current directory, or PATH with
+  `--records` (`-` for stdout).
+- A non-resume run refuses an existing non-empty record file, with exit 2.
 
 ### 9.3 Process lifetime
 
 - The GUI starts the CLI as a normal child process with no job object that kills it on GUI exit.
-  A run continues when the GUI closes. The GUI reattaches from the state dir when it opens again.
+  A run continues when the GUI closes. The GUI reattaches from the envelope's `check-state\` when
+  it opens again, and first repeats the CLI's own liveness check (9.4).
 - On GUI close with a running run, ask: "Keep running in the background" (default) or "Pause and
   close".
-- The child process gets no console window (`CreateNoWindow`). Its stderr goes to
-  `segments/NNN.log`; the GUI shows it under "Show log".
+- The child process gets no console window (`CreateNoWindow`).
+- **stdout and stderr are child-owned files, never pipes.** Every CLI child's stdout and stderr are
+  redirected to files in the run envelope (`logs\<command>.out.log`, `logs\<command>.err.log`), not
+  to pipes the GUI must drain. The GUI tails those files; "Show log" opens them. A pipe that closes
+  or stops being read can block or fail the child: `check` tees its diagnostics to stderr before
+  its segment log, and `apply` writes its diagnostics and summary straight to stderr. Startup
+  failures — usage errors, a refused run, a privilege failure — happen before the CLI's own logger
+  exists and land in these files too, so they are never lost. A child must never be redirected into
+  `check-state\segments\NNN.log`: that file is the CLI's own segment log.
 - For "Another account" runs, start with `CreateProcessWithLogonW(LOGON_NETCREDENTIALS_ONLY)`.
+
+### 9.4 Resume binding and validation
+
+`check`'s `run.json` binds the plan hash and the root; a resume checks those, the command, the
+run's state and liveness — but **not** `--root-protected`, `--root-sacl-protected` or the resolved
+principals (they are not in `run.json`). A resumed check with different flags would mix two
+policies' conclusions in one run's records. The GUI records these inputs in the envelope metadata
+(9.1) and refuses to resume a check whose root protection flags, principals or CLI exe hash differ;
+it offers a new run instead. The CLI-side binding fix is open item 11 (section 15). `apply`'s
+checkpoint already binds both root flags and the resolved principal table (the "checkpoint v2"
+first line), so the CLI refuses such a resume there itself.
+
+The reattach of 9.3 repeats the CLI's liveness check before offering Resume: the last segment's
+`pid` and `process_start` in `run.json` must not name a live process. Offering Resume against a
+live segment refuses with exit 2; the buttons must tell one from the other first.
+
+After `apply`, success means a fresh, non-resumed `check --validate` returns exit 0. A resumed
+validate can never stand in for it: resume skips completed subtrees, so it cannot re-prove them.
 
 ## 10. Errors and empty states
 
@@ -640,9 +767,11 @@ Target ACL editor (edits spec JSON) --build-spec --from-spec-json--> spec.yaml
 | privilege missing | the chip in the title bar is gray; the affected section says which privilege and offers "Restart as administrator" |
 | CLI not found or wrong version | Runs shows "permissionreset-smb.exe was not found next to the GUI" or "needs version ≥ X"; Check is disabled |
 | spec invalid | the YAML pane shows the tool's error verbatim; Check is disabled |
-| run failed | the run's tile is red; Show log opens the segment log; Results opens what was recorded |
+| run failed | the run's tile is red; Show log opens the run's logs; Results opens what was recorded |
 
-Never shorten an error message from Windows or from the CLI. Show it whole, with its code.
+Never shorten an error message from Windows or from the CLI. Show it whole, with its code. The
+same rule holds for the CLI's NOTE lines — the write path in effect, an option with no effect, an
+unproven audit bypass: they are shown verbatim, in the same way and never rephrased.
 
 ## 11. Accessibility and input
 
@@ -769,7 +898,11 @@ Consolas.
 
 - Output: `permissionreset-smb-gui.exe`, self-contained, single file,
   `IncludeNativeLibrariesForSelfExtract=true`. No trimming: WPF does not support trimming.
-  Expect over 100 MB; measure it and record the size in the release notes.
+  The exe is published with compression (`EnableCompressionInSingleFile=true`, Decisions
+  2026-12-01, item 3): a smaller download, at the cost of a slower first start while the exe
+  decompresses. Runtime throughput is unaffected, because the CLI is a separate exe. Measure the
+  exe size and record it in the release notes, and re-verify the reproducible-build contract — two
+  clean builds, same SHA-256 — per `smb/release/pack.ps1`.
 - The release zip (`smb/release/pack.ps1`) holds `permissionreset-smb.exe`,
   `permissionreset-smb-gui.exe`, `build-spec.exe`, the README and the LICENSE, with all 3 checksums
   in `SHA256SUMS`. The GUI finds the other 2 exes next to itself and refuses to run checks if their
@@ -787,6 +920,7 @@ Consolas.
 | Unit | `AceDescriber`, inherited-source search, `RunState` readers, status and records parsing | `PermissionReset.Smb.Tests`, Linux and Windows CI |
 | View model | screen state machines (run states, preflight, loading), with fake readers and a fake CLI runner | `PermissionReset.Smb.Gui.Tests`, Windows CI |
 | UI smoke | start the app, open a fake connection, select a row, open each screen | FlaUI on the `windows-2022` runner; optional in phase G1, required by G3 |
+| Process lifetime | with a run live, close the GUI with "Keep running" and, separately, kill the GUI process (simulating a crash): the CLI child must keep writing its records, state and child-owned logs (9.3), and a reopened GUI must reattach to the same run, tailing the same files | fake CLI runner in `PermissionReset.Smb.Gui.Tests`, then a real share |
 | Lab | real shares on FlashArray: listing speed, descriptor reads, each identity mode, a check run with pause and resume | Windows Server 2022 VM; arranged by the maintainers |
 
 Lab checks of the GUI are usability and display checks. The qualification of a check or apply result
@@ -806,16 +940,30 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
    and for a forest the client cannot reach.
 7. Target listing speed: is in-process reading with 16 parallel descriptor reads fast enough on a
    directory of 100,000 entries? Measure in phase G1.
+8. Apply run control: `--state-dir`, STOP and `status.json` for `apply`, or an explicit decision
+   that apply stays checkpoint-only. Blocks the Run monitor for apply (7.4) and so G3-for-apply and
+   G4.
+9. SQLite dependency approval: `Microsoft.Data.Sqlite` for the results index (9.2) exceeds this
+   plan's one-third-party-UI-dependency rule (3.3) and needs approval.
+10. Exe size: measure the compressed, self-contained, single-file WPF exe (13), and decide the
+    release zip's composition with `build-spec.exe` and its version locking.
+11. `check` resume does not bind `--root-protected`, `--root-sacl-protected` or the resolved
+    principals (9.4). A CLI-side fix, with tests; until it lands the GUI refuses such resumes
+    itself.
+12. A capability report per command, with qualification metadata kept separate: `check` has run
+    control, `apply` has checkpoint-only resume, and one generic flag must not make them look the
+    same. Refines open question 3.
 
 ## 16. Phases
 
 | Phase | Content | Depends on |
 |---|---|---|
+| G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
 | G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0 |
 | G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1 |
-| G3 | Run monitor with pause, resume, reattach; results store | plan-smb-run-control.md built and qualified |
-| G4 | Apply | DESIGN-write-path.md phase 2 built and qualified; open question 3 |
+| G3 | Run monitor with pause, resume, reattach; results store | run control, built for `check` only and qualified in part ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 4); `apply` has no `--state-dir`, STOP or `status.json` |
+| G4 | Apply | the write path, built and smoke-accepted on the tagged v0.2.0 assets ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 4); open question 3 (refined by open item 12) and open item 8 (apply run control) |
 
 Each phase is its own PR or PR series. Report each one as "implementation done" and, where it
 touches the CLI, "qualification pending" until the maintainers' run passes.

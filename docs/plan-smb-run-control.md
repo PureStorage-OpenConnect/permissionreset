@@ -1,7 +1,12 @@
 # Plan: run control for permissionreset-smb (state dir, stop, resume, status)
 
-Status: **sections 2 to 7 are built for `check` (not `apply`), qualification (section 8) pending.**
-Written against `main` at `2980615`.
+Status: **sections 2 to 7 are built for `check` (not `apply`), and shipped in `smb-v0.2.0`.
+Qualification (section 8) is partially done:** scenario 3 (hard kill) failed at #100 and was fixed
+by #104, which passed hard kill plus resume with 0 records lost; the other scenarios are not run
+([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), sections 2 and 4). The record-file
+change of #104 supersedes some text below; those lines carry a note.
+Written against `main` at `2980615`, updated against `main` at `79e8205` (`smb-v0.2.0` is tagged
+on `0dee0bb`).
 Depends on: nothing. It can land before or after [plan-smb-dotnet10.md](plan-smb-dotnet10.md).
 Needed by: the Run monitor of the Windows GUI ([plan-smb-gui.md](plan-smb-gui.md), section 8).
 
@@ -12,6 +17,9 @@ closed and opened again. The CLI cannot support that today:
 
 - `check` streams one JSON record per object on stdout and prints a summary on stderr at the end.
   It writes no files, so a run that stops leaves nothing to resume from.
+  (Superseded by #104: since v0.2.0 the records go to a durable record file, not stdout — see the
+  "As built" section. A run still leaves nothing to resume from without `--state-dir`: the record
+  file alone is not run state.)
 - There is no way to ask a running `check` to stop cleanly. Killing the process loses the summary.
 - There is no progress information during the run, only per-object records.
 
@@ -30,8 +38,11 @@ The GUI is one client of this. An operator in a shell gets the same features.
 - Every file the CLI rewrites is written to a temp name in the same directory and renamed into place
   (`File.Move(..., overwrite: true)`), so a reader never sees half a file.
 - Without `--state-dir`, behavior and output are exactly as today. Existing tests must pass
-  unchanged.
-- The stdout record format does not change. New information goes into new files.
+  unchanged. (Superseded by #104: without `--state-dir` the records now go to a timestamped record
+  file in the current directory, not stdout; `--records -` restores stdout.)
+- The stdout record format does not change. New information goes into new files. (As built: the
+  record line format indeed did not change; the record file, not stdout, is the default destination
+  since #104.)
 
 ## 3. New options
 
@@ -117,7 +128,9 @@ DIR/
 ### 4.3 `records.jsonl`
 
 The same line the CLI prints on stdout, one per object. With `--state-dir`, stdout still gets the
-records, so shell pipelines keep working.
+records, so shell pipelines keep working. (Superseded by #104: with `--state-dir` the records go
+only to `DIR/records.jsonl`, and `--records` — including `-` — is refused: the state dir's
+`records.jsonl` is the run's one record file. The line format is the same.)
 
 After a resume, an object in an incomplete directory is checked again and gets a second line. A
 reader must take the **last** line for a path. `check` writes nothing, so a repeat is harmless;
@@ -256,3 +269,22 @@ Report passed, failed and skipped cases separately.
   `checkpoint.jsonl` 64,853 bytes (343 lines, one per completed subtree at an interval flush; the
   load keeps the outermost); after a stop at about half, `records.jsonl` was 104,990,746 bytes and
   `checkpoint.jsonl` 63,518 bytes (336 lines).
+- #104 (in v0.2.0): records moved off stdout to a durable record file. `check` without
+  `--state-dir` writes `permissionreset-smb-check-records-<UTC>.jsonl` in the current directory,
+  or PATH with `--records` (`-` keeps stdout); with `--state-dir`, `DIR/records.jsonl` is the run's
+  one record file and `--records` (including `-`) is refused. `apply` writes `FILE.records.jsonl`
+  with `--checkpoint FILE`, else `permissionreset-smb-apply-records-<UTC>.jsonl` in the current
+  directory, or PATH with `--records`. A non-resume run refuses an existing non-empty record file
+  with exit 2.
+- A checkpoint entry is now persisted only after every record it covers is durable in the record
+  file ("checkpoint follows records"), so a kill never leaves a checkpoint entry whose records were
+  lost. Hardware qualification of #104 passed hard kill plus resume with 0 records lost in two
+  labs ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 2).
+- On resume, a torn last line of the record file is cut before appending (`TruncateTornTail`), as
+  `checkpoint.jsonl` already did. The repair was not exercised on hardware — the kill landed on a
+  whole line — and is covered offline; say that wherever resume is described as supported.
+- Separate from this plan's `checkpoint.jsonl`: `apply`'s own checkpoint is a file in the v2
+  format ("checkpoint v2", `smb/DESIGN-sacl-write.md`, section 7.1) whose first line binds the plan
+  digest, the root, both root-protection flags and the resolved principal table; `apply --resume`
+  refuses a v1 file. `check`'s `run.json` binds the plan hash and root only — not the root
+  protection flags or the resolved principals.
