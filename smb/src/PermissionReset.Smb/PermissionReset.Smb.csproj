@@ -11,5 +11,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\PermissionReset.Smb.Core\PermissionReset.Smb.Core.csproj" />
+    <ProjectReference Include="..\PermissionReset.Smb.Windows\PermissionReset.Smb.Windows.csproj" />
   </ItemGroup>
 </Project>

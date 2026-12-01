@@ -295,7 +295,7 @@ unwritten children). Q-OWN and Q2 remain open.
 
 `permissionreset-smb apply PLAN.json ROOT` (`Checker` with `WalkOptions.Apply`, `Preflight`,
 `FileCheckpoint`, `Evidence`, `DescriptorBuilder` in Core; `Win32Security.WriteDescriptor` and the
-probe's create/delete calls in the CLI). Offline tests run it against `CheckerTests.FakeTree`, which
+probe's create/delete calls in `PermissionReset.Smb.Windows`). Offline tests run it against `CheckerTests.FakeTree`, which
 models F1-F3. Where it departs from or settles the text above:
 
 - **Modes.** The dry run and `--validate` stay `check` (3.3); writing is a separate command,

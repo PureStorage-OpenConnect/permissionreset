@@ -10,10 +10,14 @@
   (the top-down walk behind `check` and `apply`, over an `ITree`/`IWritableTree`, with guards G1
   and G2), `DescriptorBuilder` (the descriptor encoder a write sends), `Preflight` (apply's
   disposable probe), `FileCheckpoint` and `Evidence`.
-- `src/PermissionReset.Smb/` — the `permissionreset-smb` CLI, `Win32Security` (handle-based
-  descriptor reads and directory listing with backup intent, privilege enabling) and `Win32Tree`
-  (the Windows `IWritableTree`, and principal lookup). Windows-only paths are guarded with
-  `OperatingSystem.IsWindows()` and `[SupportedOSPlatform("windows")]`.
+- `src/PermissionReset.Smb.Windows/` — the Win32 layer, shared by the CLI and the planned GUI
+  (`docs/plan-smb-gui.md`, G0): `Win32Security` (handle-based descriptor reads and directory
+  listing with backup intent, privilege enabling) and `Win32Tree` (the Windows `IWritableTree`,
+  and principal lookup). It targets `net10.0`, not `net10.0-windows`, so it builds on Linux; its
+  types are `internal` with `InternalsVisibleTo` for the CLI, the tests and the GUI. Windows-only
+  paths are guarded with `OperatingSystem.IsWindows()` and `[SupportedOSPlatform("windows")]`.
+- `src/PermissionReset.Smb/` — the `permissionreset-smb` CLI: option parsing, run control, record
+  writing, and `Win32DescriptorReader`, the `IDescriptorReader` the tests replace with a fake.
 - `release/pack.ps1` — builds, packs and smoke-checks the release zip and `SHA256SUMS`; run by the
   `smb-windows` CI job and by `.github/workflows/release-smb.yml` on `smb-v*` tags (draft only).
   The exe is reproducible: keep the SDK pinned exactly in `global.json`, and keep the publish on
