@@ -1,6 +1,6 @@
 # Plan: permissionreset-smb Windows GUI
 
-Status: **plan. One thin piece is built: the DACL run console ([smb-gui-console.md](smb-gui-console.md), option C); nothing else here is implemented.** Section 7.7 designs the console's next version (G-1.1). Written against `main` at `2980615`, updated
+Status: **plan. Two thin pieces are built: the DACL run console and, in front of it, Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow ([smb-gui-console.md](smb-gui-console.md), option C; #110, #112); nothing else here is implemented.** Section 7.7 designs the console's next version (G-1.1). Written against `main` at `626f76a`, updated
 for `main` at `79e8205`. `smb-v0.2.0` is published; its tag is on `0dee0bb`.
 
 State of the CLI at `smb-v0.2.0`:
@@ -334,7 +334,7 @@ reopens the same connection and path.
 ## 7. Screens
 
 There are 5 screens, plus the shell around them. A clickable mockup of all 5 exists as a design
-canvas; ask the maintainers for access. The wireframes below are the authority for layout; the
+canvas. The wireframes below are the authority for layout; the
 mockup is the authority for look.
 
 ### 7.0 Shell
@@ -653,7 +653,7 @@ before the measurement.
 
 Status: **design only.** A UX review of the built console (`main` at `626f76a`, PRs #110 and #112)
 on 2026-12-01 found 12 gaps against this plan. The design canvas has 4 "Next" boards that close
-them; ask the maintainers for access. The scope stays as built: DACL only, the Windows session
+them. The scope stays as built: DACL only, the Windows session
 identity, no Connect, no ACL editor, no in-process descriptor reads.
 
 Gaps found, with the board that closes each:
