@@ -3,8 +3,10 @@
 Status: **implementation done; hardware qualification accepted for DACL runs on FlashArray over SMB (see
 [Qualification](#qualification)); ships in the `smb-v0.3.0` release zip once that tag is cut.** This is the thin first piece of
 [plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
-The run console is the second tab; the first tab, "Copy permissions from…" (section below), adds Explore and the
-copy-permissions flow. It is not the full Explore / Target ACL / Results GUI of that plan. Until `smb-v0.3.0` is tagged and published, no release
+The window has three tabs: "Copy permissions from…" (Explore and the copy-permissions flow, section below), **Run**
+(this console) and **Results** (G-1.1: every record of the check, filters, the CLI's `dacl_change`, and the apply bar).
+It is not the full Explore / Target ACL / Results GUI of that plan, and the look is the Everpure brand theme with Pure Sans
+embedded (plan-smb-gui.md, section 12). G-1.1 is implementation done, qualification pending. Until `smb-v0.3.0` is tagged and published, no release
 zip contains it yet.
 
 ## What it is
@@ -28,7 +30,7 @@ of the same version next to it (the CLI's `version` is compared with the console
 missing tool disables every step). `--tools DIR` points it at another directory.
 
 Out of scope, on purpose: an ACL editor, SACL / audit rules in a run, effective access,
-identity switching, pause. A `schema 3` plan (any rule sets `sacl:`) is refused after `build-spec`,
+identity switching, pause of an apply. A `schema 3` plan (any rule sets `sacl:`) is refused after `build-spec`,
 before any run.
 
 ## Gates
@@ -46,8 +48,12 @@ Nothing is retried and no validation starts by itself.
 
 ## Stop and resume
 
-There is no pause. **Force stop** ends the child's whole process tree (`Kill(entireProcessTree)`). It
-is the only stop, and it says so: the next **Resume** repeats the work since the CLI's last checkpoint.
+**Pause** (a `check` or a `validate`) creates the `STOP` file in the step's state dir; the CLI finishes the
+object it is on, flushes its checkpoint and exits 3, and the console shows the step as paused. **Resume**
+continues from that checkpoint and repeats nothing. An `apply` has no Pause (plan-smb-gui.md, open
+question 8). **Force stop** (under **More**) ends the child's whole process tree
+(`Kill(entireProcessTree)`) and is the only stop for an apply, and it says so: the next **Resume**
+repeats the work since the CLI's last checkpoint.
 Resume is the CLI's own: `check --resume --state-dir` for a check, `apply --resume --checkpoint` for an
 apply. The console never offers a fresh apply over a half-done one.
 
@@ -55,7 +61,7 @@ apply. The console never offers a fresh apply over a half-done one.
 
 A run is not tied to its window. The CLI keeps going if the console closes, a force stop or a crash
 leaves a half-done run, and a restart kills one. That is the exception, so the list is not part of the
-flow: **Earlier runs...** in Run control (bottom of the left rail) opens it. It shows every folder under
+flow: **All runs** (under **More** in the run header) opens it. It shows every folder under
 `gui-runs` (newest first, with where it stands), and **Open run** takes one over and closes the list:
 
 - It reads the folder only. A check or validate takes its state from the CLI's own `run.json` (and
@@ -111,6 +117,26 @@ directory is recorded again after a resume); the CLI's summary in the log is the
 Progress shows a percentage only when `status.json` carries `previous_total`.
 
 
+## The Run and Results tabs (G-1.1)
+
+The Run tab is a header, a stepper and one details panel:
+
+- **Header.** The run's name, target and sources, a state chip and one primary action for the state
+  the run is in. **More** holds Force stop, New run, Open run folder and All runs.
+- **Stepper.** Plan, Check, Review and apply, Validate, each with one line of state ("Running · writes
+  nothing", "3 would write · 0 errors", "After a clean check").
+- **Progress and tiles**, hidden before the first step. The tiles use plain names (Already right, Would
+  write, Follows a parent, Kept as is, Skipped, Not followed, Errors) and open Results filtered.
+- **Details**: Latest changes (the last 500 records), Log, Commands.
+
+The Results tab reads every record of the latest check. Filters: path contains, one checkbox per
+outcome with its count (what needs a decision is checked first), group by folder. The selected row shows
+the wanted form, the first difference, and, from the CLI's `dacl_change`, what apply would remove,
+keep and add. The console shows that field and computes nothing. **Export CSV** and **Open run
+folder** are here, and so is the **apply bar**: "Apply N writes to ROOT", the type-the-root-name
+confirmation and **Apply…**. When the gate is closed the bar says why; with errors it links to them.
+The Run tab's gates are the same as before; only where the confirmation lives changed.
+
 ## Copy permissions from… (the first tab)
 
 Status: **implementation done; hardware qualification pending.** This is plan-smb-gui.md phases G1
@@ -123,16 +149,23 @@ The window has two tabs. **Copy permissions from…** comes first and hands its 
    reparse points are shown and not followed). Selecting an object reads its descriptor, and its parents'
    in the same call, by spawning `permissionreset-smb inspect PATH...` (about 50 paths per call), and
    `AceDescriber` (Core) says in plain words who can do what, what is audited, and where an inherited
-   entry came from. The raw entry is shown under each sentence.
+   entry came from, in two groups: own entries, and inherited ones in a dashed box. Tags are colored and
+   always say the type. The raw entries are in one closed block, with **Copy SDDL**. Each row of the
+   tree has a form badge, read lazily: only the rows on screen and one screen ahead, in one `inspect`
+   call, cached by path; a row not read yet says "not read". **Use as source** puts the selection in the
+   folder or file slot.
 2. **Pick one folder and one file** whose permissions are right (what you copy from).
-3. **Make spec.** One `inspect --no-sacl` call for both (kept as `copy-from.inspect.jsonl`),
+3. **Preview spec.** One `inspect --no-sacl` call for both (kept as `copy-from.inspect.jsonl`),
    a `sidmap.json`, then `build-spec --from-smb-descriptor FILE --path P --sid-map M --allow-unresolved`
    per folder and file, a schema-1 spec-JSON (`spec.json`: a `directory` rule and a `file` rule, no `sacl` key),
    and `build-spec --from-spec-json` writes `spec.yaml`. All of it lands in
    `%LOCALAPPDATA%\permissionreset-smb\gui-specs\<UTC>\`. The exact commands are shown. The console never
    reads YAML, and the meaning of a descriptor stays in `build-spec`.
-4. **Target** (a share or subfolder) and **Use in Run**: a fresh run on that spec and target, through the
-   same unfinished-run guard as New run. Nothing starts by itself.
+   The cards then say in plain words what the spec does to every folder and file under the target, what
+   is not in it, and how each account is written.
+4. **Target** (a share or subfolder), then **Check target**: a fresh run on that spec and target
+   (through the same unfinished-run guard as New run) that builds the plan and runs the check, which writes
+   nothing, or **Use in run**, which only opens the run. Apply is always a separate step.
 
 Principals: a spec names an account. For each SID in the explicit entries you copy the console asks
 Windows for the account, tries `name@DOMAIN`, `name@machineDnsDomain` and then `DOMAIN\name` (the only form that works for `BUILTIN\Users`, `NT AUTHORITY\SYSTEM` and the like), and accepts a candidate only

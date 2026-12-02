@@ -95,7 +95,7 @@ public sealed partial class MainViewModel
         await Results.LoadAsync(System.IO.Path.Combine(checkPaths.Dir, "records.jsonl"));
         if (step.State == StepState.Succeeded && CheckResult is { } r) step.Note = r.Text;
         else if (step.State == StepState.Failed)
-            step.Note = $"The check exited {step.ExitCode}; it did not finish cleanly.{Said(checkPaths!.Log)} The CLI OUTPUT pane (bottom right) has the full text. Run it again.";
+            step.Note = $"The check exited {step.ExitCode}; it did not finish cleanly.{Said(checkPaths!.Log)} The Log tab has the full text. Run it again.";
         RefreshPreviews();
         NotifyCommands();
     }
@@ -115,12 +115,12 @@ public sealed partial class MainViewModel
         await RunProcessAsync(step, cmd, log, log, final: true);
         if (step.State == StepState.Succeeded)
         {
-            step.Note = "Apply exited 0. The CLI's summary is in the CLI OUTPUT pane. Validate next.";
+            step.Note = "Apply exited 0. The CLI's summary is in the Log tab. Validate next.";
             NotifyCommands();
             if (AutoValidateAfterApply) await ValidateAsync();
         }
         else if (step.State == StepState.Failed)
-            step.Note = $"The apply exited {step.ExitCode}. It may have stopped on a guard or an error.{Said(log)} The CLI OUTPUT pane (bottom right) has the full text. Nothing is retried for you.";
+            step.Note = $"The apply exited {step.ExitCode}. It may have stopped on a guard or an error.{Said(log)} The Log tab has the full text. Nothing is retried for you.";
         NotifyCommands();
     }
 
@@ -267,7 +267,7 @@ public sealed partial class MainViewModel
         IsBusy = false;
         step.ExitCode = exit;
         step.State = StepState.Failed;
-        if (note.Length > 0 || step.Note.Length == 0) step.Note = note.Length > 0 ? note : $"The process exited {exit}. Its message is in the CLI OUTPUT pane (bottom right).";
+        if (note.Length > 0 || step.Note.Length == 0) step.Note = note.Length > 0 ? note : $"The process exited {exit}. Its message is in the Log tab.";
         NotifyCommands();
     }
 

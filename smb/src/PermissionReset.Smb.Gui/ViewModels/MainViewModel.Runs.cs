@@ -169,6 +169,8 @@ public sealed partial class MainViewModel
 
         CheckResult = check.State == StepState.Succeeded && check.Dir is not null ? ReadResult(check.Dir) : null;
         if (CheckResult is { } r) Step(StepKind.Check).Note = r.Text;
+        // An earlier run's check records go to Results too, so a run opened later can be reviewed and applied.
+        if (check.Dir is not null) await Results.LoadAsync(Path.Combine(check.Dir, "records.jsonl")); else Results.Clear();
         ConfirmText = "";
         ValidateVerdict = validate.State switch
         {

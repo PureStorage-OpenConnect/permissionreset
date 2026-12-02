@@ -158,6 +158,19 @@ public class ResultsTests : TempDirTests
     }
 
     [Fact]
+    public async Task OpeningAnEarlierRun_LoadsItsCheckRecordsIntoResults()
+    {
+        using var rig = new Rig();
+        await rig.WithCheckAsync();
+        rig.Vm.NewRun();
+        Assert.Equal(0, rig.Vm.Results.TotalRecords);
+        rig.Vm.RefreshRuns();
+        rig.Vm.SelectedRun = rig.Vm.Runs.Single();
+        await rig.Vm.OpenRunAsync();
+        Assert.Equal(1, rig.Vm.Results.TotalRecords);
+    }
+
+    [Fact]
     public async Task ShowResults_OpensTheResultsTab_FilteredToTheOutcome()
     {
         using var rig = new Rig();

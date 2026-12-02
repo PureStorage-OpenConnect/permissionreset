@@ -143,3 +143,21 @@ public class BrandFontFamilyTests
             Assert.NotEmpty(System.Windows.Media.Fonts.GetTypefaces(new Uri(fonts + Path.DirectorySeparatorChar).AbsoluteUri + "#" + fam));
     }
 }
+
+// The copy rules of plan 7.7: name the task and the control, never a screen position.
+public class CopyRulesTests
+{
+    [Fact]
+    public void NoVisibleTextPointsAtAScreenPosition()
+    {
+        var src = "";
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null && src.Length == 0; d = d.Parent)
+            if (File.Exists(Path.Combine(d.FullName, "PermissionResetSmb.Gui.sln"))) src = Path.Combine(d.FullName, "src", "PermissionReset.Smb.Gui");
+        var words = new Regex("bottom right|top right|bottom left|top left|on the right|on the left|left rail|right column|left column|pane [(]", RegexOptions.IgnoreCase);
+        var hits = Directory.EnumerateFiles(src, "*", SearchOption.AllDirectories)
+            .Where(f => (f.EndsWith(".cs") || f.EndsWith(".xaml")) && !f.Contains(@"obj\") && !f.Contains(@"bin\"))
+            .SelectMany(f => File.ReadLines(f).Where(l => !l.TrimStart().StartsWith("//") && !l.TrimStart().StartsWith("<!--") && words.IsMatch(l)).Select(l => Path.GetFileName(f) + ": " + l.Trim()))
+            .ToList();
+        Assert.Empty(hits);
+    }
+}

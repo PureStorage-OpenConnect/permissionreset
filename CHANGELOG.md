@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- permissionreset-smb-gui G-1.1 (unreleased, qualification pending): the console is Everpure-branded with Pure Sans embedded in the exe (SIL Open Font License 1.1, files and notice in the repository), the "Copy permissions from…" tab reads tree badges lazily (only rows on screen and one screen ahead) and groups own and inherited entries, a spec preview and **Check target** replace Make spec and Use in Run, the Run tab has a header with Pause for `check` and `validate`, a stepper and tabbed details, and a Results tab reads every record, shows the CLI's `dacl_change` and carries the apply bar (`docs/plan-smb-gui.md` section 7.7, `docs/smb-gui-console.md`).
 - permissionreset-smb `--records PATH` on `check` and `apply` chooses the run's record file
   (`--records -` puts the per-object records on stdout, the previous behavior).
 - `--restore-from REF TARGET` restores each object's raw NFSv4 ACL from a reference tree (usually a
