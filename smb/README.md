@@ -19,6 +19,13 @@ read-only at `700630b` ([results](../benchmarks/qual-smb-check-700630b-20261116/
 Each release is qualified on its own assets. SACL writes (phase 3) are built, and only the combined-write path has a hardware run (#103, #105);
 a change to the write path needs its own hardware run before the next `smb-v*` tag.
 
+**Next: `smb-v0.3.0` (not tagged).** The version in this tree is `0.3.0`. It adds `permissionreset-smb-gui.exe`,
+a thin WPF run console for DACL resets that only drives this CLI and `build-spec.exe`
+([the console](../docs/smb-gui-console.md): accepted in a lab qualification on FlashArray over SMB,
+DACL plans only; not qualified for SACL plans, FlashBlade SMB or multi-monitor sizing). The release zip then
+carries three exes. The CLI changed only by G0, which moved the Win32 layer into its own project with no
+intended behavior change (#107); no hardware run is claimed for that move, so the release smoke covers it.
+
 | Platform | Tool |
 |---|---|
 | FlashBlade, NFS-written data | `permissionreset` (repository root) |
@@ -189,10 +196,12 @@ Independent of `permissionreset`: tags are `smb-vX.Y.Z`, starting at `smb-v0.1.0
 section 6). The first release is `smb-v0.1.0`.
 
 Pushing an `smb-vX.Y.Z` tag runs `.github/workflows/release-smb.yml` on a hosted Windows runner: it
-builds and tests the solution, then `smb/release/pack.ps1` publishes a self-contained single-file
-`permissionreset-smb.exe` (no .NET runtime needed on the server), zips it with this README and the
-LICENSE as `permissionreset-smb_vX.Y.Z_windows_amd64.zip`, smoke-checks the extracted archive and
-writes `SHA256SUMS`. Both go to a **draft** release that does not become the repository's latest;
+builds and tests the solution, then `smb/release/pack.ps1` publishes self-contained single-file
+`permissionreset-smb.exe` and `permissionreset-smb-gui.exe` (no .NET runtime needed on the server),
+builds `build-spec.exe` from the same commit with Go, zips the three with this README, the console doc
+and the LICENSE as `permissionreset-smb_vX.Y.Z_windows_amd64.zip`, smoke-checks the extracted
+archive (the console's own plan pipeline, and the console starting) and writes `SHA256SUMS`,
+which lists the zip and each exe. Both go to a **draft** release that does not become the repository's latest;
 qualification runs on those exact assets before a maintainer publishes it. The tag's X.Y.Z must
 equal `<Version>` in `Directory.Build.props`, so bump that file first. CI runs the same pack script
 on every pull request, without publishing.
@@ -201,4 +210,4 @@ The release exe carries its own .NET runtime (.NET 10 LTS, supported until 2028-
 Update and Microsoft Update never patch it. A release is rebuilt with the patched SDK for each .NET
 security release that applies to the code paths this tool uses, and published as a new patch
 version. `permissionreset-smb version` prints the runtime it carries, for example
-`permissionreset-smb 0.2.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
+`permissionreset-smb 0.3.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.

@@ -1,9 +1,10 @@
 # permissionreset-smb run console (thin DACL GUI)
 
-Status: **implementation done; hardware qualification pending.** This is the thin first piece of
+Status: **implementation done; hardware qualification accepted for DACL runs on FlashArray over SMB (see
+[Qualification](#qualification)); ships in the `smb-v0.3.0` release zip once that tag is cut.** This is the thin first piece of
 [plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
 The run console is the second tab; the first tab, "Copy permissions from…" (section below), adds Explore and the
-copy-permissions flow. It is not the full Explore / Target ACL / Results GUI of that plan, and it is not released: no release
+copy-permissions flow. It is not the full Explore / Target ACL / Results GUI of that plan. Until `smb-v0.3.0` is tagged and published, no release
 zip contains it yet.
 
 ## What it is
@@ -180,6 +181,45 @@ force stop and resume of a 20,000-object check, a check killed behind the consol
 second view model opens and resumes, and a live check that a second view model follows, force stops
 and resumes).
 
+## Qualification
+
+The maintainers accepted the console after a lab qualification on FlashArray over SMB, DACL plans
+only (the maintainers' lab; the evidence is in the private lab repo, not here). The accepted scope is DACL
+runs driven through the console. The result of each step is still the CLI's, qualified with the CLI
+candidate that produced it (MAINTAINERS.md, section 4).
+
+Not qualified, and not claimed:
+
+- **SACL plans.** The console refuses a schema 3 plan before any run.
+- **FlashBlade over SMB.**
+- **Multi-monitor window sizing.** The window grows to the primary monitor's work area; behavior on
+  a second monitor, mixed DPI or a changed taskbar was not tested.
+- **The release assets themselves.** Each release is qualified on its own assets
+  (`docs/release-acceptance.md`); the maintainers' acceptance smoke on the exact `smb-v0.3.0` zip comes
+  after merge and before the tag is published.
+
+## Shipping
+
+From `smb-v0.3.0` the console is in the same zip as the CLI, because it needs both tools of its own
+version beside it:
+
+```text
+permissionreset-smb_vX.Y.Z_windows_amd64.zip
+  permissionreset-smb.exe        the CLI
+  permissionreset-smb-gui.exe    this console
+  build-spec.exe                 the plan builder, built from the same commit with Go
+  smb-gui-console.md  README.md  LICENSE
+```
+
+`SHA256SUMS` lists the zip and each of the three exes. `smb/release/pack.ps1` builds all three
+(the console on the same pinned SDK and reproducibility switches as the CLI, the version from
+`smb/Directory.Build.props`), and its smoke check runs on the extracted zip: `version`, `plan` on
+both golden plans, `build-spec --smb-plan` followed by `plan` on its output (the console's own
+pipeline), and the console started beside both tools and kept running for 8 seconds, then stopped.
+It does not click through a run. The exes are **not Authenticode-signed**; a machine with application
+control (WDAC, AppLocker) that blocks unsigned binaries needs the maintainers' own allow rule until
+a signing decision is made (`plan-smb-gui.md`, open question 4).
+
 ## Single-file size and first start
 
 `PublishSingleFile` is self-contained, win-x64, not trimmed (WPF cannot be), with
@@ -191,8 +231,9 @@ and resumes).
 | compressed (this project) | 64,990,202 bytes | 958 ms | 753 to 786 ms |
 | uncompressed | 140,024,042 bytes | 824 ms | 594 to 617 ms |
 
-Measured before the Runs list was added; the exe grew by a few kilobytes of code since and was not
-measured again.
+Measured before the Runs list was added; the exe grew since and the times were not measured again.
+The packed exe (`smb/release/pack.ps1`, version 0.3.0; two local packs gave the same hash) is 65,012,762 bytes, against
+64,990,202 in the table (the CLI is 73,895,888 and `build-spec.exe` 5,486,592 in the same zip).
 
 Compression halves the exe and costs about 150 ms per start. The time is from process start to the
 console starting its `permissionreset-smb version` probe, which it does right after `Show()`; the

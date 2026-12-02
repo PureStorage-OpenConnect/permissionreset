@@ -28,6 +28,12 @@ jobs:
         with:
           global-json-file: smb/global.json
 
+      # pack.ps1 builds build-spec.exe from this commit, so the archive carries the console's plan builder.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: tag
         id: tag
         shell: bash

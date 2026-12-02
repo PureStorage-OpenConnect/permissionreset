@@ -1,6 +1,6 @@
 # Plan: permissionreset-smb Windows GUI
 
-Status: **plan. Two thin pieces are built: the DACL run console and, in front of it, Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow ([smb-gui-console.md](smb-gui-console.md), option C; #110, #112); nothing else here is implemented.** Section 7.7 designs the console's next version (G-1.1). Written against `main` at `626f76a`, updated
+Status: **plan. Two thin pieces are built: the DACL run console (lab-accepted for DACL runs, shipping in `smb-v0.3.0`) and, in front of it, Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow ([smb-gui-console.md](smb-gui-console.md), option C; #110, #112); nothing else here is implemented.** Section 7.7 designs the console's next version (G-1.1). Written against `main` at `626f76a`, updated
 for `main` at `79e8205`. `smb-v0.2.0` is published; its tag is on `0dee0bb`.
 
 State of the CLI at `smb-v0.2.0`:

@@ -108,6 +108,12 @@ jobs:
         with:
           global-json-file: smb/global.json
 
+      # pack.ps1 builds build-spec.exe from this commit, so the archive carries the console's plan builder.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: build
         working-directory: smb
         run: dotnet build PermissionResetSmb.sln -c Release --nologo
@@ -118,8 +124,7 @@ jobs:
 
       # The DACL run console (WPF, net10.0-windows): its own solution so PermissionResetSmb.sln
       # still builds on Linux. Tests are view-model and process-host tests with a fake CLI. The
-      # publish step proves the self-contained, compressed single file still publishes and prints
-      # its size; the exe is not uploaded or released (docs/plan-smb-gui.md, section 13).
+      # pack step below publishes the self-contained, compressed single file and prints its size.
       - name: build GUI
         working-directory: smb
         run: dotnet build PermissionResetSmb.Gui.sln -c Release --nologo
@@ -128,17 +133,8 @@ jobs:
         working-directory: smb
         run: dotnet test PermissionResetSmb.Gui.sln -c Release --nologo --no-build
 
-      - name: publish GUI (compressed single file)
-        shell: pwsh
-        working-directory: smb
-        run: |
-          dotnet publish src/PermissionReset.Smb.Gui/PermissionReset.Smb.Gui.csproj -c Release -o "$env:RUNNER_TEMP/gui" --nologo
-          if ($LASTEXITCODE -ne 0) { throw "publish exited $LASTEXITCODE" }
-          $exe = Get-Item "$env:RUNNER_TEMP/gui/permissionreset-smb-gui.exe"
-          "permissionreset-smb-gui.exe: {0:N0} bytes" -f $exe.Length
-
       # Packs the release archive exactly as release-smb.yml does and smoke-checks it extracted
-      # (version, and plan on both golden plans), so a packaging break shows up on the pull
+      # (version, plan on both golden plans, the console starting beside both tools), so a packaging break shows up on the pull
       # request rather than at tag time. Nothing is published.
       - name: pack and smoke-check
         shell: pwsh

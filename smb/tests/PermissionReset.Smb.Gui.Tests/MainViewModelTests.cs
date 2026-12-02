@@ -27,7 +27,7 @@ public sealed class MainViewModelTests
     {
         using var rig = new Rig(cliVersionLine: "permissionreset-smb 0.1.0 (.NET 8.0.1)");
         await rig.Vm.InitializeAsync();
-        Assert.Contains(rig.Vm.Banners, b => b.Contains("0.1.0") && b.Contains("0.2.0"));
+        Assert.Contains(rig.Vm.Banners, b => b.Contains("0.1.0") && b.Contains("0.3.0"));
         Assert.False(rig.Vm.CanBuildPlan);
     }
 
