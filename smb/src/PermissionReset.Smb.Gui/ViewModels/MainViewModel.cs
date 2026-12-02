@@ -73,7 +73,7 @@ public sealed partial class MainViewModel : ObservableObject
     StepPaths? checkPaths, validatePaths;
 
     public MainViewModel(IProcessHost host, ToolPaths tools, Func<RunFolder> newRunFolder, bool isElevated, string identity,
-        string guiVersion, Func<ToolPaths, Task<string?>> cliVersion)
+        string guiVersion, Func<ToolPaths, Task<string?>> cliVersion, ExploreViewModel? explore = null)
     {
         this.host = host;
         this.tools = tools;
@@ -82,6 +82,8 @@ public sealed partial class MainViewModel : ObservableObject
         this.identity = identity;
         this.guiVersion = guiVersion;
         this.cliVersion = cliVersion;
+        Explore = explore;
+        explore?.SetHandoff(UseSpecFromExploreAsync);
         Steps = [new(StepKind.Plan, 1, "Build plan"), new(StepKind.Check, 2, "Check (dry run)"),
                  new(StepKind.Apply, 3, "Apply"), new(StepKind.Validate, 4, "Validate")];
         BuildPlanCommand = new AsyncRelayCommand(BuildPlanAsync, () => CanBuildPlan);
@@ -103,6 +105,11 @@ public sealed partial class MainViewModel : ObservableObject
     public IRelayCommand ToggleRunsCommand { get; }
     public IAsyncRelayCommand ConfirmLeaveCommand { get; }
     public IRelayCommand StayCommand { get; }
+
+    // The "Copy permissions from…" tab (null in tests that only drive the run console).
+    public ExploreViewModel? Explore { get; }
+    // 0 = Copy permissions from…, 1 = Run console.
+    [ObservableProperty] int selectedTab;
 
     public ObservableCollection<StepViewModel> Steps { get; }
     public LiveRunViewModel Live { get; } = new();

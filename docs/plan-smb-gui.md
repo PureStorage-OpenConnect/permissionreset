@@ -1,6 +1,6 @@
 # Plan: permissionreset-smb Windows GUI
 
-Status: **plan. One thin piece is built and lab-accepted for DACL runs: the run console ([smb-gui-console.md](smb-gui-console.md), option C, shipping in `smb-v0.3.0`); nothing else here is implemented.** Written against `main` at `2980615`, updated
+Status: **plan. Two thin pieces are built: the DACL run console (lab-accepted for DACL runs, shipping in `smb-v0.3.0`) and, in front of it, Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow ([smb-gui-console.md](smb-gui-console.md), option C; #110, #112); nothing else here is implemented.** Section 7.7 designs the console's next version (G-1.1). Written against `main` at `626f76a`, updated
 for `main` at `79e8205`. `smb-v0.2.0` is published; its tag is on `0dee0bb`.
 
 State of the CLI at `smb-v0.2.0`:
@@ -334,7 +334,7 @@ reopens the same connection and path.
 ## 7. Screens
 
 There are 5 screens, plus the shell around them. A clickable mockup of all 5 exists as a design
-canvas; ask the maintainers for access. The wireframes below are the authority for layout; the
+canvas. The wireframes below are the authority for layout; the
 mockup is the authority for look.
 
 ### 7.0 Shell
@@ -649,6 +649,103 @@ Acceptance: CLI-only versus GUI-driven throughput, measured with matched initial
 identical CLI exe hash, the same worker count and the same output options. The tolerance is agreed
 before the measurement.
 
+### 7.7 The next console version (G-1.1)
+
+Status: **design only.** A UX review of the built console (`main` at `626f76a`, PRs #110 and #112)
+on 2026-12-01 found 12 gaps against this plan. The design canvas has 4 "Next" boards that close
+them. The scope stays as built: DACL only, the Windows session
+identity, no Connect, no ACL editor, no in-process descriptor reads.
+
+Gaps found, with the board that closes each:
+
+| # | Gap in the built console | Where it is | Board |
+|---|---|---|---|
+| 1 | After **Make spec** the operator sees only the spec path and the commands, not what the spec does | `ExploreView.xaml`, right column | Next 2 |
+| 2 | No results view. Apply is approved from a text summary and the last 500 records, with 2 filters | `MainWindow.xaml`, `LIVE RECORDS (last 500)` | Next 4 |
+| 3 | The tree shows names only: no folder or file icon, no form badge | `ExploreViewModel.cs`, `Display => Name` | Next 1 |
+| 4 | Every ACE tag uses `Muted.Back`, so a DENY looks like an ALLOW; inherited and explicit entries differ only by a caption | `ExploreView.xaml`, `AceTemplate` | Next 1 |
+| 5 | The raw SDDL is under every sentence | `AceTemplate` | Next 1 |
+| 6 | Copy-from needs a selection in the left column and a button in the right column | `UseAsFolder`, `UseAsFile` | Next 1 |
+| 7 | The left rail holds the inputs, 4 step cards, 5 run-control buttons, the leave warning and the run list | `MainWindow.xaml`, left rail | Next 3 |
+| 8 | Every stop is a kill, also for `check`, which supports a clean stop through the STOP file | `ToolRunner.cs`, `Kill(entireProcessTree)` | Next 3 |
+| 9 | "0 objects 0 per second" before a run; fixed-height grids inside a scrolling column (2 levels of scroll) | `MainWindow.xaml`, right column | Next 3 |
+| 10 | Text explains the mechanism ("build-spec --smb-plan turns the spec into a plan…") and points at screen positions ("bottom right") | step captions, notes | all |
+| 11 | `ThemeMode="Light"` is forced; colors are fixed, so high contrast is not followed | `App.xaml` | note on the canvas |
+| 12 | "Restart as administrator" is at the bottom of the rail; the "not elevated" banner has no action | `MainWindow.xaml` | Next 3 |
+
+#### Next 1 — Copy permissions from
+
+- **Tree.** Each row has a folder, file or link icon and a form badge: `protected`, `own + inherited`,
+  `inherits`, plus `audited` when the SACL has entries. A toggle "Hide objects that only inherit"
+  leaves the objects that differ from their parent, and a collapsed folder says how many it hides.
+  The badges come from the same batched `inspect` call (about 50 paths) that the console uses for the
+  selection, run once per expanded level (open question 13).
+- **Inspector.** A one-paragraph summary, then entries in 2 groups: "Own entries (N)" and
+  "Inherited from *source* (N) · copied here for reading, not stored on *object*", the second in a
+  dashed box on a lighter surface. Tags are colored by type and always say the type in text:
+  ALLOW `Ace.Allow`, DENY `Form.Protected`, AUDIT `Ace.Audit`. A DENY sentence adds "A deny wins
+  over an allow."
+- **One raw block.** "Raw descriptor (SDDL)", closed by default, under the entries.
+- **Copy actions next to the description.** "Use as Source" (a folder fills the folder slot, a file
+  the file slot) and "Copy SDDL". The right column shows the 2 slots — "Folders get the permissions
+  of" and "Files get the permissions of" — each with the object, its own and inherited counts, and
+  **Clear**. A source with no own entry says so in the slot: "Files will keep only what they
+  inherit."
+- The selection's `inspect` command is shown at the bottom of the right column.
+
+#### Next 2 — Spec preview
+
+Shown after **Preview Spec**, before any run:
+
+- One card per rule, in plain words: "Every folder under the target gets this own entry, and keeps
+  what it inherits from its parent", with the entries as in Explore; the same for files. Each card
+  says what is removed ("Other own entries on a folder are removed").
+- "Not in this spec": whether an object blocks inheritance, audit entries, owner and group.
+- "Accounts in the spec": each account, how it is written (`name@DOMAIN`), and "same SID both ways"
+  when the round-trip translation matched.
+- The target field and **Check Target**. "The check writes nothing. Apply is a separate step, after
+  you review the results."
+- The commands that made the spec, in a closed block.
+- A warning that names an object (for example "budget-locked.xlsx blocks inheritance and has 2 own
+  entries") is possible only for objects already read in Explore. For the rest, the check is the
+  source; do not imply a full scan.
+
+#### Next 3 — Run
+
+- **Run header:** the run's name and target, the spec's sources, the start time and the workers;
+  a state chip; one primary action for the current state. During `check` and `validate` the
+  primary action is **Pause**: create the STOP file and wait for exit 3. **More › Force stop** keeps
+  the kill, and says that the next resume repeats work since the last checkpoint. `apply` keeps
+  Force stop only (7.6) until open question 8 is decided. **All runs** opens the earlier-runs list.
+- **Stepper:** Plan, Check, Review and apply, Validate, side by side, each with a one-line state
+  ("Valid · 2 rules", "Running · writes nothing", "After a clean check", "Starts after apply").
+- **Progress:** count, rate, elapsed time; a percent and time left only with `previous_total`,
+  labelled "from the previous check of this plan on this target"; "Now in …".
+- **Outcome tiles** with plain names (Would write, Errors, Already right, Follows a parent, Kept as
+  is, Skipped). Would write and Errors open Results, filtered.
+- **One details panel with tabs** — Latest changes, Log, Commands — in place of 3 stacked panes in
+  a scrolling column. Before the first step the panel and the tiles are not shown.
+- **Banner with its action:** when not elevated, the banner carries **Run as Admin**.
+
+#### Next 4 — Results
+
+- Reads every record of the run's records file, not a tail.
+- Filters: path contains, one checkbox per outcome with its count, group by folder.
+- Table sortable by result and path; the selected row opens a detail panel: what apply would remove
+  and keep, the wanted and current form, a link back to Explore, and the raw record (closed).
+  The remove/keep list needs data the records may not carry (open question 14).
+- **Export CSV** and **Open run folder**.
+- **Apply bar** at the bottom: "Apply N writes to *root*", the type-to-confirm field and **Apply…**.
+  When the gate (7.6) is closed, the bar says why, with a link ("Blocked: the check has 9 errors.
+  Show the 9 errors").
+
+#### Copy rules for G-1.1
+
+- Name the task, not the tool: "Writes nothing" beats "build-spec --smb-plan turns the spec into a
+  plan". Commands stay visible in the Commands tab and in closed blocks.
+- Never point at a screen position. Name the control or the tab.
+- Sentence-case labels; title-case buttons of 15 characters or fewer; no all caps.
+
 ## 8. Spec files and the pipeline
 
 ```text
@@ -787,6 +884,12 @@ unproven audit bypass: they are shown verbatim, in the same way and never rephra
 - Minimum target size 32 × 32 px for mouse; primary buttons 40 px high.
 
 ## 12. Design system
+
+**Pending Brand (2026-12-01).** The design canvas was restyled to the Everpure brand rules (core
+palette, Pure Sans, Space Mono for code, Cloud White page, no all caps, no text under 14 px). The
+built app and the tables below still use the build-spec palette and Segoe UI. Do not change
+`Tokens.xaml` until Brand answers open question 15. Do not commit any Pure Sans font file to this
+repository before then.
 
 The look keeps the build-spec GUI's palette (`gui/buildspec/frontend/app.css`) and layout (rail,
 list, inspector, CLI line), on top of native Windows type and controls.
@@ -956,15 +1059,24 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 12. A capability report per command, with qualification metadata kept separate: `check` has run
     control, `apply` has checkpoint-only resume, and one generic flag must not make them look the
     same. Refines open question 3.
+13. Tree badges (7.7, Next 1): batched `inspect` of each expanded level. Measure the cost on a
+    directory of 10,000 entries, and decide whether badges load lazily for visible rows only.
+14. Results detail (7.7, Next 4): do the `check` records carry the current and the wanted DACL, or
+    only the outcome and the form? If only the form, the remove/keep list needs a CLI record field
+    (owned by the CLI, not computed in the GUI), or the panel shows the form only.
+15. Brand (12): may Pure Sans be embedded in the exe and committed to a public repository; is
+    Segoe UI acceptable for a native Windows app; do the brand UI rules apply to internal and field
+    engineering tools. Asked 2026-12-01; no answer yet.
 
 ## 16. Phases
 
 | Phase | Content | Depends on |
 |---|---|---|
 | G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
+| G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar | G-1; open questions 13 and 14; the look waits for open question 15 |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
-| G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0 |
-| G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1 |
+| G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0. **Partly built in the thin console** ([smb-gui-console.md](smb-gui-console.md)): Explore with the description engine, through `inspect`; Connect, Copy SDDL and Effective access are not |
+| G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1. **Partly built in the thin console**: the copy-permissions spec pipeline (`inspect`, `--from-smb-descriptor`, `--from-spec-json`), DACL only; implementation done, qualification pending |
 | G3 | Run monitor with pause, resume, reattach; results store | run control, built for `check` only and qualified in part ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 4); `apply` has no `--state-dir`, STOP or `status.json` |
 | G4 | Apply | the write path, built and smoke-accepted on the tagged v0.2.0 assets ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), section 4); open question 3 (refined by open item 12) and open item 8 (apply run control) |
 
