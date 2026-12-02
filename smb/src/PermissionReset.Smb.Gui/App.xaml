@@ -17,6 +17,11 @@
       <local:StateToBrushConverter x:Key="StateBrush"/>
       <local:TabToVisibilityConverter x:Key="TabVis"/>
       <local:InverseNonEmptyToVisibilityConverter x:Key="InvNonEmpty"/>
+      <local:AceTagConverter x:Key="AceTag"/>
+      <local:BadgeKindConverter x:Key="BadgeKind"/>
+      <local:IconKindConverter x:Key="IconKind"/>
+      <local:ZeroToCollapsedConverter x:Key="PositiveToVis"/>
+      <local:ZeroToVisibleConverter x:Key="ZeroVis"/>
     </ResourceDictionary>
   </Application.Resources>
 </Application>

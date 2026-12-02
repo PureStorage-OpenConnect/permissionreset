@@ -64,6 +64,10 @@ static class Sds
     public static string Raw(ushort control, params Ace[] dacl) =>
         Convert.ToBase64String(DescriptorBuilder.Build(control, Admins, Admins, null, dacl));
 
+    // A descriptor that also carries one audit (SACL) entry.
+    public static string RawAudited(ushort control, params Ace[] dacl) =>
+        Convert.ToBase64String(DescriptorBuilder.Build(control, Admins, Admins, [new Ace(2, 0x40, 0x1f01ff, Everyone)], dacl));
+
     public static string Line(string path, string raw, bool saclRead = false) =>
         JsonSerializer.Serialize(new { path, descriptor = Descriptor.Decode(Convert.FromBase64String(raw)), sacl_read = saclRead }, CliJson);
 
@@ -304,6 +308,43 @@ public class SpecMakerTests : TempDirTests
         rig.Runner.Script = c => inner(c) is { } r && c.Args[0] == "--from-smb-descriptor" ? r with { Stdout = r.Stdout.Replace("\"inherits\"", "\"protected\"") } : inner(c);
         var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
         Assert.Contains(r.Warnings, w => w.Contains("blocks inheritance"));
+    }
+
+    [Fact]
+    public async Task ThePreview_DescribesTheOwnEntriesOfEachSource_AndHowEachAccountIsWritten()
+    {
+        var rig = new Rigs();
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
+        var p = r.Preview!;
+        Assert.Equal(["folder", "file"], p.Rules.Select(x => x.Kind).ToArray());
+        Assert.Equal("Every folder under the target gets these own entries, and keeps what it inherits from its parent:", p.Rules[0].Heading);
+        Assert.Equal("Other own entries on a folder are removed.", p.Rules[0].RemovalNote);
+        Assert.All(p.Rules, x => Assert.All(x.Entries, e => Assert.False(e.Inherited)));     // the inherited copy is not part of what is copied
+        Assert.Single(p.Rules[0].Entries);
+        var a = Assert.Single(p.Accounts);
+        Assert.Equal(("Administrators@BUILTIN", true, " · same SID both ways"), (a.Written, a.SameBothWays, a.BothWays));
+    }
+
+    [Fact]
+    public async Task APreviewRuleWithNoEntries_SaysItChangesNothing_AndRemovesNothing()
+    {
+        var rig = new Rigs { DirAcl = "[]" };
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
+        var rule = r.Preview!.Rules[0];
+        Assert.True(rule.ChangesNothing);
+        Assert.Equal("Folders are left alone: the folder you copy from has no entries of its own.", rule.Heading);
+        Assert.Equal("", rule.RemovalNote);
+    }
+
+    [Fact]
+    public async Task AProtectedSource_IsNamedInThePreview_BecauseItWasReadHere()
+    {
+        var rig = new Rigs();
+        var inner = rig.Runner.Script;
+        rig.Runner.Script = c => inner(c) is { } r && c.Args[0] == "--from-smb-descriptor" ? r with { Stdout = r.Stdout.Replace("\"inherits\"", "\"protected\"") } : inner(c);
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
+        Assert.Contains("file.txt blocks inheritance and has 1 own entry", r.Preview!.Rules[1].ObjectNote);
+        Assert.Equal("", new PreviewRule(false, File_, false, [], false).ObjectNote);
     }
 
     [Fact]

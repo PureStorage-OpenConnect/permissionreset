@@ -279,7 +279,7 @@ public sealed partial class MainViewModel
     // unfinished-run guard as New run, so an unfinished run is never dropped without asking. The run
     // tab is shown first so that the guard's question is visible; nothing starts by itself: the
     // operator still builds the plan, checks, confirms and applies there.
-    public Task UseSpecFromExploreAsync(string spec, string target)
+    public Task UseSpecFromExploreAsync(string spec, string target, bool checkNow = false)
     {
         if (!Idle) return Task.CompletedTask;
         SelectedTab = 1;
@@ -289,8 +289,15 @@ public sealed partial class MainViewModel
             SpecPath = spec;
             Root = target;
             NotifyCommands();
-            return Task.CompletedTask;
+            return checkNow ? PlanAndCheckAsync() : Task.CompletedTask;
         });
+    }
+
+    // Builds the plan and, when that went well, runs the check: the two steps that write nothing.
+    async Task PlanAndCheckAsync()
+    {
+        await BuildPlanAsync();
+        if (Step(StepKind.Plan).State == StepState.Succeeded) await CheckAsync();
     }
 
     void StartFresh()
