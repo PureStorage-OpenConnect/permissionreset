@@ -4,7 +4,7 @@ Status: **implementation done; hardware qualification accepted for DACL runs on 
 [Qualification](#qualification)); ships in the `smb-v0.3.0` release zip once that tag is cut.** This is the thin first piece of
 [plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
 The window has three tabs: "Copy permissions from…" (Explore and the copy-permissions flow, section below), **Run**
-(this console) and **Results** (G-1.1: every record of the check, filters, the CLI's `dacl_change`, and the apply bar).
+(this console) and **Results** (G-1.1: every record of the check, filters, the CLI's `dacl_change`). The apply bar sits under all three tabs once a check has finished.
 It is not the full Explore / Target ACL / Results GUI of that plan, and the look is the Everpure brand theme with Pure Sans
 embedded (plan-smb-gui.md, section 12). G-1.1 is implementation done, qualification pending. Until `smb-v0.3.0` is tagged and published, no release
 zip contains it yet.
@@ -133,9 +133,13 @@ The Results tab reads every record of the latest check. Filters: path contains, 
 outcome with its count (what needs a decision is checked first), group by folder. The selected row shows
 the wanted form, the first difference, and, from the CLI's `dacl_change`, what apply would remove,
 keep and add. The console shows that field and computes nothing. **Export CSV** and **Open run
-folder** are here, and so is the **apply bar**: "Apply N writes to ROOT", the type-the-root-name
-confirmation and **Apply…**. When the gate is closed the bar says why; with errors it links to them.
-The Run tab's gates are the same as before; only where the confirmation lives changed.
+folder** are here.
+
+The **apply bar** is at the bottom of the window, under every tab, from the moment a check has finished:
+"Apply N writes to ROOT", the type-the-root-name confirmation (the last part of the root; the share root is
+refused) and **Apply…**. The operator confirms where they are and does not have to open Results first. When
+the gate is closed the bar says why; with errors it links to them. The gates are the same as before; only
+where the confirmation lives changed.
 
 ## Copy permissions from… (the first tab)
 

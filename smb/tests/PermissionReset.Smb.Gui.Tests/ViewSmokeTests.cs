@@ -192,6 +192,54 @@ public class MainWindowSmokeTests
         Assert.Contains(texts, t => t.StartsWith("The rule wants the folder to be"));
     }
 
+    // The confirmation and Apply sit where the operator is when the check ends, not only on Results.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task TheApplyBar_IsOnEveryTab_AfterACheck_WithTheSameGate(int tab)
+    {
+        using var rig = new Rig();
+        await rig.WithCheckAsync();
+        Assert.True(rig.Vm.HasApplyBar);
+        Assert.False(rig.Vm.CanApply);                                     // closed until the folder name is typed
+        rig.Vm.ConfirmText = rig.Vm.ConfirmationPhrase;
+        Assert.True(rig.Vm.CanApply);                                      // the same gate as before: the last part of the root
+        var texts = Render(rig.Vm, tab, out var buttons);
+        Assert.Contains("Apply 3 writes to " + rig.DataRoot, texts);
+        Assert.Contains("Type the name of the root to confirm", texts);
+        Assert.Contains(buttons, b => b.Content == "Apply…" && b.Vis == System.Windows.Visibility.Visible);
+    }
+
+    [Fact]
+    public async Task TheApplyBar_IsHidden_BeforeACheckHasFinished()
+    {
+        using var rig = new Rig();
+        await rig.ReadyAsync();
+        Assert.False(rig.Vm.HasApplyBar);
+        var hidden = Sta.Run(() =>
+        {
+            var w = new MainWindow(rig.Vm);
+            var root = (FrameworkElement)w.Content;
+            Sta.Layout(root);
+            var b = Sta.Descendants<Button>(root).Single(x => x.Content as string == "Apply…");
+            return !b.IsVisible;
+        });
+        Assert.True(hidden);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task TheCopy_DoesNotSayTheConsoleWritesNothingItself(int tab)
+    {
+        using var rig = new Rig();
+        await rig.WithCheckAsync();
+        var texts = Render(rig.Vm, tab, out _);
+        Assert.DoesNotContain(texts, t => t.Contains("writes nothing itself") || t.Contains("The check writes nothing"));
+    }
+
     [Fact]
     public async Task AClosedGateSaysWhy_WithALinkToTheErrors()
     {

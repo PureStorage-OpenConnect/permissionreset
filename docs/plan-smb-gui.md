@@ -703,8 +703,7 @@ Shown after **Preview Spec**, before any run:
 - "Not in this spec": whether an object blocks inheritance, audit entries, owner and group.
 - "Accounts in the spec": each account, how it is written (`name@DOMAIN`), and "same SID both ways"
   when the round-trip translation matched.
-- The target field and **Check Target**. "The check writes nothing. Apply is a separate step, after
-  you review the results."
+- The target field and **Check Target**. "Apply is a separate step, after you review the results."
 - The commands that made the spec, in a closed block.
 - A warning that names an object (for example "budget-locked.xlsx blocks inheritance and has 2 own
   entries") is possible only for objects already read in Explore. For the rest, the check is the
@@ -735,14 +734,20 @@ Shown after **Preview Spec**, before any run:
   and keep, the wanted and current form, a link back to Explore, and the raw record (closed).
   The remove/keep list needs data the records may not carry (open question 14).
 - **Export CSV** and **Open run folder**.
-- **Apply bar** at the bottom: "Apply N writes to *root*", the type-to-confirm field and **Apply…**.
-  When the gate (7.6) is closed, the bar says why, with a link ("Blocked: the check has 9 errors.
-  Show the 9 errors").
+- **Apply bar** at the bottom of the window, under every tab (Explore, Run and Results) from the moment a
+  check has finished, so the operator confirms where they are and never has to open Results to type the
+  confirmation: "Apply N writes to *root*", the type-to-confirm field (the last part of the root; the
+  share root is refused) and **Apply…**. When the gate (7.6) is closed, the bar says why, with a link
+  ("Blocked: the check has 9 errors. Show the 9 errors"). Results stays for the detail.
 
 #### Copy rules for G-1.1
 
 - Name the task, not the tool: "Writes nothing" beats "build-spec --smb-plan turns the spec into a
   plan". Commands stay visible in the Commands tab and in closed blocks.
+- Do not tell the operator that the console writes nothing itself or that only the CLI writes. It is
+  plainly a front end for the CLI. At most one short statement of it, in About or the first-run help
+  (none is built yet); no banners, tooltips, panel text or dialogs. A step's own line ("Writes nothing"
+  on Check, "Reading only" on Validate) is about that step and stays.
 - Never point at a screen position. Name the control or the tab.
 - Sentence-case labels; title-case buttons of 15 characters or fewer; no all caps.
 
@@ -772,8 +777,8 @@ Shown after **Preview Spec**, before any run:
   together. The detail shows the CLI's `dacl_change` as given. The record carries the wanted form and
   the first difference but not the current form, so those are what the panel shows. **Export CSV**
   writes the rows as filtered and sorted, with a leading apostrophe on any cell a spreadsheet would
-  read as a formula. The apply bar is the old confirmation and Apply, moved here; it says why it is
-  closed and links to the errors.
+  read as a formula. The apply bar is the old confirmation and Apply, now under every tab once a check
+  has finished (not only Results); it says why it is closed and links to the errors.
 - **Not done.** The forced `ThemeMode="Light"` (gap 11) stays: there is still no dark token set. "Re-run
   errors only" needs open question 2. Results shows check records; an apply's records stay in the
   Latest changes tab. Nothing here was measured on a share.

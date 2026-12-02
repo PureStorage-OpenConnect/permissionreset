@@ -11,6 +11,7 @@
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
     <!-- Title bar: product name and the identity the CLI will run as. -->
@@ -31,7 +32,7 @@
         </Border>
         <StackPanel Orientation="Vertical">
           <TextBlock Text="permissionreset-smb" FontFamily="{StaticResource Font.Display}" FontSize="20"/>
-          <TextBlock Style="{StaticResource Caption}" Text="Copy permissions from a folder and a file, check the target, review what would change, then apply and validate. The console drives the command line and writes nothing itself."/>
+          <TextBlock Style="{StaticResource Caption}" Text="Copy permissions from a folder and a file, check the target, review what would change, then apply and validate."/>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -312,10 +313,6 @@
 
     <!-- ===== Results ===== -->
     <Grid Grid.Row="3" Visibility="{Binding SelectedTab, Converter={StaticResource TabVis}, ConverterParameter=2}">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="*"/>
-        <RowDefinition Height="Auto"/>
-      </Grid.RowDefinitions>
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="260"/>
         <ColumnDefinition Width="*"/>
@@ -406,28 +403,30 @@
           </StackPanel>
         </StackPanel>
       </ScrollViewer>
-
-      <!-- The apply bar: what apply would write, the confirmation, and the reason when it is closed. -->
-      <Border Grid.Row="1" Grid.ColumnSpan="3" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="20,10">
-        <DockPanel>
-          <Button DockPanel.Dock="Right" Content="Apply…" Style="{StaticResource PrimaryButton}" Margin="12,0,0,0" MinWidth="110"
-                  Command="{Binding ApplyCommand}" AutomationProperties.Name="Apply the writes"/>
-          <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" MinWidth="260">
-            <TextBlock Style="{StaticResource Caption}" Text="Type the name of the root to confirm"/>
-            <TextBox Style="{StaticResource Field}" Text="{Binding ConfirmText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Confirmation phrase"/>
-          </StackPanel>
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock Text="{Binding ApplyBarText}" FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"/>
-            <StackPanel Orientation="Horizontal">
-              <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Stop.Text}" VerticalAlignment="Center"
-                         Text="{Binding ApplyBlockedReason}" Visibility="{Binding ApplyBlockedReason, Converter={StaticResource NonEmptyToVis}}"/>
-              <Button Content="{Binding ShowErrorsText}" Style="{StaticResource LinkButton}" Margin="8,0,0,0"
-                      Command="{Binding ShowResultsCommand}" CommandParameter="error"
-                      Visibility="{Binding HasCheckErrors, Converter={StaticResource BoolToVis}}"/>
-            </StackPanel>
-          </StackPanel>
-        </DockPanel>
-      </Border>
     </Grid>
+
+    <!-- The apply bar, under every tab once a check has finished: what apply would write, the confirmation
+         (type the last part of the root), and the reason when it is closed. -->
+    <Border Grid.Row="4" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="20,10"
+            Visibility="{Binding HasApplyBar, Converter={StaticResource BoolToVis}}">
+      <DockPanel>
+        <Button DockPanel.Dock="Right" Content="Apply…" Style="{StaticResource PrimaryButton}" Margin="12,0,0,0" MinWidth="110"
+                Command="{Binding ApplyCommand}" AutomationProperties.Name="Apply the writes"/>
+        <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" MinWidth="260">
+          <TextBlock Style="{StaticResource Caption}" Text="Type the name of the root to confirm"/>
+          <TextBox Style="{StaticResource Field}" Text="{Binding ConfirmText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Confirmation phrase"/>
+        </StackPanel>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="{Binding ApplyBarText}" FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"/>
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Stop.Text}" VerticalAlignment="Center"
+                       Text="{Binding ApplyBlockedReason}" Visibility="{Binding ApplyBlockedReason, Converter={StaticResource NonEmptyToVis}}"/>
+            <Button Content="{Binding ShowErrorsText}" Style="{StaticResource LinkButton}" Margin="8,0,0,0"
+                    Command="{Binding ShowResultsCommand}" CommandParameter="error"
+                    Visibility="{Binding HasCheckErrors, Converter={StaticResource BoolToVis}}"/>
+          </StackPanel>
+        </StackPanel>
+      </DockPanel>
+    </Border>
   </Grid>
 </Window>
