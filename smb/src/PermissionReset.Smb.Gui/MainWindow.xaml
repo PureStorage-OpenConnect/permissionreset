@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:PermissionReset.Smb.Gui"
         Title="permissionreset-smb console" Width="1280" Height="800" MinWidth="1100" MinHeight="640"
-        Background="{StaticResource Surface.App}" FontFamily="{StaticResource Font.Body}" FontSize="13"
+        Background="{StaticResource Surface.App}" FontFamily="{StaticResource Font.Body}" FontSize="14"
         Foreground="{StaticResource Text.Primary}">
   <Grid>
     <Grid.RowDefinitions>
@@ -19,7 +19,7 @@
         <Border DockPanel.Dock="Right" CornerRadius="16" Background="{StaticResource Surface.Content}" BorderBrush="{StaticResource Border.Default}"
                 BorderThickness="1" Padding="12,4" VerticalAlignment="Center">
           <StackPanel>
-            <TextBlock Text="{Binding Identity}" FontWeight="SemiBold" AutomationProperties.Name="Running as"/>
+            <TextBlock Text="{Binding Identity}" FontFamily="{StaticResource Font.Semibold}" AutomationProperties.Name="Running as"/>
             <TextBlock Style="{StaticResource Caption}">
               <TextBlock.Text>
                 <MultiBinding StringFormat="Windows session · {0}">
@@ -30,7 +30,7 @@
           </StackPanel>
         </Border>
         <StackPanel Orientation="Vertical">
-          <TextBlock Text="permissionreset-smb" FontFamily="{StaticResource Font.Display}" FontSize="20" FontWeight="SemiBold"/>
+          <TextBlock Text="permissionreset-smb" FontFamily="{StaticResource Font.Display}" FontSize="20"/>
           <TextBlock Style="{StaticResource Caption}" Text="Copy permissions from a folder and a file, then plan, check, apply and validate the DACL. The console drives the command line and writes nothing itself."/>
         </StackPanel>
       </DockPanel>
@@ -40,7 +40,7 @@
       <ItemsControl.ItemTemplate>
         <DataTemplate>
           <Border Background="{StaticResource Warn.Back}" Padding="20,8" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,0,0,1">
-            <TextBlock Text="{Binding}" Foreground="{StaticResource Warn.Text}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding}" Foreground="{StaticResource Warn.Text}" TextWrapping="Wrap" FontFamily="{StaticResource Font.Semibold}"/>
           </Border>
         </DataTemplate>
       </ItemsControl.ItemTemplate>
@@ -66,7 +66,7 @@
       <Border Grid.Column="0" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,0,1,0">
         <ScrollViewer x:Name="RailScroll" VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="20,6,20,20">
-            <TextBlock Style="{StaticResource SectionLabel}" Text="APPROVED SPEC"/>
+            <TextBlock Style="{StaticResource SectionLabel}" Text="Approved spec"/>
             <DockPanel>
               <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="14,0"
                       Click="BrowseSpec_Click" IsEnabled="{Binding CanEditInputs}" AutomationProperties.Name="Browse for the spec file"/>
@@ -77,7 +77,7 @@
               <Run Text="SHA-256 of the run's copy: "/><Run Text="{Binding SpecSha256, Mode=OneWay}" FontFamily="{StaticResource Font.Mono}"/>
             </TextBlock>
 
-            <TextBlock Style="{StaticResource SectionLabel}" Text="ROOT TO RESET"/>
+            <TextBlock Style="{StaticResource SectionLabel}" Text="Root to reset"/>
             <DockPanel>
               <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="14,0"
                       Click="BrowseRoot_Click" IsEnabled="{Binding CanEditInputs}" AutomationProperties.Name="Browse for the root folder"/>
@@ -93,15 +93,15 @@
             <TextBlock Text="{Binding InputError}" Foreground="{StaticResource Error.Text}" TextWrapping="Wrap" Margin="0,8,0,0"
                        Visibility="{Binding InputError, Converter={StaticResource NonEmptyToVis}}"/>
 
-            <TextBlock Style="{StaticResource SectionLabel}" Text="STEPS"/>
+            <TextBlock Style="{StaticResource SectionLabel}" Text="Steps"/>
 
             <Border Style="{StaticResource Card}">
               <StackPanel DataContext="{Binding Steps[0]}">
                 <DockPanel>
                   <Border DockPanel.Dock="Right" CornerRadius="10" Padding="9,3" Background="{Binding StateLabel, Converter={StaticResource StateBrush}, ConverterParameter=back}">
-                    <TextBlock Text="{Binding StateLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
+                    <TextBlock Text="{Binding StateLabel}" FontSize="14" FontFamily="{StaticResource Font.Semibold}" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
                   </Border>
-                  <TextBlock Text="1  Build plan" FontWeight="SemiBold"/>
+                  <TextBlock Text="1  Build plan" FontFamily="{StaticResource Font.Semibold}"/>
                 </DockPanel>
                 <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,8" Text="build-spec --smb-plan turns the spec into a plan; permissionreset-smb plan validates it. DACL-only: a plan with audit (SACL) rules is refused."/>
                 <TextBlock Style="{StaticResource Caption}" Text="{Binding Note}" Visibility="{Binding Note, Converter={StaticResource NonEmptyToVis}}" Margin="0,0,0,8"/>
@@ -114,9 +114,9 @@
               <StackPanel DataContext="{Binding Steps[1]}">
                 <DockPanel>
                   <Border DockPanel.Dock="Right" CornerRadius="10" Padding="9,3" Background="{Binding StateLabel, Converter={StaticResource StateBrush}, ConverterParameter=back}">
-                    <TextBlock Text="{Binding StateLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
+                    <TextBlock Text="{Binding StateLabel}" FontSize="14" FontFamily="{StaticResource Font.Semibold}" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
                   </Border>
-                  <TextBlock Text="2  Check (dry run)" FontWeight="SemiBold"/>
+                  <TextBlock Text="2  Check (dry run)" FontFamily="{StaticResource Font.Semibold}"/>
                 </DockPanel>
                 <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,8" Text="Writes nothing. Records what an apply would write, and lets you review it."/>
                 <TextBlock Style="{StaticResource Caption}" Text="{Binding Note}" Visibility="{Binding Note, Converter={StaticResource NonEmptyToVis}}" Margin="0,0,0,8"/>
@@ -129,9 +129,9 @@
               <StackPanel DataContext="{Binding Steps[2]}">
                 <DockPanel>
                   <Border DockPanel.Dock="Right" CornerRadius="10" Padding="9,3" Background="{Binding StateLabel, Converter={StaticResource StateBrush}, ConverterParameter=back}">
-                    <TextBlock Text="{Binding StateLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
+                    <TextBlock Text="{Binding StateLabel}" FontSize="14" FontFamily="{StaticResource Font.Semibold}" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
                   </Border>
-                  <TextBlock Text="3  Apply" FontWeight="SemiBold"/>
+                  <TextBlock Text="3  Apply" FontFamily="{StaticResource Font.Semibold}"/>
                 </DockPanel>
                 <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,8" Text="Writes DACLs. Offered only after a clean check that found something to write. Review the summary and commands on the right first."/>
                 <TextBlock Style="{StaticResource Caption}" Text="{Binding Note}" Visibility="{Binding Note, Converter={StaticResource NonEmptyToVis}}" Margin="0,0,0,8"/>
@@ -150,9 +150,9 @@
               <StackPanel DataContext="{Binding Steps[3]}">
                 <DockPanel>
                   <Border DockPanel.Dock="Right" CornerRadius="10" Padding="9,3" Background="{Binding StateLabel, Converter={StaticResource StateBrush}, ConverterParameter=back}">
-                    <TextBlock Text="{Binding StateLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
+                    <TextBlock Text="{Binding StateLabel}" FontSize="14" FontFamily="{StaticResource Font.Semibold}" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
                   </Border>
-                  <TextBlock Text="4  Validate" FontWeight="SemiBold"/>
+                  <TextBlock Text="4  Validate" FontFamily="{StaticResource Font.Semibold}"/>
                 </DockPanel>
                 <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,8" Text="A fresh check --validate. Starts by itself after a clean apply; reads only."/>
                 <TextBlock Style="{StaticResource Caption}" Text="{Binding Note}" Visibility="{Binding Note, Converter={StaticResource NonEmptyToVis}}" Margin="0,0,0,8"/>
@@ -161,7 +161,7 @@
               </StackPanel>
             </Border>
 
-            <TextBlock Style="{StaticResource SectionLabel}" Text="RUN CONTROL"/>
+            <TextBlock Style="{StaticResource SectionLabel}" Text="Run control"/>
             <WrapPanel>
               <Button Content="Force stop" Style="{StaticResource SecondaryButton}" Command="{Binding ForceStopCommand}"
                       ToolTip="Ends the process now. The next resume repeats the work since the last checkpoint."/>
@@ -177,7 +177,7 @@
             <Border x:Name="LeavePanel" Background="{StaticResource Warn.Back}" BorderBrush="{StaticResource Border.Default}" BorderThickness="1" CornerRadius="6"
                     Padding="12,10" Margin="0,10,0,0" Visibility="{Binding LeaveWarning, Converter={StaticResource NonEmptyToVis}}">
               <StackPanel>
-                <TextBlock Text="{Binding LeaveWarning}" Foreground="{StaticResource Warn.Text}" TextWrapping="Wrap" FontWeight="SemiBold"
+                <TextBlock Text="{Binding LeaveWarning}" Foreground="{StaticResource Warn.Text}" TextWrapping="Wrap" FontFamily="{StaticResource Font.Semibold}"
                            AutomationProperties.Name="Unfinished run warning"/>
                 <WrapPanel Margin="0,8,0,0">
                   <Button Content="Leave this run" Style="{StaticResource SecondaryButton}" Command="{Binding ConfirmLeaveCommand}"/>
@@ -188,13 +188,13 @@
 
             <!-- Earlier runs: shown only on request, because opening one is the exception, not the flow. -->
             <StackPanel x:Name="RunsPanel" Margin="0,10,0,0" Visibility="{Binding RunsOpen, Converter={StaticResource BoolToVis}}">
-              <TextBlock Style="{StaticResource SectionLabel}" Text="EARLIER RUNS"/>
+              <TextBlock Style="{StaticResource SectionLabel}" Text="Earlier runs"/>
               <ListBox ItemsSource="{Binding Runs}" SelectedItem="{Binding SelectedRun}" MaxHeight="190" BorderThickness="1"
                        BorderBrush="{StaticResource Border.Default}" AutomationProperties.Name="Earlier runs">
                 <ListBox.ItemTemplate>
                   <DataTemplate>
                     <StackPanel Margin="2,3">
-                      <TextBlock Text="{Binding Display}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock Text="{Binding Display}" FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"/>
                       <TextBlock Style="{StaticResource Caption}" Text="{Binding Root}" TextTrimming="CharacterEllipsis"/>
                       <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Error.Text}" Text="{Binding Problem}" TextWrapping="Wrap"
                                  Visibility="{Binding Problem, Converter={StaticResource NonEmptyToVis}}"/>
@@ -229,13 +229,13 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0">
-          <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,6" Text="LIVE"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,6" Text="Live"/>
           <DockPanel>
             <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}">
               <Run Text="{Binding Live.Elapsed, Mode=OneWay}"/><Run Text=" elapsed"/>
             </TextBlock>
             <TextBlock>
-              <Run Text="{Binding Live.Objects, Mode=OneWay, StringFormat=N0}" FontSize="20" FontWeight="SemiBold"/>
+              <Run Text="{Binding Live.Objects, Mode=OneWay, StringFormat=N0}" FontSize="20" FontFamily="{StaticResource Font.Semibold}"/>
               <Run Text=" objects"/>
               <Run Text="{Binding Live.RatePerSec, Mode=OneWay, StringFormat=N0}"/><Run Text=" per second"/>
             </TextBlock>
@@ -255,7 +255,7 @@
                         Visibility="{Binding Visible, Converter={StaticResource BoolToVis}}">
                   <StackPanel>
                     <TextBlock Text="{Binding Name}" Style="{StaticResource Caption}"/>
-                    <TextBlock Text="{Binding Count, StringFormat=N0}" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding Count, StringFormat=N0}" FontSize="18" FontFamily="{StaticResource Font.Semibold}"/>
                   </StackPanel>
                 </Border>
               </DataTemplate>
@@ -268,7 +268,7 @@
           <!-- What the check found, and the plan and spec it was about. -->
           <Border Style="{StaticResource Card}" Margin="0,10,0,0" Visibility="{Binding CheckResult, Converter={StaticResource NullToVis}}">
             <StackPanel>
-              <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="CHECK SUMMARY"/>
+              <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="Check summary"/>
               <TextBlock TextWrapping="Wrap" Text="{Binding CheckResult.Text}"/>
               <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0">
                 <Run Text="Plan SHA-256 "/><Run Text="{Binding PlanSha256, Mode=OneWay}" FontFamily="{StaticResource Font.Mono}"/>
@@ -277,11 +277,11 @@
           </Border>
           <Border Style="{StaticResource Card}" Margin="0,10,0,0" Visibility="{Binding ValidateVerdict, Converter={StaticResource NonEmptyToVis}}">
             <StackPanel>
-              <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="VALIDATION"/>
+              <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="Validation"/>
               <TextBlock TextWrapping="Wrap" Text="{Binding ValidateVerdict}"/>
             </StackPanel>
           </Border>
-          <TextBlock Style="{StaticResource SectionLabel}" Text="COMMANDS (the exact lines this console runs; output goes to files in the run folder)"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="Commands (the exact lines this console runs; output goes to files in the run folder)"/>
           <ItemsControl ItemsSource="{Binding Steps}">
             <ItemsControl.ItemTemplate>
               <DataTemplate>
@@ -297,7 +297,7 @@
         </StackPanel>
 
         <DockPanel Grid.Row="2" Margin="0,12,0,0">
-          <TextBlock DockPanel.Dock="Left" Style="{StaticResource SectionLabel}" Margin="0" VerticalAlignment="Center" Text="LIVE RECORDS (last 500)"/>
+          <TextBlock DockPanel.Dock="Left" Style="{StaticResource SectionLabel}" Margin="0" VerticalAlignment="Center" Text="Live records (last 500)"/>
           <CheckBox DockPanel.Dock="Right" x:Name="FollowLatest" Content="Follow latest" IsChecked="True" Margin="12,0,0,0" VerticalAlignment="Center"/>
           <CheckBox DockPanel.Dock="Right" Content="Only write and error" IsChecked="{Binding Live.OnlyWriteAndError}" VerticalAlignment="Center"/>
           <Border/>
@@ -305,7 +305,7 @@
 
         <DataGrid Grid.Row="3" x:Name="Records" ItemsSource="{Binding Live.Rows}" Margin="0,30,0,0" AutoGenerateColumns="False" IsReadOnly="True"
                   HeadersVisibility="Column" GridLinesVisibility="Horizontal" CanUserAddRows="False" SelectionMode="Single"
-                  EnableRowVirtualization="True" FontFamily="{StaticResource Font.Mono}" FontSize="11.5"
+                  EnableRowVirtualization="True" FontFamily="{StaticResource Font.Mono}" FontSize="14"
                   BorderBrush="{StaticResource Border.Default}" Background="{StaticResource Surface.Content}"
                   AutomationProperties.Name="Live records">
           <DataGrid.Columns>
@@ -318,7 +318,7 @@
 
         <Grid Grid.Row="4" Margin="0,12,0,0">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-          <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,6" Text="CLI OUTPUT (stderr and stdout of the current step, from the log file)"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,6" Text="CLI output (stderr and stdout of the current step, from the log file)"/>
           <TextBox Grid.Row="1" x:Name="LogBox" Style="{StaticResource CodePane}" Text="{Binding Live.LogText, Mode=OneWay}" TextWrapping="NoWrap"
                    HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="CLI output"/>
         </Grid>

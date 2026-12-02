@@ -24,6 +24,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <!-- Pure Sans (OFL 1.1, Fonts/OFL.txt) is embedded in the exe as WPF resources. -->
+    <Resource Include="Fonts/*.ttf" />
     <!-- Core only: it decodes descriptors and describes ACEs. Never the Windows (write path) project;
          a test scans the sources for the write APIs. -->
     <ProjectReference Include="..\PermissionReset.Smb.Core\PermissionReset.Smb.Core.csproj" />

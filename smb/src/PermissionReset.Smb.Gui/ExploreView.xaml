@@ -9,9 +9,9 @@
         <StackPanel>
           <DockPanel>
             <Border DockPanel.Dock="Left" CornerRadius="10" Padding="8,1" Margin="0,0,8,0" Background="{StaticResource Muted.Back}">
-              <TextBlock Text="{Binding Tag}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource Muted.Text}"/>
+              <TextBlock Text="{Binding Tag}" FontSize="14" FontWeight="Bold" Foreground="{StaticResource Muted.Text}"/>
             </Border>
-            <TextBlock Text="{Binding Principal}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Principal}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"/>
           </DockPanel>
           <TextBlock Text="{Binding Sentence}" TextWrapping="Wrap" Margin="0,4,0,0"/>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding Source}" Margin="0,2,0,0" Visibility="{Binding Source, Converter={StaticResource NullToVis}}"/>
@@ -36,7 +36,7 @@
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <TextBlock Style="{StaticResource SectionLabel}" Text="SHARE OR FOLDER TO EXPLORE"/>
+        <TextBlock Style="{StaticResource SectionLabel}" Text="Share or folder to explore"/>
         <DockPanel Grid.Row="1">
           <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="12,0"
                   Click="BrowseShare_Click" AutomationProperties.Name="Browse for the share to explore"/>
@@ -74,10 +74,10 @@
     <!-- Middle: what the selected object's permissions mean. -->
     <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
       <StackPanel Margin="20,6,20,20">
-        <TextBlock Style="{StaticResource SectionLabel}" Text="PERMISSIONS OF THE SELECTED OBJECT"/>
+        <TextBlock Style="{StaticResource SectionLabel}" Text="Permissions of the selected object"/>
         <TextBlock Style="{StaticResource Caption}" Text="Select a folder or file in the tree. Permissions are read with permissionreset-smb inspect and described here in plain words; the raw entry is shown under each sentence."
                    Visibility="{Binding DetailPath, Converter={StaticResource InvNonEmpty}}"/>
-        <TextBlock Text="{Binding DetailKind}" FontWeight="SemiBold" FontSize="15" Visibility="{Binding DetailPath, Converter={StaticResource NonEmptyToVis}}"/>
+        <TextBlock Text="{Binding DetailKind}" FontFamily="{StaticResource Font.Semibold}" FontSize="15" Visibility="{Binding DetailPath, Converter={StaticResource NonEmptyToVis}}"/>
         <TextBlock Style="{StaticResource Mono}" Text="{Binding DetailPath}" TextWrapping="Wrap" Margin="0,2,0,6"/>
         <Border Style="{StaticResource Card}" Background="{StaticResource Error.Back}" Visibility="{Binding DetailError, Converter={StaticResource NonEmptyToVis}}">
           <TextBlock Text="{Binding DetailError}" Foreground="{StaticResource Error.Text}" TextWrapping="Wrap"/>
@@ -86,9 +86,9 @@
         <StackPanel Visibility="{Binding Detail, Converter={StaticResource NullToVis}}">
           <Border Style="{StaticResource Card}">
             <StackPanel>
-              <TextBlock Text="{Binding Detail.Summary}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+              <TextBlock Text="{Binding Detail.Summary}" TextWrapping="Wrap" FontFamily="{StaticResource Font.Semibold}"/>
               <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0">
-                <Run Text="Form: "/><Run Text="{Binding Detail.FormLabel, Mode=OneWay}" FontWeight="SemiBold"/>
+                <Run Text="Form: "/><Run Text="{Binding Detail.FormLabel, Mode=OneWay}" FontFamily="{StaticResource Font.Semibold}"/>
               </TextBlock>
               <TextBlock Style="{StaticResource Caption}">
                 <Run Text="Owner: "/><Run Text="{Binding Detail.Owner, Mode=OneWay}"/>
@@ -99,11 +99,11 @@
             </StackPanel>
           </Border>
 
-          <TextBlock Style="{StaticResource SectionLabel}" Text="WHO CAN DO WHAT (DACL)"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="Who can do what (DACL)"/>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding Detail.Dacl.State}" Visibility="{Binding Detail.Dacl.State, Converter={StaticResource NonEmptyToVis}}"/>
           <ItemsControl ItemsSource="{Binding Detail.Dacl.Aces}" ItemTemplate="{StaticResource AceTemplate}"/>
 
-          <TextBlock Style="{StaticResource SectionLabel}" Text="WHAT IS AUDITED (SACL)"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="What is audited (SACL)"/>
           <TextBlock Style="{StaticResource Caption}" Text="Described here only. The spec this tab makes carries no audit entries, and the run console keeps each object's own."/>
           <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="{Binding Detail.Sacl.State}" Visibility="{Binding Detail.Sacl.State, Converter={StaticResource NonEmptyToVis}}"/>
           <ItemsControl ItemsSource="{Binding Detail.Sacl.Aces}" ItemTemplate="{StaticResource AceTemplate}"/>
@@ -115,12 +115,12 @@
     <Border Grid.Column="2" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="1,0,0,0">
       <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="20,6,20,20">
-          <TextBlock Style="{StaticResource SectionLabel}" Text="1. COPY PERMISSIONS FROM THIS FOLDER"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="1. Copy permissions from this folder"/>
           <TextBox Style="{StaticResource Field}" Text="{Binding FolderSource, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Folder to copy permissions from"/>
           <Button Content="Use selected folder" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
                   Command="{Binding UseAsFolderCommand}" AutomationProperties.Name="Use the selected folder as the folder to copy permissions from"/>
 
-          <TextBlock Style="{StaticResource SectionLabel}" Text="2. COPY PERMISSIONS FROM THIS FILE"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="2. Copy permissions from this file"/>
           <TextBox Style="{StaticResource Field}" Text="{Binding FileSource, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="File to copy permissions from"/>
           <Button Content="Use selected file" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
                   Command="{Binding UseAsFileCommand}" AutomationProperties.Name="Use the selected file as the file to copy permissions from"/>
@@ -153,7 +153,7 @@
               <DataTemplate>
                 <Border Style="{StaticResource Card}">
                   <StackPanel>
-                    <TextBlock Text="Name this account" FontWeight="SemiBold"/>
+                    <TextBlock Text="Name this account" FontFamily="{StaticResource Font.Semibold}"/>
                     <TextBlock Style="{StaticResource Mono}" Text="{Binding Sid}" TextWrapping="Wrap"/>
                     <TextBlock Style="{StaticResource Caption}" Text="{Binding Account}"/>
                     <DockPanel Margin="0,6,0,0">
@@ -170,14 +170,14 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
 
-          <TextBlock Style="{StaticResource SectionLabel}" Text="3. TARGET TO RESET"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="3. Target to reset"/>
           <DockPanel>
             <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="12,0"
                     Click="BrowseTarget_Click" AutomationProperties.Name="Browse for the target share or folder"/>
             <TextBox Style="{StaticResource Field}" Text="{Binding TargetRoot, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Target share or folder"/>
           </DockPanel>
 
-          <TextBlock Style="{StaticResource SectionLabel}" Text="4. HAND OFF TO THE RUN CONSOLE"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="4. Hand off to the run console"/>
           <Button Content="Use in Run" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"
                   Command="{Binding UseInRunCommand}" AutomationProperties.Name="Use the spec and target in the run console"/>
           <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="{Binding UseInRunBlockedReason}"
@@ -185,7 +185,7 @@
           <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0"
                      Text="Nothing is written to the share here. The run console builds the plan, checks, and asks before it applies."/>
 
-          <TextBlock Style="{StaticResource SectionLabel}" Text="COMMANDS (exactly what ran)" Visibility="{Binding CommandsText, Converter={StaticResource NonEmptyToVis}}"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="Commands (exactly what ran)" Visibility="{Binding CommandsText, Converter={StaticResource NonEmptyToVis}}"/>
           <TextBox Style="{StaticResource CodePane}" Text="{Binding CommandsText, Mode=OneWay}" MinHeight="90" MaxHeight="220"
                    Visibility="{Binding CommandsText, Converter={StaticResource NonEmptyToVis}}" AutomationProperties.Name="Commands that ran"/>
         </StackPanel>
