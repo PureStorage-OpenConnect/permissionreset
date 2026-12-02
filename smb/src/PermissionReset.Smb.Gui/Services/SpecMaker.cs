@@ -7,8 +7,8 @@ using PermissionReset.Smb.Core;
 
 namespace PermissionReset.Smb.Gui.Services;
 
-// An exemplar the operator picked: its path and what inspect read from it.
-public sealed record Exemplar(string Path, bool IsDirectory);
+// A folder or file the operator copies permissions from: its path and what inspect read from it.
+public sealed record CopySource(string Path, bool IsDirectory);
 
 // SpecResult is the outcome of "Make spec". SpecPath is set only when a spec.yaml was written.
 // Problems are shown verbatim and stop the flow; Warnings do not stop it. Commands are the exact
@@ -19,14 +19,14 @@ public sealed record SpecResult(string? SpecPath, string? Folder, IReadOnlyList<
     public bool Ok => SpecPath is not null;
 }
 
-// SpecMaker is the console's exemplar flow. It owns no spec meaning: build-spec decodes each
+// SpecMaker is the console's copy-permissions flow. It owns no spec meaning: build-spec decodes each
 // descriptor into a fragment (--from-smb-descriptor) and, from the composed spec-JSON, writes the
 // YAML (--from-spec-json). The console only moves files between them, composes the schema-1 JSON
 // and shows what each tool said. It never reads YAML.
 //
-//   inspect --no-sacl DIR FILE            -> exemplars.inspect.jsonl
+//   inspect --no-sacl DIR FILE            -> copy-from.inspect.jsonl
 //   (SID -> principal, verified)          -> sidmap.json
-//   build-spec --from-smb-descriptor ...  -> fragment per exemplar
+//   build-spec --from-smb-descriptor ...  -> fragment per source
 //   (compose)                             -> spec.json
 //   build-spec --from-spec-json           -> spec.yaml
 //
@@ -37,7 +37,7 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
     public static string DefaultRoot() => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "permissionreset-smb", "gui-specs");
 
-    public async Task<SpecResult> MakeAsync(Exemplar dir, Exemplar file, CancellationToken ct = default)
+    public async Task<SpecResult> MakeAsync(CopySource dir, CopySource file, CancellationToken ct = default)
     {
         var commands = new List<string>();
         var warnings = new List<string>();
@@ -49,7 +49,7 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
         for (var n = 2; Directory.Exists(folder); n++) folder = System.IO.Path.Combine(root, $"{stamp}-{n}");
         Directory.CreateDirectory(folder);
 
-        // 1. one inspect call for both exemplars, DACL only.
+        // 1. one inspect call for both sources, DACL only.
         var inspect = new Inspector(runner, tools);
         var inspectCmd = inspect.Command([dir.Path, file.Path], sacl: false);
         commands.Add(inspectCmd.Display);
@@ -57,7 +57,7 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
         try { ir = await runner.RunAsync(inspectCmd, ct); }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         { return Stop(folder, [$"Could not run {ToolPaths.CliName}: {e.Message}"]); }
-        var jsonl = System.IO.Path.Combine(folder, "exemplars.inspect.jsonl");
+        var jsonl = System.IO.Path.Combine(folder, "copy-from.inspect.jsonl");
         await File.WriteAllTextAsync(jsonl, ir.Stdout, new UTF8Encoding(false), ct);
         var read = InspectParser.Parse(ir.Stdout);
         var dirRead = Find(read, dir.Path);
@@ -76,13 +76,13 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
         var mapPath = System.IO.Path.Combine(folder, "sidmap.json");
         await File.WriteAllTextAsync(mapPath, JsonSerializer.Serialize(map, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false), ct);
 
-        // 3. a fragment per exemplar. --allow-unresolved lets a half-resolved one come back as
+        // 3. a fragment per source. --allow-unresolved lets a half-resolved one come back as
         // complete:false with its problems, instead of an error with nothing to show.
         var dirFrag = await FragmentAsync(jsonl, dir.Path, mapPath, folder, "dir", commands, ct);
         var fileFrag = await FragmentAsync(jsonl, file.Path, mapPath, folder, "file", commands, ct);
         var problems = new List<string>();
         var unresolvedSids = new List<string>();
-        foreach (var (label, f) in new[] { ("Folder exemplar", dirFrag), ("File exemplar", fileFrag) })
+        foreach (var (label, f) in new[] { ("Folder to copy from", dirFrag), ("File to copy from", fileFrag) })
         {
             if (f.Error is not null) { problems.Add($"{label}: {f.Error}"); continue; }
             if (f.Complete) continue;
@@ -104,13 +104,13 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
         var dirAcl = dirFrag.Acl;
         var fileAcl = fileFrag.Acl;
         if (dirAcl.Count == 0 && fileAcl.Count == 0)
-            return Stop(folder, ["Neither exemplar has an entry of its own (every entry is inherited), so there is nothing to put in a spec. Pick exemplars that carry their own entries."]);
+            return Stop(folder, ["Neither the folder nor the file you copy from has an entry of its own (every entry is inherited), so there is nothing to put in a spec. Pick a folder and a file that carry their own entries."]);
         if (dirAcl.Count == 0)
-            warnings.Add("The folder exemplar has no entries of its own: the spec makes no change to folders.");
+            warnings.Add("The folder you copy from has no entries of its own: the spec makes no change to folders.");
         if (fileAcl.Count == 0)
-            warnings.Add("The file exemplar has no entries of its own (typical for a file that inherits): the spec makes no change to files.");
+            warnings.Add("The file you copy from has no entries of its own (typical for a file that inherits): the spec makes no change to files.");
         if (dirFrag.DaclForm == "protected" || fileFrag.DaclForm == "protected")
-            warnings.Add("An exemplar blocks inheritance from its parent. The spec carries entries only: it does not set or clear that protection.");
+            warnings.Add("The folder or file you copy from blocks inheritance from its parent. The spec carries entries only: it does not set or clear that protection.");
         warnings.Add("Audit (SACL) entries are not carried: this console writes the DACL only, and keeps each object's audit entries.");
 
         // 5. compose schema-1 spec-JSON and have build-spec write the YAML.

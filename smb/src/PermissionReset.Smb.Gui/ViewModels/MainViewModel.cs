@@ -106,9 +106,9 @@ public sealed partial class MainViewModel : ObservableObject
     public IAsyncRelayCommand ConfirmLeaveCommand { get; }
     public IRelayCommand StayCommand { get; }
 
-    // The "Spec from exemplars" tab (null in tests that only drive the run console).
+    // The "Copy permissions from…" tab (null in tests that only drive the run console).
     public ExploreViewModel? Explore { get; }
-    // 0 = Spec from exemplars, 1 = Run console.
+    // 0 = Copy permissions from…, 1 = Run console.
     [ObservableProperty] int selectedTab;
 
     public ObservableCollection<StepViewModel> Steps { get; }

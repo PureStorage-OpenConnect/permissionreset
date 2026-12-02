@@ -40,7 +40,7 @@ public sealed class WindowsAccountLookup : IAccountLookup
 // display), and the spec principal (name@domain) that was verified to translate back to the same SID.
 public sealed record SidResolution(string Sid, string? Account, string? Principal, bool Manual);
 
-// SidNames turns the SIDs of an exemplar into the --sid-map build-spec needs. A spec principal is
+// SidNames turns the SIDs of the folder and file you copy from into the --sid-map build-spec needs. A spec principal is
 // only accepted when its round trip holds: name@domain translates back to the very SID it was made
 // for. Nothing is guessed; a SID with no verified principal stays unresolved until the operator
 // assigns one by hand, and that assignment is verified the same way.

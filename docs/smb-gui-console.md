@@ -2,8 +2,8 @@
 
 Status: **implementation done; hardware qualification pending.** This is the thin first piece of
 [plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
-The run console is the second tab; the first tab, "Spec from exemplars" (section below), adds Explore and the
-exemplar spec flow. It is not the full Explore / Target ACL / Results GUI of that plan, and it is not released: no release
+The run console is the second tab; the first tab, "Copy permissions from…" (section below), adds Explore and the
+copy-permissions flow. It is not the full Explore / Target ACL / Results GUI of that plan, and it is not released: no release
 zip contains it yet.
 
 ## What it is
@@ -110,30 +110,30 @@ directory is recorded again after a resume); the CLI's summary in the log is the
 Progress shows a percentage only when `status.json` carries `previous_total`.
 
 
-## Spec from exemplars (the first tab)
+## Copy permissions from… (the first tab)
 
 Status: **implementation done; hardware qualification pending.** This is plan-smb-gui.md phases G1
-(Explore, plain-language descriptors) and G2 (spec from an exemplar pair), cut down to what the DACL
+(Explore, plain-language descriptors) and G2 (spec from a copied folder and file), cut down to what the DACL
 console needs. Out of scope still: Connect modes, Effective access, Copy SDDL, an ACL editor.
 
-The window has two tabs. **Spec from exemplars** comes first and hands its result to **Run console**:
+The window has two tabs. **Copy permissions from…** comes first and hands its result to **Run console**:
 
 1. **Explore.** Open a share or folder. The tree lists names with `System.IO` (one level per expand;
    reparse points are shown and not followed). Selecting an object reads its descriptor, and its parents'
    in the same call, by spawning `permissionreset-smb inspect PATH...` (about 50 paths per call), and
    `AceDescriber` (Core) says in plain words who can do what, what is audited, and where an inherited
    entry came from. The raw entry is shown under each sentence.
-2. **Pick one folder and one file** whose permissions are right (the exemplars).
-3. **Make spec.** One `inspect --no-sacl` call for both exemplars (kept as `exemplars.inspect.jsonl`),
+2. **Pick one folder and one file** whose permissions are right (what you copy from).
+3. **Make spec.** One `inspect --no-sacl` call for both (kept as `copy-from.inspect.jsonl`),
    a `sidmap.json`, then `build-spec --from-smb-descriptor FILE --path P --sid-map M --allow-unresolved`
-   per exemplar, a schema-1 spec-JSON (`spec.json`: a `directory` rule and a `file` rule, no `sacl` key),
+   per folder and file, a schema-1 spec-JSON (`spec.json`: a `directory` rule and a `file` rule, no `sacl` key),
    and `build-spec --from-spec-json` writes `spec.yaml`. All of it lands in
    `%LOCALAPPDATA%\permissionreset-smb\gui-specs\<UTC>\`. The exact commands are shown. The console never
    reads YAML, and the meaning of a descriptor stays in `build-spec`.
 4. **Target** (a share or subfolder) and **Use in Run**: a fresh run on that spec and target, through the
    same unfinished-run guard as New run. Nothing starts by itself.
 
-Principals: a spec names an account. For each SID in an exemplar's explicit entries the console asks
+Principals: a spec names an account. For each SID in the explicit entries you copy the console asks
 Windows for the account, tries `name@DOMAIN`, `name@machineDnsDomain` and then `DOMAIN\name` (the only form that works for `BUILTIN\Users`, `NT AUTHORITY\SYSTEM` and the like), and accepts a candidate only
 if it translates back to the same SID. An SID that does not get a verified name is listed for the operator
 to name by hand, and that name is verified the same way. `build-spec` stops on anything it cannot represent
@@ -141,7 +141,7 @@ and the problems are shown verbatim; there is no half spec.
 
 What it says plainly, because the spec cannot carry it:
 
-- A rule whose exemplar has no entry of its own (typical for a file that inherits) makes **no change** to
+- A rule whose source has no entry of its own (typical for a file that inherits) makes **no change** to
   those objects; both empty is blocked.
 - Whether an object blocks inheritance is not in the spec; the screen notes it.
 - Audit (SACL) entries are described in Explore but **not carried**: the console stays DACL-only, keeps each

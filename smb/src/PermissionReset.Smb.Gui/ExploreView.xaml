@@ -20,7 +20,7 @@
       </Border>
     </DataTemplate>
   </UserControl.Resources>
-  <!-- "Spec from exemplars": explore a share in plain language, pick one folder and one file whose
+  <!-- "Copy permissions from…": explore a share in plain language, pick one folder and one file whose
        permissions are right, make a spec from them, choose the target, and hand both to the run
        console. DataContext is ExploreViewModel. Nothing here writes to a share. -->
   <Grid Background="{StaticResource Surface.App}">
@@ -111,22 +111,22 @@
       </StackPanel>
     </ScrollViewer>
 
-    <!-- Right: exemplars, the spec, the target, hand-off. -->
+    <!-- Right: what to copy from, the spec, the target, hand-off. -->
     <Border Grid.Column="2" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="1,0,0,0">
       <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="20,6,20,20">
-          <TextBlock Style="{StaticResource SectionLabel}" Text="1. FOLDER EXEMPLAR"/>
-          <TextBox Style="{StaticResource Field}" Text="{Binding FolderExemplar, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Folder exemplar path"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="1. COPY PERMISSIONS FROM THIS FOLDER"/>
+          <TextBox Style="{StaticResource Field}" Text="{Binding FolderSource, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Folder to copy permissions from"/>
           <Button Content="Use selected folder" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
-                  Command="{Binding UseAsFolderCommand}" AutomationProperties.Name="Use the selected folder as the folder exemplar"/>
+                  Command="{Binding UseAsFolderCommand}" AutomationProperties.Name="Use the selected folder as the folder to copy permissions from"/>
 
-          <TextBlock Style="{StaticResource SectionLabel}" Text="2. FILE EXEMPLAR"/>
-          <TextBox Style="{StaticResource Field}" Text="{Binding FileExemplar, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="File exemplar path"/>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="2. COPY PERMISSIONS FROM THIS FILE"/>
+          <TextBox Style="{StaticResource Field}" Text="{Binding FileSource, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="File to copy permissions from"/>
           <Button Content="Use selected file" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
-                  Command="{Binding UseAsFileCommand}" AutomationProperties.Name="Use the selected file as the file exemplar"/>
+                  Command="{Binding UseAsFileCommand}" AutomationProperties.Name="Use the selected file as the file to copy permissions from"/>
 
           <Button Content="Make spec" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,14,0,0"
-                  Command="{Binding MakeSpecCommand}" AutomationProperties.Name="Make the spec from the exemplars"/>
+                  Command="{Binding MakeSpecCommand}" AutomationProperties.Name="Make the spec from the copied permissions"/>
           <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="{Binding Status}" Visibility="{Binding Status, Converter={StaticResource NonEmptyToVis}}"/>
 
           <ItemsControl ItemsSource="{Binding Problems}" Margin="0,6,0,0">

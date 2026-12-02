@@ -31,7 +31,7 @@
         </Border>
         <StackPanel Orientation="Vertical">
           <TextBlock Text="permissionreset-smb" FontFamily="{StaticResource Font.Display}" FontSize="20" FontWeight="SemiBold"/>
-          <TextBlock Style="{StaticResource Caption}" Text="Make a spec from exemplars, then plan, check, apply and validate the DACL. The console drives the command line and writes nothing itself."/>
+          <TextBlock Style="{StaticResource Caption}" Text="Copy permissions from a folder and a file, then plan, check, apply and validate the DACL. The console drives the command line and writes nothing itself."/>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -49,7 +49,7 @@
     <!-- Tab strip. Both tabs stay alive; only the shown one is visible. -->
     <Border Grid.Row="2" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,0,0,1" Padding="20,6,20,0">
       <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="TabExplore" Content="Spec from exemplars" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabExplore_Click" AutomationProperties.Name="Spec from exemplars tab"/>
+        <RadioButton x:Name="TabExplore" Content="Copy permissions from…" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabExplore_Click" AutomationProperties.Name="Copy permissions from tab"/>
         <RadioButton x:Name="TabRun" Content="Run console" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabRun_Click" AutomationProperties.Name="Run console tab"/>
       </StackPanel>
     </Border>

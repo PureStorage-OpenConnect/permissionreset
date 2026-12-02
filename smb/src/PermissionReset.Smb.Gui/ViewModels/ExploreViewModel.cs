@@ -66,7 +66,7 @@ public sealed partial class UnresolvedSidViewModel(string sid, string? account) 
     [ObservableProperty] string error = "";
 }
 
-// ExploreViewModel is the "Spec from exemplars" tab: look at a share's objects in plain language,
+// ExploreViewModel is the "Copy permissions from…" tab: look at a share's objects in plain language,
 // pick one folder and one file whose permissions are right, make a spec from them with build-spec,
 // pick the target, and hand the spec and target to the run console. It reads descriptors only
 // through `permissionreset-smb inspect` and lists names with System.IO; it never writes an ACL.
@@ -117,9 +117,9 @@ public sealed partial class ExploreViewModel : ObservableObject
     [ObservableProperty] string detailError = "";
     [ObservableProperty] DescriptorDescription? detail;
 
-    // Exemplar slots, target and the made spec.
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanMakeSpec))] string folderExemplar = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanMakeSpec))] string fileExemplar = "";
+    // CopySource slots, target and the made spec.
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanMakeSpec))] string folderSource = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanMakeSpec))] string fileSource = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseInRun)), NotifyPropertyChangedFor(nameof(UseInRunBlockedReason))] string targetRoot = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseInRun)), NotifyPropertyChangedFor(nameof(UseInRunBlockedReason)), NotifyPropertyChangedFor(nameof(HasSpec))] string specPath = "";
     [ObservableProperty] string commandsText = "";
@@ -130,7 +130,7 @@ public sealed partial class ExploreViewModel : ObservableObject
 
     public bool HasSpec => SpecPath.Length > 0;
     public bool CanLoad => !IsBusy && ShareRoot.Trim().Length > 0;
-    public bool CanMakeSpec => !IsBusy && FolderExemplar.Length > 0 && FileExemplar.Length > 0;
+    public bool CanMakeSpec => !IsBusy && FolderSource.Length > 0 && FileSource.Length > 0;
     public bool CanUseInRun => UseInRunBlockedReason.Length == 0;
 
     public string UseInRunBlockedReason =>
@@ -141,8 +141,8 @@ public sealed partial class ExploreViewModel : ObservableObject
 
     partial void OnIsBusyChanged(bool value) => NotifyAll();
     partial void OnShareRootChanged(string value) => NotifyAll();
-    partial void OnFolderExemplarChanged(string value) => ClearSpec();
-    partial void OnFileExemplarChanged(string value) => ClearSpec();
+    partial void OnFolderSourceChanged(string value) => ClearSpec();
+    partial void OnFileSourceChanged(string value) => ClearSpec();
 
     void NotifyAll()
     {
@@ -156,7 +156,7 @@ public sealed partial class ExploreViewModel : ObservableObject
     partial void OnTargetRootChanged(string value) => UseInRunCommand.NotifyCanExecuteChanged();
     partial void OnSpecPathChanged(string value) => UseInRunCommand.NotifyCanExecuteChanged();
 
-    // A new exemplar makes the earlier spec stale: it is cleared so "Use in Run" never carries a
+    // A new copy-from choice makes the earlier spec stale: it is cleared so "Use in Run" never carries a
     // spec made from other objects than the slots show.
     void ClearSpec()
     {
@@ -229,10 +229,10 @@ public sealed partial class ExploreViewModel : ObservableObject
         if (ReferenceEquals(selected, node)) Detail = desc;
     }
 
-    // ----- exemplars and the spec -----
+    // ----- copy-from and the spec -----
 
-    void UseAsFolder() { if (Selected is { IsDirectory: true } n) FolderExemplar = n.FullPath; }
-    void UseAsFile() { if (Selected is { IsDirectory: false } n) FileExemplar = n.FullPath; }
+    void UseAsFolder() { if (Selected is { IsDirectory: true } n) FolderSource = n.FullPath; }
+    void UseAsFile() { if (Selected is { IsDirectory: false } n) FileSource = n.FullPath; }
 
     async Task MakeSpecAsync()
     {
@@ -243,7 +243,7 @@ public sealed partial class ExploreViewModel : ObservableObject
             SpecPath = "";
             Problems.Clear(); Warnings.Clear(); Unresolved.Clear();
             Status = "Making the spec…";
-            var r = await specMaker().MakeAsync(new Exemplar(FolderExemplar, true), new Exemplar(FileExemplar, false));
+            var r = await specMaker().MakeAsync(new CopySource(FolderSource, true), new CopySource(FileSource, false));
             CommandsText = string.Join(Environment.NewLine, r.Commands);
             foreach (var p in r.Problems) Problems.Add(p);
             foreach (var w in r.Warnings) Warnings.Add(w);

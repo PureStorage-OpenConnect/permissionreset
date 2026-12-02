@@ -274,8 +274,8 @@ public sealed partial class MainViewModel
         _ = RequestLeaveAsync(() => { StartFresh(); return Task.CompletedTask; });
     }
 
-    // UseSpecFromExploreAsync is the hand-off from the "Spec from exemplars" tab: a fresh run on the
-    // spec the exemplar flow made and the target the operator chose. It goes through the same
+    // UseSpecFromExploreAsync is the hand-off from the "Copy permissions from…" tab: a fresh run on the
+    // spec the copy-permissions flow made and the target the operator chose. It goes through the same
     // unfinished-run guard as New run, so an unfinished run is never dropped without asking. The run
     // tab is shown first so that the guard's question is visible; nothing starts by itself: the
     // operator still builds the plan, checks, confirms and applies there.

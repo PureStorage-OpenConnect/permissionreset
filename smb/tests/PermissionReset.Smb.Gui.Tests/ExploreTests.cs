@@ -203,8 +203,8 @@ public class SidNamesTests
 // meaning and the YAML come from the (faked) tool.
 public class SpecMakerTests : TempDirTests
 {
-    const string Dir = "\\\\srv\\share\\exemplars\\folder";
-    const string File_ = "\\\\srv\\share\\exemplars\\file.txt";
+    const string Dir = "\\\\srv\\share\\source\\folder";
+    const string File_ = "\\\\srv\\share\\source\\file.txt";
     static readonly ToolPaths Tools = new("C:\\t\\permissionreset-smb.exe", "C:\\t\\build-spec.exe");
 
     sealed class Rigs
@@ -241,7 +241,7 @@ public class SpecMakerTests : TempDirTests
     public async Task HappyPath_RunsTheFiveStepsInOrder_AndWritesTheFiles()
     {
         var rig = new Rigs();
-        var r = await rig.Maker(Temp).MakeAsync(new Exemplar(Dir, true), new Exemplar(File_, false));
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
 
         Assert.True(r.Ok, string.Join("; ", r.Problems));
         Assert.Equal(["inspect", "--from-smb-descriptor", "--from-smb-descriptor", "--from-spec-json"], rig.Runner.Calls.Select(c => c.Args[0]).ToArray());
@@ -251,7 +251,7 @@ public class SpecMakerTests : TempDirTests
 
         var folder = r.Folder!;
         Assert.Equal(Path.Combine(Temp, "20261201T010203Z"), folder);
-        Assert.True(System.IO.File.Exists(Path.Combine(folder, "exemplars.inspect.jsonl")));
+        Assert.True(System.IO.File.Exists(Path.Combine(folder, "copy-from.inspect.jsonl")));
         Assert.Equal("{\n  \"S-1-5-32-544\": \"Administrators@BUILTIN\"\n}".Replace("\n", Environment.NewLine),
             System.IO.File.ReadAllText(Path.Combine(folder, "sidmap.json")));
         Assert.Equal("protocol: nfsv4\n", System.IO.File.ReadAllText(r.SpecPath!));
@@ -281,7 +281,7 @@ public class SpecMakerTests : TempDirTests
     public async Task AFileWithNoOwnEntries_WarnsThatFilesAreNotChanged()
     {
         var rig = new Rigs { FileAcl = "[]" };
-        var r = await rig.Maker(Temp).MakeAsync(new Exemplar(Dir, true), new Exemplar(File_, false));
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
         Assert.True(r.Ok);
         Assert.Contains(r.Warnings, w => w.Contains("makes no change to files"));
     }
@@ -290,19 +290,19 @@ public class SpecMakerTests : TempDirTests
     public async Task BothEmpty_IsBlocked_AndNoYamlIsAsked()
     {
         var rig = new Rigs { DirAcl = "[]", FileAcl = "[]" };
-        var r = await rig.Maker(Temp).MakeAsync(new Exemplar(Dir, true), new Exemplar(File_, false));
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
         Assert.False(r.Ok);
         Assert.Contains("nothing to put in a spec", r.Problems[0]);
         Assert.DoesNotContain(rig.Runner.Calls, c => c.Args[0] == "--from-spec-json");
     }
 
     [Fact]
-    public async Task AProtectedExemplar_IsNoted()
+    public async Task AProtectedSource_IsNoted()
     {
         var rig = new Rigs();
         var inner = rig.Runner.Script;
         rig.Runner.Script = c => inner(c) is { } r && c.Args[0] == "--from-smb-descriptor" ? r with { Stdout = r.Stdout.Replace("\"inherits\"", "\"protected\"") } : inner(c);
-        var r = await rig.Maker(Temp).MakeAsync(new Exemplar(Dir, true), new Exemplar(File_, false));
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
         Assert.Contains(r.Warnings, w => w.Contains("blocks inheritance"));
     }
 
@@ -315,9 +315,9 @@ public class SpecMakerTests : TempDirTests
             : c.Args[0] == "--from-smb-descriptor" && c.Args.Contains(Dir)
                 ? new ToolResult(0, "{\"complete\":false,\"perms\":null,\"unresolved\":[\"" + Sds.Alice + "\"],\"unrepresentable\":[{\"list\":\"dacl\",\"index\":1,\"sid\":\"S-1-3-0\",\"reason\":\"creator owner\"}]}", "")
                 : new ToolResult(0, "{\"complete\":true,\"dacl_form\":\"inherits\",\"perms\":{\"acl\":[\"A:n:EVERYONE@:rxtncy\"]},\"unresolved\":[],\"unrepresentable\":[]}", "");
-        var r = await rig.Maker(Temp).MakeAsync(new Exemplar(Dir, true), new Exemplar(File_, false));
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
         Assert.False(r.Ok);
-        Assert.Contains(r.Problems, p => p == $"Folder exemplar: no account name for {Sds.Alice}");
+        Assert.Contains(r.Problems, p => p == $"Folder to copy from: no account name for {Sds.Alice}");
         Assert.Contains(r.Problems, p => p.Contains("creator owner"));
         Assert.Equal([Sds.Alice], r.Unresolved.Select(u => u.Sid).ToArray());
         Assert.DoesNotContain(rig.Runner.Calls, c => c.Args[0] == "--from-spec-json");
@@ -327,18 +327,18 @@ public class SpecMakerTests : TempDirTests
     public async Task AToolRefusal_IsShownAsItsStderr()
     {
         var rig = new Rigs { YamlFailure = "spec: rule 1: bad pattern" };
-        var r = await rig.Maker(Temp).MakeAsync(new Exemplar(Dir, true), new Exemplar(File_, false));
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
         Assert.False(r.Ok);
         Assert.Equal(["spec: rule 1: bad pattern"], r.Problems);
         Assert.False(System.IO.File.Exists(Path.Combine(r.Folder!, "spec.yaml")));
     }
 
     [Fact]
-    public async Task AnUnreadableExemplar_StopsBeforeAnyBuildSpecCall()
+    public async Task AnUnreadableSource_StopsBeforeAnyBuildSpecCall()
     {
         var rig = new Rigs();
         rig.Runner.Script = _ => new ToolResult(1, Sds.ErrorLine(Dir, "Access is denied") + "\n" + Sds.Line(File_, Sds.Raw(0x0004)) + "\n", "");
-        var r = await rig.Maker(Temp).MakeAsync(new Exemplar(Dir, true), new Exemplar(File_, false));
+        var r = await rig.Maker(Temp).MakeAsync(new CopySource(Dir, true), new CopySource(File_, false));
         Assert.False(r.Ok);
         Assert.Contains($"{Dir}: Access is denied", r.Problems);
         Assert.Single(rig.Runner.Calls);
@@ -353,7 +353,7 @@ public class SpecMakerTests : TempDirTests
     }
 }
 
-// The Explore tab's view model: the tree, the inspector, the exemplar slots and the hand-off.
+// The Explore tab's view model: the tree, the inspector, the copy-from slots and the hand-off.
 public class ExploreViewModelTests : TempDirTests
 {
     static readonly ToolPaths Tools = new("C:\\t\\permissionreset-smb.exe", "C:\\t\\build-spec.exe");
@@ -455,25 +455,25 @@ public class ExploreViewModelTests : TempDirTests
         await k.Vm.SelectAsync(root.Children[2]);                 // a.txt
         Assert.False(k.Vm.UseAsFolderCommand.CanExecute(null));
         k.Vm.UseAsFileCommand.Execute(null);
-        Assert.Equal(Root + "\\a.txt", k.Vm.FileExemplar);
+        Assert.Equal(Root + "\\a.txt", k.Vm.FileSource);
         await k.Vm.SelectAsync(root.Children[0]);                 // dept
         Assert.False(k.Vm.UseAsFileCommand.CanExecute(null));
         k.Vm.UseAsFolderCommand.Execute(null);
-        Assert.Equal(Root + "\\dept", k.Vm.FolderExemplar);
+        Assert.Equal(Root + "\\dept", k.Vm.FolderSource);
         Assert.True(k.Vm.CanMakeSpec);
     }
 
     [Fact]
-    public async Task ChangingAnExemplar_ClearsTheMadeSpec()
+    public async Task ChangingASource_ClearsTheMadeSpec()
     {
         using var temp = new TempDir2();
         var rig = new SpecMakerRig(temp.Path);
         var k = new Kit(() => rig.Maker);
-        k.Vm.FolderExemplar = rig.Dir;
-        k.Vm.FileExemplar = rig.File;
+        k.Vm.FolderSource = rig.Dir;
+        k.Vm.FileSource = rig.File;
         await k.Vm.MakeSpecCommand.ExecuteAsync(null);
         Assert.True(k.Vm.HasSpec);
-        k.Vm.FileExemplar = rig.File + "2";
+        k.Vm.FileSource = rig.File + "2";
         Assert.False(k.Vm.HasSpec);
         Assert.Empty(k.Vm.Warnings);
     }
@@ -484,8 +484,8 @@ public class ExploreViewModelTests : TempDirTests
         using var temp = new TempDir2();
         var rig = new SpecMakerRig(temp.Path, unresolvedSid: Sds.Alice);
         var k = new Kit(() => rig.Maker);
-        k.Vm.FolderExemplar = rig.Dir;
-        k.Vm.FileExemplar = rig.File;
+        k.Vm.FolderSource = rig.Dir;
+        k.Vm.FileSource = rig.File;
         await k.Vm.MakeSpecCommand.ExecuteAsync(null);
         Assert.False(k.Vm.HasSpec);
         var item = Assert.Single(k.Vm.Unresolved);
@@ -512,8 +512,8 @@ public class ExploreViewModelTests : TempDirTests
         await run.ReadyAsync();
 
         Assert.Equal("Make a spec first.", k.Vm.UseInRunBlockedReason);
-        k.Vm.FolderExemplar = rig.Dir;
-        k.Vm.FileExemplar = rig.File;
+        k.Vm.FolderSource = rig.Dir;
+        k.Vm.FileSource = rig.File;
         await k.Vm.MakeSpecCommand.ExecuteAsync(null);
         Assert.Equal("Choose the share or folder to reset.", k.Vm.UseInRunBlockedReason);
         Assert.False(k.Vm.UseInRunCommand.CanExecute(null));
@@ -545,8 +545,8 @@ public class ExploreViewModelTests : TempDirTests
         await applying;
         var before = run.Vm.SpecPath;
 
-        k.Vm.FolderExemplar = rig.Dir;
-        k.Vm.FileExemplar = rig.File;
+        k.Vm.FolderSource = rig.Dir;
+        k.Vm.FileSource = rig.File;
         await k.Vm.MakeSpecCommand.ExecuteAsync(null);
         k.Vm.TargetRoot = "\\\\srv\\target";
         await k.Vm.UseInRunCommand.ExecuteAsync(null);
@@ -561,8 +561,8 @@ public class ExploreViewModelTests : TempDirTests
     // A SpecMaker with canned tools, for the tests that need a made spec.
     sealed class SpecMakerRig
     {
-        public string Dir => "\\\\srv\\share\\exemplars\\folder";
-        public string File => "\\\\srv\\share\\exemplars\\file.txt";
+        public string Dir => "\\\\srv\\share\\source\\folder";
+        public string File => "\\\\srv\\share\\source\\file.txt";
         public SpecMaker Maker { get; }
         public string SpecPathMade { get; }
         public SpecMakerRig(string root, string? unresolvedSid = null)
@@ -643,14 +643,14 @@ public sealed class SpecMakerLiveTests : TempDirTests
     }
 
     [LiveFact]
-    public async Task RealBuildSpec_MakesASpecFromTheExemplars()
+    public async Task RealBuildSpec_MakesASpecFromCopiedPermissions()
     {
         var tools = ToolPaths.In(LiveTools.Dir!);
         const string dir = "\\\\srv\\share\\ex\\folder", file = "\\\\srv\\share\\ex\\file.txt";
         var lookup = new FakeLookup().With(Sds.Admins, "BUILTIN", "Administrators");
         var maker = new SpecMaker(new InspectFaked(new PipeToolRunner(), dir, file), tools, new SidNames(lookup),
             () => DateTime.UtcNow, Path.Combine(Temp, "specs"));
-        var r = await maker.MakeAsync(new Exemplar(dir, true), new Exemplar(file, false));
+        var r = await maker.MakeAsync(new CopySource(dir, true), new CopySource(file, false));
         Assert.True(r.Ok, string.Join("; ", r.Problems));
         var yaml = File.ReadAllText(r.SpecPath!);
         Assert.Contains("Administrators@BUILTIN", yaml);
