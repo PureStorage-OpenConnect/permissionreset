@@ -24,6 +24,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <!-- Core only: it decodes descriptors and describes ACEs. Never the Windows (write path) project;
+         a test scans the sources for the write APIs. -->
+    <ProjectReference Include="..\PermissionReset.Smb.Core\PermissionReset.Smb.Core.csproj" />
     <InternalsVisibleTo Include="PermissionReset.Smb.Gui.Tests" />
   </ItemGroup>
 </Project>

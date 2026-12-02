@@ -15,6 +15,8 @@
       <local:NullToTrueConverter x:Key="NullToTrue"/>
       <local:NullToZeroConverter x:Key="NullToZero"/>
       <local:StateToBrushConverter x:Key="StateBrush"/>
+      <local:TabToVisibilityConverter x:Key="TabVis"/>
+      <local:InverseNonEmptyToVisibilityConverter x:Key="InvNonEmpty"/>
     </ResourceDictionary>
   </Application.Resources>
 </Application>

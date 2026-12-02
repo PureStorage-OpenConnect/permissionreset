@@ -26,17 +26,28 @@ public partial class MainWindow : Window
                 Records.ScrollIntoView(Records.Items[^1]);
         };
         LogBox.TextChanged += (_, _) => LogBox.ScrollToEnd();
+        SyncTabs();
 
         // The list of earlier runs and the leave warning appear at the bottom of the left rail. When
         // what appears does not fit, the window grows to show it, as far as the screen allows; past
         // that the rail scrolls, and what was revealed is scrolled into view.
         vm.PropertyChanged += (_, e) =>
         {
+            if (e.PropertyName == nameof(MainViewModel.SelectedTab)) SyncTabs();
             if (e.PropertyName is nameof(MainViewModel.RunsOpen) or nameof(MainViewModel.LeaveWarning))
                 Dispatcher.BeginInvoke(FitRail, System.Windows.Threading.DispatcherPriority.Loaded);
         };
     }
 
+
+    void TabExplore_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 0;
+    void TabRun_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 1;
+
+    void SyncTabs()
+    {
+        TabExplore.IsChecked = vm.SelectedTab == 0;
+        TabRun.IsChecked = vm.SelectedTab == 1;
+    }
     double? heightBeforeGrowing;
     double grownHeight;
 

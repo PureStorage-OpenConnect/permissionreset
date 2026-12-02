@@ -21,9 +21,16 @@ public partial class App : Application
         var elevated = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
         var guiVersion = typeof(App).Assembly.GetName().Version!.ToString(3);
 
+        // The Explore tab reads descriptors only through the CLI's inspect and lists names with
+        // System.IO; it writes nothing. Its spec comes from build-spec.
+        var runner = new PipeToolRunner();
+        var sids = new SidNames(new WindowsAccountLookup());
+        var explore = new ExploreViewModel(new FileSystemLister(), new Inspector(runner, tools), sids,
+            () => new SpecMaker(runner, tools, sids, () => DateTime.UtcNow, SpecMaker.DefaultRoot()));
+
         var vm = new MainViewModel(new CmdProcessHost(), tools,
             () => RunFolder.Create(RunFolder.DefaultRoot(), DateTime.UtcNow),
-            elevated, id.Name, guiVersion, ToolVersion.ReadAsync);
+            elevated, id.Name, guiVersion, ToolVersion.ReadAsync, explore);
         var window = new MainWindow(vm);
         MainWindow = window;
         window.Show();

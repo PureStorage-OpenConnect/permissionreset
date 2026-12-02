@@ -131,4 +131,29 @@
     <Setter Property="TextWrapping" Value="Wrap"/>
     <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
   </Style>
+
+  <!-- A tab header: a radio button drawn as a tab, the checked one underlined with the accent. -->
+  <Style x:Key="TabButton" TargetType="RadioButton">
+    <Setter Property="Foreground" Value="{StaticResource Text.Secondary}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Margin" Value="0,0,18,0"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Border x:Name="bar" BorderThickness="0,0,0,3" BorderBrush="Transparent" Padding="2,6,2,6" Background="Transparent">
+            <ContentPresenter VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="bar" Property="BorderBrush" Value="{StaticResource Accent.Fill}"/>
+              <Setter Property="Foreground" Value="{StaticResource Text.Primary}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="bar" Property="Background" Value="{StaticResource Surface.Selected}"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 </ResourceDictionary>

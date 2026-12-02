@@ -18,7 +18,7 @@
   paths are guarded with `OperatingSystem.IsWindows()` and `[SupportedOSPlatform("windows")]`.
 - `src/PermissionReset.Smb/` — the `permissionreset-smb` CLI: option parsing, run control, record
   writing, and `Win32DescriptorReader`, the `IDescriptorReader` the tests replace with a fake.
-- `src/PermissionReset.Smb.Gui/` — `permissionreset-smb-gui`, the thin WPF DACL run console (net10.0-windows, own solution `PermissionResetSmb.Gui.sln`, tests in `tests/PermissionReset.Smb.Gui.Tests`; `docs/smb-gui-console.md`). It only spawns the CLI and `build-spec` and tails the files they write: it references no other project, parses no YAML and writes no ACL. Keep it that way; spec and ACL meaning stay in Go and the CLI.
+- `src/PermissionReset.Smb.Gui/` — `permissionreset-smb-gui`, the thin WPF DACL run console (net10.0-windows, own solution `PermissionResetSmb.Gui.sln`, tests in `tests/PermissionReset.Smb.Gui.Tests`; `docs/smb-gui-console.md`). It spawns the CLI and `build-spec` and tails the files they write, and has a "Copy permissions from…" tab (Explore, then `build-spec` makes the spec). It references **Core only** (never `PermissionReset.Smb.Windows` or the write path), reads descriptors only through `permissionreset-smb inspect`, parses no YAML and writes no ACL; `GuiNeverWritesTests` scans its sources for write APIs. Keep it that way; spec and ACL meaning stay in Go and the CLI.
 - `release/pack.ps1` — builds, packs and smoke-checks the release zip and `SHA256SUMS`; run by the
   `smb-windows` CI job and by `.github/workflows/release-smb.yml` on `smb-v*` tags (draft only).
   The exe is reproducible: keep the SDK pinned exactly in `global.json`, and keep the publish on
