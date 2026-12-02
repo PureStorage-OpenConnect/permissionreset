@@ -106,11 +106,13 @@ public sealed class CheckCliTests : IDisposable
     public void AnOkRecordLineIsByteIdenticalToBeforeTheField()
     {
         var (_, o, _) = Run(RightTree(), null, "check", PlanFile(Usual), "R");
-        var lines = o.Trim().Split('\n').Order(StringComparer.Ordinal).ToArray();
+        var lines = o.Trim().Split('\n').Select(l => l.TrimEnd('\r')).Order(StringComparer.Ordinal).ToArray();
+        // The child path is joined with the OS separator, JSON-escaped ("R\\f.txt" on Windows).
+        var file = JsonSerializer.Serialize(Path.Combine("R", "f.txt"));
         Assert.Equal(
             [
                 "{\"path\":\"R\",\"is_dir\":true,\"rule\":\"rule[0]\",\"form\":\"protected\",\"outcome\":\"ok\"}",
-                "{\"path\":\"R/f.txt\",\"is_dir\":false,\"rule\":\"rule[1]\",\"form\":\"inherits\",\"outcome\":\"ok\"}",
+                "{\"path\":" + file + ",\"is_dir\":false,\"rule\":\"rule[1]\",\"form\":\"inherits\",\"outcome\":\"ok\"}",
             ], lines);
     }
 
