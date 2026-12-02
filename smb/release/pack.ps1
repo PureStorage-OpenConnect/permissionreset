@@ -119,7 +119,7 @@ try {
     # to run a step when the CLI's version differs from its own.
     & $dotnetExe publish 'src/PermissionReset.Smb.Gui/PermissionReset.Smb.Gui.csproj' `
         -c Release --nologo -nodeReuse:false `
-        -p:UseSharedCompilation=false -p:Version=$Version `
+        -p:UseSharedCompilation=false -p:DebugType=embedded -p:Version=$Version `
         -p:ContinuousIntegrationBuild=true -p:EnableSourceLink=false `
         -o $guiStage
     if ($LASTEXITCODE -ne 0) { throw "pack: dotnet publish (gui) exited $LASTEXITCODE" }
