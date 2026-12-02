@@ -154,6 +154,13 @@ public static class AceDescriber
             : $"{type};{f};(not decoded)";
     }
 
+    // The wanted-half overload (dacl_change entries): an Ace is always decoded, so this adapts it
+    // to the AceView form and prints through the one formatter above, keeping the CLI's and the
+    // GUI's ACE strings identical.
+    public static string Sddl(Ace ace) =>
+        Sddl(new AceView(ace.Type switch { AceTypes.Allow => "Allow", AceTypes.Deny => "Deny", _ => "Audit" },
+            (byte)ace.Type, ace.Flags, AceView.DescribeFlags(ace.Flags), ace.Mask, ace.Sid, null));
+
     static readonly Dictionary<string, string> WellKnown = new()
     {
         ["S-1-1-0"] = "Everyone",

@@ -70,6 +70,24 @@ stored form the reset wants (`inherits`, `explicit_plus_inherits` or `protected`
 DACL, owner and group, and writes one JSON record per object: `ok`, `write` (the object needs its own write),
 `follows` (it differs only because an ancestor will be written, after which the array re-derives
 it), `keep` (its rule has no `acl:`), `excluded`, `reparse` or `error`. A summary goes to stderr.
+A record whose DACL differs carries `dacl_change`, how the stored DACL becomes the desired one
+(`apply`'s `written` record states the change planned before the write, not the after-image):
+`{"protected": {"from": bool, "to": bool}, "entries": [{"op": "keep"|"remove"|"add", "index": n,
+"ace": "<SDDL ACE string>", "inherited": bool}]}`, where `protected.from` is the stored protected
+flag and `protected.to` the desired one, `ace` the SDDL string the ace describer prints,
+`inherited` the ACE's ID flag. The entries are the wanted ACEs in wanted order (`keep` or `add`,
+`index` the wanted position), then the removed stored ACEs in stored order (`remove`, `index` the
+stored position). The matching rule: walk the wanted list in order; a wanted ACE is `keep` when an
+equal ACE (same type, flags, mask and SID) exists unused in the stored DACL — take the first unused
+match — otherwise `add`; every stored ACE left unused is `remove`. A stored DACL that holds
+the wanted ACEs in another order shows every
+entry as `keep`: `keep` says the ACE is already there, not that it is in place, and `detail` names
+the first position that differs. Only `write` records carry it
+(`ok`, `follows`, `keep`, `excluded`, `reparse` and pre-read `error` records have none), and with a
+schema 3 plan it describes the DACL part only and appears only when `dacl_outcome` is `write` — a
+record whose SACL alone differs has none. On `apply` the matching records are `written`, `stopped`
+or an error past the compare, and the records file keeps `dacl_change` while it still strips
+`before` and `after`.
 The per-object records go to the run's **record file**, never stdout: with `--state-dir`, `records.jsonl`
 in it; otherwise `permissionreset-smb-check-records-<UTC timestamp>.jsonl` in the current
 directory, or `PATH` with `--records PATH` (`--records` is not valid with `--state-dir`, and

@@ -786,4 +786,62 @@ public class CheckerTests
         Assert.Equal(objs.Count, recs.Select(r => r.Path).Distinct().Count());
         Assert.Equal(objs.Count, s.Count(Outcome.Ok));
     }
+
+    // ---- dacl_change (smb/README.md, check; Desired.Change) ---------------------------------------
+
+    [Fact]
+    public void AWriteRecordCarriesTheDaclChange()
+    {
+        // The root stores one foreign fd ACE where the reset wants the two usual ones.
+        var tree = new FakeTree(new() { [""] = new(true, [A(OI | CI, Other)], true) });
+        var r = At(Run(Usual, tree).Records, "");
+        Assert.Equal(Outcome.Write, r.Outcome);
+        var c = Assert.IsType<DaclChange>(r.DaclChange);
+        Assert.Equal((true, true), (c.Protection.From, c.Protection.To));
+        Assert.Equal(
+            [
+                (DaclChangeEntry.Add, 0, "A;OICI;0x1200a9;;;S-1-5-21-1-2-3-1001", false),
+                (DaclChangeEntry.Add, 1, "A;OICI;0x1f01ff;;;S-1-5-21-1-2-3-1002", false),
+                (DaclChangeEntry.Remove, 0, "A;OICI;0x1200a9;;;S-1-5-21-1-2-3-1003", false),
+            ],
+            c.Entries.Select(e => (e.Op, e.Index, e.Ace, e.Inherited)).ToArray());
+    }
+
+    [Fact]
+    public void OkKeepExcludedReparseAndUnreadableRecordsCarryNoDaclChange()
+    {
+        var plan = MakePlan(Rule("rule[0]", "directory", "keep*", null), Rule("rule[1]", "directory", "", DirWant),
+            Rule("rule[2]", "file", "", FileWant));
+        var tree = new FakeTree(new()
+        {
+            [""] = new(true, DirWant, true),                       // ok
+            ["ok.txt"] = new(false, FileInherited, false),         // ok
+            ["keepme"] = new(true, [A(OI | CI, Other)], true),     // keep
+            ["skip"] = new(true, DirWant, true),                   // excluded
+            ["link"] = new(true, DirWant, true, Reparse: true),    // reparse
+            ["bad.txt"] = new(false, FileInherited, false),        // error before the read
+        });
+        tree.ReadFails.Add("bad.txt");
+        var recs = Run(plan, tree).Records;
+        Assert.Equal([Outcome.Ok, Outcome.Error, Outcome.Keep, Outcome.Reparse, Outcome.Ok, Outcome.Excluded],
+            recs.OrderBy(r => r.Path, StringComparer.Ordinal).Select(r => r.Outcome).ToArray());
+        Assert.All(recs, r => Assert.Null(r.DaclChange));
+    }
+
+    [Fact]
+    public void AFollowsRecordCarriesNoDaclChange()
+    {
+        var old = new[] { A(OI | CI, Other) };
+        var tree = new FakeTree(new()
+        {
+            [""] = new(true, old, true),
+            ["a"] = new(true, [A(ID | OI | CI, Other)], false),
+        });
+        var recs = Run(Usual, tree).Records;
+        Assert.Equal(Outcome.Write, At(recs, "").Outcome);
+        Assert.NotNull(At(recs, "").DaclChange);
+        var f = At(recs, "a");
+        Assert.Equal(Outcome.Follows, f.Outcome);
+        Assert.Null(f.DaclChange);
+    }
 }
