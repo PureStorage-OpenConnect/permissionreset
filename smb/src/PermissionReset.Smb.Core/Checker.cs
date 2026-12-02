@@ -64,10 +64,14 @@ public enum Outcome { Ok, Write, Follows, Written, Stopped, Keep, Excluded, Repa
 // combinations like "sacl,dacl", smb/DESIGN-sacl-write.md 4.2), Before and After are the raw
 // descriptors, base64, around a write. SaclForm is the desired SACL form, DaclOutcome and
 // SaclOutcome the two part verdicts (saclMode only, 4.6; a wholly excluded, reparse or failed
-// object has no parts). Only in saclMode do records carry the SACL fields.
+// object has no parts). Only in saclMode do records carry the SACL fields. DaclChange is the
+// dacl_change field (smb/README.md, check; Desired.Change): how the stored DACL becomes the
+// desired one, set only on a record whose DACL differs (a single-part write, written, stopped or
+// post-read error; a two-part write or written DACL part) and omitted otherwise.
 public sealed record CheckRecord(string Path, bool IsDir, string? Rule, Form? Form, Outcome Outcome, string? Detail,
     string? Parts = null, string? Before = null, string? After = null,
-    Form? SaclForm = null, Outcome? DaclOutcome = null, Outcome? SaclOutcome = null);
+    Form? SaclForm = null, Outcome? DaclOutcome = null, Outcome? SaclOutcome = null,
+    DaclChange? DaclChange = null);
 
 public sealed class CheckSummary
 {
@@ -635,6 +639,10 @@ public sealed class Checker
         Desired? daclDesired = null;
         string? daclDiff = null, diff, g1Dacl = null;
         bool daclNeedsWrite = false;
+        // daclChange is the compare's DACL difference as a dacl_change field (Desired.Change):
+        // stored before any write against the desired, so apply's written record carries the
+        // planned change, not the after-image.
+        DaclChange? daclChange = null;
         if (wanted is null)
         {
             // No acl: here. The DACL is left alone, but a named owner or group is still the
@@ -651,6 +659,7 @@ public sealed class Checker
             daclDesired = DesiredFor(wanted, inherited, parent is null);
             dacForm = daclDesired.Form;
             daclDiff = daclDesired.Matches(stored.Dacl, storedProtected);
+            if (daclDiff is not null) daclChange = daclDesired.Change(stored.Dacl, storedProtected);
             diff = daclDiff ?? og;
             bool follows = stored.Dacl is not null && Follows(daclDesired, storedAces, storedProtected, parentPropagates);
             if (diff is null) { dacOutcome = Outcome.Ok; dacDetail = null; }
@@ -708,14 +717,27 @@ public sealed class Checker
                 saclDesired = SaclModel.DesiredForSacl(wantedSacl, inheritedSacl, parent is null, opt.RootSaclProtected);
         }
 
+        // dacl_change rides the records whose DACL differs: a write or written DACL part (a
+        // two-part record whose SACL alone differs has no DACL part to describe), and on a
+        // single-part record a stopped or post-read error too. An ok, follows, keep, excluded or
+        // reparse record has none. It is CLI-owned: the GUI shows it and computes nothing.
+        DaclChange? ChangeFor(Outcome dac)
+        {
+            if (daclChange is null) return null;
+            if (dac is Outcome.Write or Outcome.Written) return daclChange;
+            if (sp is null && dac is Outcome.Stopped or Outcome.Error) return daclChange;
+            return null;
+        }
+
         // The record carries the two part verdicts in saclMode, and is byte-identical to phase 2
         // otherwise.
         CheckRecord Rec(Outcome outcome, string? detail, string? parts = null, string? before = null, string? after = null,
             Outcome? dacOut = null, Outcome? sacOut = null) =>
             sp is null
-                ? new CheckRecord(rel, isDir, rule.Label, dacForm, outcome, detail, parts, before, after)
+                ? new CheckRecord(rel, isDir, rule.Label, dacForm, outcome, detail, parts, before, after,
+                    DaclChange: ChangeFor(outcome))
                 : new CheckRecord(rel, isDir, rule.Label, dacForm, outcome, detail, parts, before, after,
-                    sp.Form, dacOut ?? dacOutcome, sacOut ?? sp.Outcome);
+                    sp.Form, dacOut ?? dacOutcome, sacOut ?? sp.Outcome, ChangeFor(dacOut ?? dacOutcome));
 
         static string? Both(string? d, string? s) => (d, s) switch
         {
@@ -838,9 +860,11 @@ public sealed class Checker
                     if (w.Error is not null)
                     {
                         if (w.Guard) Stop(summary, w.Error);
-                        return Fail(new CheckRecord(rel, isDir, rule.Label, daclDesired!.Form, Outcome.Error, w.Error, w.Parts, w.Before, w.After));
+                        return Fail(new CheckRecord(rel, isDir, rule.Label, daclDesired!.Form, Outcome.Error, w.Error, w.Parts, w.Before, w.After,
+                            DaclChange: ChangeFor(Outcome.Error)));
                     }
-                    emit(new CheckRecord(rel, isDir, rule.Label, daclDesired!.Form, Outcome.Written, diff, w.Parts, w.Before, w.After));
+                    emit(new CheckRecord(rel, isDir, rule.Label, daclDesired!.Form, Outcome.Written, diff, w.Parts, w.Before, w.After,
+                        DaclChange: ChangeFor(Outcome.Written)));
                     done?.Invoke(true);
                     return isDir ? BuildNode(daclWritten: true, saclWritten: false) : null;
                 }

@@ -89,6 +89,31 @@ public sealed class CheckCliTests : IDisposable
         Assert.Equal(0, Run(RightTree(), null, "check", "--validate", plan, "R").Code);
     }
 
+    // dacl_change (smb/README.md, check): a write record carries the exact change; a record whose
+    // DACL matches carries no key and its line is byte-identical to before the field existed.
+    [Fact]
+    public void AWriteRecordLineCarriesTheDaclChangeJson()
+    {
+        var (_, o, _) = Run(WrongTree(), null, "check", PlanFile(Usual), "R");
+        var line = o.Trim().Split('\n').Single(l => l.Contains("\"outcome\":\"write\""));
+        Assert.Contains("\"dacl_change\":{\"protected\":{\"from\":true,\"to\":true},\"entries\":[" +
+            "{\"op\":\"add\",\"index\":0,\"ace\":\"A;OICI;0x1200a9;;;S-1-5-21-1-2-3-1001\",\"inherited\":false}," +
+            "{\"op\":\"add\",\"index\":1,\"ace\":\"A;OICI;0x1f01ff;;;S-1-5-21-1-2-3-1002\",\"inherited\":false}," +
+            "{\"op\":\"remove\",\"index\":0,\"ace\":\"A;OICI;0x1200a9;;;S-1-5-21-9-9-9-9\",\"inherited\":false}]}", line);
+    }
+
+    [Fact]
+    public void AnOkRecordLineIsByteIdenticalToBeforeTheField()
+    {
+        var (_, o, _) = Run(RightTree(), null, "check", PlanFile(Usual), "R");
+        var lines = o.Trim().Split('\n').Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(
+            [
+                "{\"path\":\"R\",\"is_dir\":true,\"rule\":\"rule[0]\",\"form\":\"protected\",\"outcome\":\"ok\"}",
+                "{\"path\":\"R/f.txt\",\"is_dir\":false,\"rule\":\"rule[1]\",\"form\":\"inherits\",\"outcome\":\"ok\"}",
+            ], lines);
+    }
+
     [Fact]
     public void AReadErrorExitsOne()
     {

@@ -121,6 +121,64 @@ public class SaclWalkTests
         Assert.Equal(1, s.Count(Outcome.Write));               // the root's SACL, nothing else
     }
 
+    // ---- dacl_change on two-part records (smb/README.md, check) ------------------------------------
+
+    [Fact]
+    public void ATwoPartRecordWhoseSaclAloneDiffersCarriesNoDaclChange()
+    {
+        // The root is a write on its SACL part only; its record has no DACL part difference to
+        // describe, whatever its merged outcome is.
+        var (recs, _) = Check(AuditedPlan(), NeverAudited());
+        var root = At(recs, "");
+        Assert.Equal(Outcome.Write, root.Outcome);
+        Assert.Equal(Outcome.Ok, root.DaclOutcome);
+        Assert.Equal(Outcome.Write, root.SaclOutcome);
+        Assert.Null(root.DaclChange);
+        Assert.All(recs, r => Assert.Null(r.DaclChange));
+    }
+
+    [Fact]
+    public void ATwoPartRecordWhoseDaclDiffersCarriesTheDaclPartChange()
+    {
+        var (recs, _) = Check(AuditedPlan(), TwoPartTree());
+        var x = At(recs, "x.txt");
+        Assert.Equal(Outcome.Write, x.Outcome);
+        Assert.Equal(Outcome.Write, x.DaclOutcome);
+        var c = Assert.IsType<DaclChange>(x.DaclChange);
+        Assert.Equal((false, false), (c.Protection.From, c.Protection.To));
+        Assert.Equal(
+            [
+                (DaclChangeEntry.Add, 0, "A;ID;0x1200a9;;;S-1-5-21-1-2-3-1001", true),
+                (DaclChangeEntry.Add, 1, "A;ID;0x1f01ff;;;S-1-5-21-1-2-3-1002", true),
+                (DaclChangeEntry.Remove, 0, "A;;0x1200a9;;;S-1-5-21-1-2-3-1003", false),
+            ],
+            c.Entries.Select(e => (e.Op, e.Index, e.Ace, e.Inherited)).ToArray());
+    }
+
+    [Fact]
+    public void AnApplyWrittenTwoPartRecordCarriesThePlannedDaclChange()
+    {
+        var (recs, _) = Apply(AuditedPlan(), TwoPartTree());
+        var x = At(recs, "x.txt");
+        Assert.Equal(Outcome.Written, x.DaclOutcome);
+        var c = Assert.IsType<DaclChange>(x.DaclChange);
+        // The planned change: stored-before vs desired, not the after-image (the after-image
+        // holds the desired DACL, so it would be all keeps).
+        Assert.Equal((false, false), (c.Protection.From, c.Protection.To));
+        Assert.Contains(c.Entries, e => e.Op == DaclChangeEntry.Add && e.Ace == "A;ID;0x1200a9;;;S-1-5-21-1-2-3-1001");
+        Assert.Contains(c.Entries, e => e.Op == DaclChangeEntry.Remove && e.Ace == "A;;0x1200a9;;;S-1-5-21-1-2-3-1003");
+    }
+
+    [Fact]
+    public void AnApplyWrittenRecordWhoseSaclAloneDiffersCarriesNoDaclChange()
+    {
+        var (recs, _) = Apply(AuditedPlan(), NeverAudited());
+        var root = At(recs, "");
+        Assert.Equal(Outcome.Written, root.Outcome);
+        Assert.Equal(Outcome.Written, root.SaclOutcome);
+        Assert.Null(root.DaclChange);
+    }
+
     [Fact]
     public void ApplyWritesTheParentSaclOnceAndChildrenReadOk()
     {

@@ -1,5 +1,22 @@
 namespace PermissionReset.Smb.Core;
 
+using System.Text.Json.Serialization;
+
+// DaclChange is the dacl_change record field (smb/README.md, check; docs/plan-smb-gui.md, open
+// question 14): how an object's stored DACL becomes the desired one, computed once in Core so the
+// CLI and the GUI show the same thing and the GUI computes nothing. Protection is the protected
+// flag's move (stored to desired); Entries in wanted order are the wanted ACEs kept or added
+// (index in the wanted list), followed by the removed stored ACEs in stored order (index in the
+// stored DACL). A record carries it only when its DACL differs; Desired.Change builds it.
+public sealed record DaclChange([property: JsonPropertyName("protected")] DaclProtection Protection, IReadOnlyList<DaclChangeEntry> Entries);
+
+public sealed record DaclProtection(bool From, bool To);
+
+public sealed record DaclChangeEntry(string Op, int Index, string Ace, bool Inherited)
+{
+    public const string Keep = "keep", Remove = "remove", Add = "add";
+}
+
 // Ace is one simple ACE (allow, deny or audit: type, flags, mask, SID), the unit the write path
 // compares and computes with. Object, callback and other ACE types have no Ace form; an ACL that
 // holds one can only be compared as "differs" (see FromView).
@@ -120,5 +137,34 @@ public sealed record Desired(Form Form, IReadOnlyList<Ace> Aces, bool Protected)
             if (a.Value != Aces[i]) return $"ACE {i} is {a.Value}, want {Aces[i]}";
         }
         return null;
+    }
+
+    // Change is the dacl_change field for an object whose stored DACL differs from this desired
+    // one: null when Matches says they match. Matching rule: walk the wanted list in order; a
+    // wanted ACE is `keep` when an equal ACE (same type, flags, mask and SID — the equality
+    // Matches uses per position) exists in the stored DACL and has not already been used, taking
+    // the first unused match; otherwise it is `add`. Every stored ACE left unused is `remove`. A
+    // stored ACE this code does not model never matches, so it always ends up `remove`. `ace` is
+    // the SDDL string AceDescriber.Sddl prints, so the field and the GUI describe the same entry;
+    // `inherited` is the ACE's ID flag.
+    public DaclChange? Change(AclView? stored, bool storedProtected)
+    {
+        if (Matches(stored, storedProtected) is null) return null;
+        var storedAces = stored?.Aces ?? (IReadOnlyList<AceView>)[];
+        var used = new bool[storedAces.Count];
+        var entries = new List<DaclChangeEntry>();
+        for (int i = 0; i < Aces.Count; i++)
+        {
+            var w = Aces[i];
+            int match = -1;
+            for (int j = 0; j < storedAces.Count; j++)
+                if (!used[j] && Ace.FromView(storedAces[j]) is Ace s && s == w) { match = j; break; }
+            entries.Add(new DaclChangeEntry(match >= 0 ? DaclChangeEntry.Keep : DaclChangeEntry.Add, i, AceDescriber.Sddl(w), w.Inherited));
+            if (match >= 0) used[match] = true;
+        }
+        for (int j = 0; j < storedAces.Count; j++)
+            if (!used[j])
+                entries.Add(new DaclChangeEntry(DaclChangeEntry.Remove, j, AceDescriber.Sddl(storedAces[j]), storedAces[j].Inherited));
+        return new DaclChange(new DaclProtection(storedProtected, Protected), entries);
     }
 }

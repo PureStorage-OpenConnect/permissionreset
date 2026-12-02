@@ -102,6 +102,29 @@ public sealed class ApplyCliTests : IDisposable
     }
 
     [Fact]
+    public void TheApplyRecordsFileKeepsDaclChangeWhileBeforeAndAfterStayStripped()
+    {
+        // The records file is the stripped view (raw descriptors live in the evidence only), but
+        // dacl_change is not stripped: it is the field the GUI reads.
+        var recs = Temp("records");
+        var tree = new FakeTree(new()
+        {
+            [""] = new(true, [A(AceFlags.ObjectInherit | AceFlags.ContainerInherit, "S-1-5-21-9-9-9-9")], true),
+            ["f.txt"] = new(false, [A(AceFlags.Inherited, "S-1-5-21-9-9-9-9")], false),
+        });
+        var r = Run(tree, "apply", "--records", recs, "--evidence-dir", Temp("ev"), PlanFile(Usual), "R");
+        Assert.Equal(0, r.Code);
+        var lines = File.ReadAllLines(recs);
+        var written = lines.Single(l => l.Contains("\"outcome\":\"written\""));
+        Assert.Contains("\"dacl_change\":", written);
+        Assert.Contains("\"op\":\"remove\"", written);
+        Assert.DoesNotContain("\"before\"", written);
+        Assert.DoesNotContain("\"after\"", written);
+        var ok = lines.Single(l => l.Contains("\"outcome\":\"ok\""));
+        Assert.DoesNotContain("\"dacl_change\"", ok);
+    }
+
+    [Fact]
     public void APlanThatSetsAnOwnerEnablesRestoreAndPrintsThePrincipalTable()
     {
         var plan = Usual with { Rules = [.. Usual.Rules.Select(r => r.Match.Type == "file" ? r with { Owner = "owner@example.net" } : r)] };
