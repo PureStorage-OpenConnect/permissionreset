@@ -1093,7 +1093,7 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
       next to `Matches`, and it is tested with the `Checker` table tests.
     - The record size grows only for objects that differ; `ok` records stay as they are. The GUI
       panel shows the form only until the field lands.
-      **Built in `smb/dacl-change`; see [smb/README.md](../smb/README.md) (`check`).**
+      **Built: the CLI writes `dacl_change`; see [smb/README.md](../smb/README.md) (`check`).**
 15. Brand (12): may Pure Sans be embedded in the exe and committed to a public repository; is
     Segoe UI acceptable for a native Windows app; do the brand UI rules apply to internal and field
     engineering tools. Asked 2026-12-01; no answer yet.

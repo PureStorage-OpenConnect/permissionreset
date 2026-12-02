@@ -79,7 +79,10 @@ flag and `protected.to` the desired one, `ace` the SDDL string the ace describer
 `index` the wanted position), then the removed stored ACEs in stored order (`remove`, `index` the
 stored position). The matching rule: walk the wanted list in order; a wanted ACE is `keep` when an
 equal ACE (same type, flags, mask and SID) exists unused in the stored DACL — take the first unused
-match — otherwise `add`; every stored ACE left unused is `remove`. Only `write` records carry it
+match — otherwise `add`; every stored ACE left unused is `remove`. A stored DACL that holds
+the wanted ACEs in another order shows every
+entry as `keep`: `keep` says the ACE is already there, not that it is in place, and `detail` names
+the first position that differs. Only `write` records carry it
 (`ok`, `follows`, `keep`, `excluded`, `reparse` and pre-read `error` records have none), and with a
 schema 3 plan it describes the DACL part only and appears only when `dacl_outcome` is `write` — a
 record whose SACL alone differs has none. On `apply` the matching records are `written`, `stopped`
