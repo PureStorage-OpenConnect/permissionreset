@@ -7,9 +7,11 @@ using PermissionReset.Smb.Gui.Services;
 
 namespace PermissionReset.Smb.Gui.ViewModels;
 
-public sealed partial class OutcomeTile(string name, bool alwaysShown) : ObservableObject
+public sealed partial class OutcomeTile(string name, string label, bool alwaysShown) : ObservableObject
 {
+    // The CLI's outcome name (the tile's identity) and the plain name the screen shows.
     public string Name { get; } = name;
+    public string Label { get; } = label;
     public bool AlwaysShown { get; } = alwaysShown;
 
     [ObservableProperty] long count;
@@ -34,9 +36,10 @@ public sealed partial class LiveRunViewModel : ObservableObject
     static readonly string[] WriteAndError = ["write", "written", "error", "stopped"];
     // Outcome names are the CLI's (Outcome enum, snake_case). Written and stopped appear only once
     // they happen; the rest are always on screen so a zero is visible as a zero.
-    static readonly (string Name, bool Always)[] TileOrder =
-        [("ok", true), ("write", true), ("follows", true), ("written", false), ("stopped", false),
-         ("keep", true), ("excluded", true), ("reparse", true), ("error", true)];
+    static readonly (string Name, string Label, bool Always)[] TileOrder =
+        [("ok", "Already right", true), ("write", "Would write", true), ("follows", "Follows a parent", true),
+         ("written", "Written", false), ("stopped", "Stopped", false), ("keep", "Kept as is", true),
+         ("excluded", "Skipped", true), ("reparse", "Not followed", true), ("error", "Errors", true)];
 
     readonly Queue<RecordRow> ring = new();
     readonly Queue<string> logLines = new();
@@ -49,7 +52,7 @@ public sealed partial class LiveRunViewModel : ObservableObject
 
     public LiveRunViewModel()
     {
-        foreach (var (name, always) in TileOrder) Tiles.Add(new OutcomeTile(name, always));
+        foreach (var (name, label, always) in TileOrder) Tiles.Add(new OutcomeTile(name, label, always));
     }
 
     public ObservableCollection<RecordRow> Rows { get; } = [];
@@ -152,7 +155,7 @@ public sealed partial class LiveRunViewModel : ObservableObject
             {
                 Progress = Math.Min(1.0, (double)s.Objects / s.PreviousTotal.Value);
                 ProgressText = string.Create(CultureInfo.InvariantCulture,
-                    $"{Progress * 100:0}% of the previous run's {s.PreviousTotal.Value:N0}");
+                    $"{Progress * 100:0}% · from the previous check of this plan on this target ({s.PreviousTotal.Value:N0} objects)");
             }
             else
             {

@@ -19,6 +19,8 @@ public sealed partial class StepViewModel(StepKind kind, int number, string titl
     public string Title { get; } = title;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(StateLabel))] StepState state = StepState.Pending;
+    // The stepper's one-line state ("Running · writes nothing"), kept by the run view.
+    [ObservableProperty] string line = "";
     [ObservableProperty] int? exitCode;
     [ObservableProperty] string note = "";
     // The exact command the step started, or will start (Display of the CommandLine).
@@ -84,8 +86,8 @@ public sealed partial class MainViewModel : ObservableObject
         this.cliVersion = cliVersion;
         Explore = explore;
         explore?.SetHandoff(UseSpecFromExploreAsync);
-        Steps = [new(StepKind.Plan, 1, "Build plan"), new(StepKind.Check, 2, "Check (dry run)"),
-                 new(StepKind.Apply, 3, "Apply"), new(StepKind.Validate, 4, "Validate")];
+        Steps = [new(StepKind.Plan, 1, "Plan"), new(StepKind.Check, 2, "Check"),
+                 new(StepKind.Apply, 3, "Review and apply"), new(StepKind.Validate, 4, "Validate")];
         BuildPlanCommand = new AsyncRelayCommand(BuildPlanAsync, () => CanBuildPlan);
         CheckCommand = new AsyncRelayCommand(CheckAsync, () => CanCheck);
         ApplyCommand = new AsyncRelayCommand(ApplyAsync, () => CanApply);
@@ -98,6 +100,7 @@ public sealed partial class MainViewModel : ObservableObject
         ToggleRunsCommand = new RelayCommand(ToggleRuns);
         ConfirmLeaveCommand = new AsyncRelayCommand(ConfirmLeaveAsync);
         StayCommand = new RelayCommand(StayHere);
+        InitRunView();
     }
 
     public IAsyncRelayCommand OpenRunCommand { get; }
@@ -108,11 +111,12 @@ public sealed partial class MainViewModel : ObservableObject
 
     // The "Copy permissions from…" tab (null in tests that only drive the run console).
     public ExploreViewModel? Explore { get; }
-    // 0 = Copy permissions from…, 1 = Run console.
+    // 0 = Copy permissions from…, 1 = Run, 2 = Results.
     [ObservableProperty] int selectedTab;
 
     public ObservableCollection<StepViewModel> Steps { get; }
     public LiveRunViewModel Live { get; } = new();
+    public ResultsViewModel Results { get; } = new();
     public ObservableCollection<string> Banners { get; } = [];
 
     public IAsyncRelayCommand BuildPlanCommand { get; }
@@ -231,6 +235,7 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(CanOpenRun));
         OnPropertyChanged(nameof(ApplyBlockedReason));
         OnPropertyChanged(nameof(HasRunningProcess));
+        NotifyRunView();
         BuildPlanCommand.NotifyCanExecuteChanged();
         CheckCommand.NotifyCanExecuteChanged();
         ApplyCommand.NotifyCanExecuteChanged();

@@ -23,7 +23,7 @@ public sealed class LiveRunViewModelTests : TempDirTests
         Assert.Equal(40, live.RatePerSec);
         Assert.Equal(90, live.Tiles.Single(t => t.Name == "write").Count);
         Assert.Equal(0.5, live.Progress);
-        Assert.Equal("50% of the previous run's 1,000", live.ProgressText);
+        Assert.Equal("50% · from the previous check of this plan on this target (1,000 objects)", live.ProgressText);
         Assert.Equal("d\\x", live.NowIn);
     }
 

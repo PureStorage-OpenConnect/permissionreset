@@ -85,12 +85,14 @@ public sealed partial class MainViewModel
         CheckResult = null;
         ConfirmText = "";
         await RunStateDirStepAsync(step, commands.Check(folder.Plan, Root, checkPaths.Dir), checkPaths);
-        FinishCheck(step);
+        await FinishCheckAsync(step);
     }
 
-    void FinishCheck(StepViewModel step)
+    async Task FinishCheckAsync(StepViewModel step)
     {
         CheckResult = ReadResult(checkPaths!.Dir);
+        // Every record of the check goes to the Results view, not a tail.
+        await Results.LoadAsync(System.IO.Path.Combine(checkPaths.Dir, "records.jsonl"));
         if (step.State == StepState.Succeeded && CheckResult is { } r) step.Note = r.Text;
         else if (step.State == StepState.Failed)
             step.Note = $"The check exited {step.ExitCode}; it did not finish cleanly.{Said(checkPaths!.Log)} The CLI OUTPUT pane (bottom right) has the full text. Run it again.";
@@ -158,7 +160,7 @@ public sealed partial class MainViewModel
             {
                 var paths = checkPaths!;
                 await RunStateDirStepAsync(step, commands.Check(folder.Plan, Root, paths.Dir, resume: true), paths with { Log = folder.ResumeLog(paths.Dir) });
-                FinishCheck(step);
+                await FinishCheckAsync(step);
                 break;
             }
             case StepKind.Apply:
@@ -208,6 +210,7 @@ public sealed partial class MainViewModel
         step.Note = "";
         IsBusy = true;
         killRequested = false;
+        pauseRequested = false;
         try { running = host.Start(cmd, stdout, stderr); }
         catch (InvalidOperationException e)
         {
@@ -228,6 +231,8 @@ public sealed partial class MainViewModel
         Live.End();
         folder?.Journal("end", JournalName(step.Kind), running.Id, exit, killRequested);
         running = null;
+        var paused = pauseRequested;
+        pauseRequested = false;
         step.ExitCode = exit;
         if (killRequested)
         {
@@ -235,6 +240,14 @@ public sealed partial class MainViewModel
             IsBusy = false;
             step.State = StepState.Stopped;
             step.Note = "Force stopped. Resume continues from the CLI's checkpoint and repeats the work since it.";
+            resumable = step;
+        }
+        else if (paused && exit == 3 && step.Kind is StepKind.Check or StepKind.Validate)
+        {
+            // A clean stop the operator asked for through the STOP file: resumable, nothing is lost.
+            IsBusy = false;
+            step.State = StepState.Stopped;
+            step.Note = "Paused. Resume continues from the CLI's checkpoint.";
             resumable = step;
         }
         else if (exit != 0) Fail(step, exit, "");
@@ -316,6 +329,7 @@ public sealed partial class MainViewModel
         foreach (var s in Steps) { s.State = StepState.Pending; s.ExitCode = null; s.Note = ""; s.Command = ""; }
         PlanReady = false;
         CheckResult = null;
+        Results.Clear();
         ConfirmText = "";
         PlanSummary = "";
         SpecSha256 = PlanSha256 = RunFolderPath = ValidateVerdict = "";
