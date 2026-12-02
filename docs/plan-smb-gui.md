@@ -1061,9 +1061,38 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
     same. Refines open question 3.
 13. Tree badges (7.7, Next 1): batched `inspect` of each expanded level. Measure the cost on a
     directory of 10,000 entries, and decide whether badges load lazily for visible rows only.
+    **Answered 2026-12-01 at `c3832f1`: load lazily, visible rows only**
+    ([evidence](../benchmarks/smb-gui-inspect-cost-20261201/RESULTS.md), local synthetic folder,
+    macOS, no share). For 10,000 entries the parts that run on any OS cost: listing 5-7 ms, CLI
+    decode and JSON 123-166 ms, GUI parse, decode and badge 153-275 ms. The cost is the process
+    starts: 200 calls of 50 paths took 9.8-12.1 s (about 50 ms each) before any read. The Win32 read
+    adds 10,000 serial SMB reads on top; not measured (no share). So an eager level costs at least
+    10 s of spawns plus the reads. A visible window of about 40 rows is 1 call, about 50 ms plus
+    40 reads.
+    - Badge the rows in view (plus one screen ahead), in one `inspect` call per scroll stop; cache by
+      path for the session; cancel the calls for rows that scroll away.
+    - A row with no badge yet shows a neutral "not read" state, never a guessed form.
+    - Each line is 1.5 KB (the JSON has the decoded descriptor as well as `raw`, and the GUI reads
+      only `raw`). A `--raw-only` output option would cut that, but it is not needed at 50 paths a call.
 14. Results detail (7.7, Next 4): do the `check` records carry the current and the wanted DACL, or
     only the outcome and the form? If only the form, the remove/keep list needs a CLI record field
     (owned by the CLI, not computed in the GUI), or the panel shows the form only.
+    **Answered 2026-12-01 at `c3832f1`: only the outcome, the form and one difference.** A record
+    (`CheckRecord`, `smb/src/PermissionReset.Smb.Core/Checker.cs`) has `path`, `is_dir`, `rule`,
+    `form`, `outcome` and `detail`, plus `parts`, `before`, `after` and the SACL fields. For a
+    `write`, `detail` is the first difference only (`Desired.Matches`: "ACE 2 is ..., want ..." or
+    "stored ACL has 4 ACE(s), want 6"). `before` and `after` are set only on a `written` apply
+    record, and the apply records file removes them (`Program.cs`, `Before = null, After = null`);
+    they stay in the evidence log only. So no record has the whole current or wanted DACL.
+    Proposed CLI field (CLI-owned; the GUI shows it and computes nothing):
+    - `dacl_change`, on records whose outcome is `write`, `written`, `stopped` or an `error` after
+      the descriptor was read; left out on `ok`, `follows`, `keep`, `excluded` and `reparse`.
+    - Content: `{"protected": {"from": bool, "to": bool}, "entries": [{"op": "keep"|"remove"|"add",
+      "index": n, "ace": "<SDDL ACE string>", "inherited": bool}, ...]}`, in the wanted order, with the
+      removed entries in their stored order. Core makes it from `stored.Dacl` and `Desired.Aces`,
+      next to `Matches`, and it is tested with the `Checker` table tests.
+    - The record size grows only for objects that differ; `ok` records stay as they are. The GUI
+      panel shows the form only until the field lands.
 15. Brand (12): may Pure Sans be embedded in the exe and committed to a public repository; is
     Segoe UI acceptable for a native Windows app; do the brand UI rules apply to internal and field
     engineering tools. Asked 2026-12-01; no answer yet.
