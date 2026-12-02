@@ -113,6 +113,43 @@
     <Setter Property="Foreground" Value="{StaticResource Text.Primary}"/>
   </Style>
 
+  <!-- A link: text on no chrome, underlined, in the accent. -->
+  <Style x:Key="LinkButton" TargetType="Button">
+    <Setter Property="Foreground" Value="{StaticResource Accent.Fill}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <TextBlock x:Name="t" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" TextDecorations="Underline" VerticalAlignment="Center"/>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="t" Property="Foreground" Value="{StaticResource Text.Primary}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- An outcome tile that opens Results filtered to its outcome. -->
+  <Style x:Key="TileButton" TargetType="Button">
+    <Setter Property="Background" Value="{StaticResource Surface.Content}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Border.Default}"/>
+    <Setter Property="Padding" Value="10,6"/>
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="b" CornerRadius="8" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="Left"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Accent.Fill}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Text.Primary}"/><Setter TargetName="b" Property="BorderThickness" Value="2"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <Style x:Key="Card" TargetType="Border">
     <Setter Property="Background" Value="{StaticResource Surface.Content}"/>
     <Setter Property="BorderBrush" Value="{StaticResource Border.Default}"/>

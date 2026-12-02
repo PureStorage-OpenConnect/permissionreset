@@ -157,3 +157,38 @@ public sealed class ZeroToVisibleConverter : IValueConverter
         value is int n && n == 0 ? Visibility.Visible : Visibility.Collapsed;
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
+
+// The run header's state chip: running is orange, done green, failed red, everything else neutral.
+public sealed class RunStateBrushConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        var back = parameter as string == "back";
+        var pair = (value as string) switch
+        {
+            "Done" => "Ok",
+            "Failed" => "Error",
+            "Running" or "Planning" or "Pausing" => "Warn",
+            "Paused" or "Stopped" => "Stop",
+            _ => "Muted",
+        };
+        return Application.Current.Resources[$"{pair}.{(back ? "Back" : "Text")}"];
+    }
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+public sealed class NullToCollapsedConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is null ? Visibility.Visible : Visibility.Collapsed;
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+// A step's note shows only when the step failed, paused, stopped or is running: the note of a clean
+// step repeats what its line and the tiles already say.
+public sealed class NoteVisibilityConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
+        values is [string { Length: > 0 }, string state] && state is "failed" or "stopped" or "running" ? Visibility.Visible : Visibility.Collapsed;
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}

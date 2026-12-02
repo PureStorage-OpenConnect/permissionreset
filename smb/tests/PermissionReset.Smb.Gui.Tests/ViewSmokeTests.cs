@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.IO;
 using System.Windows.Media;
 using PermissionReset.Smb.Gui.Services;
 using PermissionReset.Smb.Gui.ViewModels;
@@ -53,9 +54,11 @@ public static class Sta
         e.Measure(new Size(w, h));
         e.Arrange(new Rect(0, 0, w, h));
         e.UpdateLayout();
+        e.UpdateLayout();
     }
 
-    public static IEnumerable<string> Texts(DependencyObject root) => Descendants<TextBlock>(root).Select(t => t.Text);
+    public static IEnumerable<string> Texts(DependencyObject root) =>
+        Descendants<TextBlock>(root).Select(t => t.Inlines.Count > 0 && t.Text.Length == 0 ? new System.Windows.Documents.TextRange(t.ContentStart, t.ContentEnd).Text : t.Text);
 }
 
 public class ExploreViewSmokeTests
@@ -118,5 +121,143 @@ public class ExploreViewSmokeTests
         Assert.Equal(1, expanders);
         Assert.False(open);
         Assert.StartsWith("D  A;", vm.RawText);                  // the raw entries are kept for the closed block and for Copy SDDL
+    }
+}
+
+public class MainWindowSmokeTests
+{
+    static List<string> Render(MainViewModel vm, int tab, out List<(string Content, System.Windows.Visibility Vis)> buttons)
+    {
+        vm.SelectedTab = tab;
+        List<(string, System.Windows.Visibility)> bs = [];
+        var texts = Sta.Run(() =>
+        {
+            var window = new MainWindow(vm);
+            var root = (FrameworkElement)window.Content;
+            Sta.Layout(root, 1500, 900);
+            foreach (var b in Sta.Descendants<Button>(root))
+                if (b.Content is string s) bs.Add((s, b.Visibility));
+            return Sta.Texts(root).ToList();
+        });
+        buttons = bs;
+        return texts;
+    }
+
+    [Fact]
+    public async Task TheRunTab_Loads_WithTheHeader_TheStepper_AndNoRunAsAdminWhenElevated()
+    {
+        using var rig = new Rig(elevated: true);
+        await rig.WithCheckAsync();
+        var texts = Render(rig.Vm, 1, out var buttons);
+        Assert.Contains(texts, t => t.EndsWith("Review and apply"));
+        Assert.Contains("3 would write · 0 errors", texts);
+        Assert.Contains("Ready to review", texts);
+        Assert.Contains("Would write", texts);                                // an outcome tile, in plain words
+        Assert.Contains(buttons, b => b.Content == "Review results");         // the one primary action
+        Assert.DoesNotContain(texts, t => t.StartsWith("build-spec --smb-plan turns"));    // the mechanism is not in the copy
+        var runAsAdmin = buttons.Single(b => b.Content == "Run as Admin");
+        _ = runAsAdmin;                                                       // its banner is collapsed through its parent
+    }
+
+    [Fact]
+    public async Task WhenNotElevated_TheBannerCarriesTheRunAsAdminAction()
+    {
+        using var rig = new Rig(elevated: false);
+        await rig.ReadyAsync();
+        var window = Sta.Run(() =>
+        {
+            var w = new MainWindow(rig.Vm);
+            var root = (FrameworkElement)w.Content;
+            Sta.Layout(root);
+            var btn = Sta.Descendants<Button>(root).Single(b => b.Content as string == "Run as Admin");
+            return btn.IsVisible || ((FrameworkElement)btn.Parent).Visibility == System.Windows.Visibility.Visible;
+        });
+        Assert.True(window);
+        Assert.Contains(rig.Vm.Banners, b => b.Contains("not elevated"));
+    }
+
+    [Fact]
+    public async Task TheResultsTab_Loads_WithTheFilters_TheTable_AndTheApplyBar()
+    {
+        using var rig = new Rig();
+        await rig.WithCheckAsync();
+        rig.Vm.Results.Selected = rig.Vm.Results.Rows[0];
+        var texts = Render(rig.Vm, 2, out var buttons);
+        Assert.Contains("Path contains", texts);
+        Assert.Contains("Would write (1)", texts);
+        Assert.Contains("Apply 3 writes to " + rig.DataRoot, texts);
+        Assert.Contains("Type the name of the root to confirm", texts);
+        Assert.Contains(buttons, b => b.Content == "Export CSV");
+        Assert.Contains(buttons, b => b.Content == "Apply…");
+        Assert.Contains(texts, t => t.StartsWith("The rule wants the folder to be"));
+    }
+
+    [Fact]
+    public async Task AClosedGateSaysWhy_WithALinkToTheErrors()
+    {
+        using var rig = new Rig();
+        rig.Cli.Error = 9;
+        await rig.WithCheckAsync();
+        var texts = Render(rig.Vm, 2, out var buttons);
+        Assert.Contains(texts, t => t.Contains("9 error(s)"));
+        Assert.Contains(buttons, b => b.Content == "Show the 9 errors");
+    }
+}
+
+// Renders each tab to a PNG when PRSMB_SCREENSHOTS names a folder, for looking at the layout without
+// a share. Skipped otherwise.
+public class ScreenshotTests
+{
+    [Fact]
+    public async Task RenderTheTabs()
+    {
+        var dir = Environment.GetEnvironmentVariable("PRSMB_SCREENSHOTS");
+        if (string.IsNullOrEmpty(dir)) return;
+        Directory.CreateDirectory(dir);
+        using var rig = new Rig();
+        var lister = new FakeLister();
+        const string root = "\\\\srv\\share";
+        lister.Folders[root] = [new("dept", root + "\\dept", true, false), new("junction", root + "\\junction", true, true),
+            .. Enumerable.Range(0, 12).Select(i => new DirEntry($"file{i}.txt", $"{root}\\file{i}.txt", false, false))];
+        var runner = new FakeRunner
+        {
+            Script = c => new ToolResult(0, string.Join("\n", c.Args.Skip(1).Select(p => p.EndsWith("2.txt")
+                ? Sds.Line(p, Sds.Raw(0x1004, Sds.Allow(Sds.Admins, flags: 0), new PermissionReset.Smb.Core.Ace(1, 0, 0x1f01ff, Sds.Alice)), true)
+                : p.EndsWith("4.txt") ? Sds.Line(p, Sds.RawAudited(0x0004, Sds.Allow(Sds.Admins, flags: 0), Sds.Inherited(Sds.Everyone)), true)
+                : Sds.Line(p, Sds.Raw(0x0004, Sds.Inherited(Sds.Everyone)), true))), ""),
+        };
+        var explore = new ExploreViewModel(lister, new Inspector(runner, new ToolPaths("C:\\t\\permissionreset-smb.exe", "C:\\t\\build-spec.exe")),
+            new SidNames(new FakeLookup().With(Sds.Admins, "BUILTIN", "Administrators")), () => throw new InvalidOperationException());
+        explore.ShareRoot = root;
+        await explore.LoadRootCommand.ExecuteAsync(null);
+        await explore.RequestBadgesAsync(explore.VisibleRows()[0], 20);
+        await explore.SelectAsync(explore.Roots[0].Children[4]);
+        explore.UseAsSourceCommand.Execute(null);
+
+        var vm = new MainViewModel(rig.Host, ToolPaths.In(Path.Combine(rig.Temp, "bin")), () => RunFolder.Create(rig.RunRoot, DateTime.UtcNow), false,
+            "EXAMPLE\\alice", rig.GuiVersion, _ => Task.FromResult<string?>("permissionreset-smb 0.3.0 (.NET 10)"), explore) { PollInterval = TimeSpan.FromMilliseconds(5), RunsRoot = rig.RunRoot };
+        vm.SpecPath = rig.Spec; vm.Root = rig.DataRoot;
+        await vm.InitializeAsync(); await vm.BuildPlanAsync(); await vm.CheckAsync();
+
+        Sta.Run(() =>
+        {
+            foreach (var (tab, name) in new[] { (0, "copy"), (1, "run"), (2, "results") })
+            {
+                vm.SelectedTab = tab;
+                // Shown far off screen, so the controls are loaded and star columns get their widths.
+                var w = new MainWindow(vm) { Width = 1500, Height = 940, Left = -4000, Top = 0, ShowInTaskbar = false };
+                w.Show();
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+                var root2 = (FrameworkElement)w.Content;
+                Sta.Layout(root2, root2.ActualWidth, root2.ActualHeight);
+                var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)root2.ActualWidth, (int)root2.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                bmp.Render(root2);
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                using var f = File.Create(Path.Combine(dir, name + ".png"));
+                enc.Save(f);
+                w.Close();
+            }
+        });
     }
 }

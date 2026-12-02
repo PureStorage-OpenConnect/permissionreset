@@ -105,6 +105,9 @@ public sealed partial class MainViewModel
     // The apply bar under the results: what Apply would write, and where.
     public string ApplyBarText => CheckResult is { } c ? string.Create(CultureInfo.InvariantCulture, $"Apply {c.Write:N0} writes to {Root.Trim()}") : "";
 
+    public bool HasCheckErrors => CheckResult is { Error: > 0 };
+    public string ShowErrorsText => CheckResult is { Error: > 0 } c ? string.Create(CultureInfo.InvariantCulture, $"Show the {c.Error:N0} error{(c.Error == 1 ? "" : "s")}") : "";
+
     // A click on a tile, or on the link in the apply bar, opens Results filtered to that outcome.
     public void ShowResults(string? outcome)
     {
@@ -184,7 +187,7 @@ public sealed partial class MainViewModel
     {
         RefreshStepper();
         foreach (var n in new[] { nameof(RunningStep), nameof(HasStarted), nameof(CanPause), nameof(PrimaryKind), nameof(PrimaryLabel),
-                     nameof(CanRunPrimary), nameof(RunName), nameof(RunTarget), nameof(RunSources), nameof(RunState), nameof(ApplyBarText) })
+                     nameof(CanRunPrimary), nameof(RunName), nameof(RunTarget), nameof(RunSources), nameof(RunState), nameof(ApplyBarText), nameof(HasCheckErrors), nameof(ShowErrorsText) })
             OnPropertyChanged(n);
         PrimaryCommand?.NotifyCanExecuteChanged();
         PauseCommand?.NotifyCanExecuteChanged();

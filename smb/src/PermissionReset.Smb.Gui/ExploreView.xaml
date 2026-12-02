@@ -48,9 +48,9 @@
        console. DataContext is ExploreViewModel. Nothing here writes to a share. -->
   <Grid Background="{StaticResource Surface.App}">
     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="400"/>
+      <ColumnDefinition Width="340"/>
       <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="440"/>
+      <ColumnDefinition Width="390"/>
     </Grid.ColumnDefinitions>
 
     <!-- Left: the share and its tree. -->
@@ -96,7 +96,7 @@
     </Border>
 
     <!-- Middle: what the selected object's permissions mean. -->
-    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="20,6,20,20">
         <TextBlock Style="{StaticResource SectionLabel}" Text="Permissions of the selected object"/>
         <TextBlock Style="{StaticResource Caption}" Text="Select a folder or file in the tree. Its permissions are described here in plain words."

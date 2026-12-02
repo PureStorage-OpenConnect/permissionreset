@@ -42,11 +42,39 @@ public partial class MainWindow : Window
 
     void TabExplore_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 0;
     void TabRun_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 1;
+    void TabResults_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 2;
+
+    void More_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { ContextMenu: { } menu } b)
+        {
+            menu.PlacementTarget = b;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen = true;
+        }
+    }
+
+    // The table sorts by what the view model says (result or path), over all the records, not by the
+    // grid's own comparer over what it happens to hold.
+    void ResultsGrid_Sorting(object sender, DataGridSortingEventArgs e)
+    {
+        e.Handled = true;
+        if (e.Column.SortMemberPath is "result" or "path") vm.Results.Sort(e.Column.SortMemberPath);
+    }
+
+    async void ExportCsv_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new SaveFileDialog { Title = "Export the shown records", Filter = "CSV (*.csv)|*.csv", FileName = "permissionreset-smb-results.csv" };
+        if (dlg.ShowDialog(this) != true) return;
+        try { await vm.Results.ExportCsvAsync(dlg.FileName); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { vm.Results.Status = $"Could not write the file: {ex.Message}"; }
+    }
 
     void SyncTabs()
     {
         TabExplore.IsChecked = vm.SelectedTab == 0;
         TabRun.IsChecked = vm.SelectedTab == 1;
+        TabResults.IsChecked = vm.SelectedTab == 2;
     }
     double? heightBeforeGrowing;
     double grownHeight;

@@ -22,6 +22,9 @@
       <local:IconKindConverter x:Key="IconKind"/>
       <local:ZeroToCollapsedConverter x:Key="PositiveToVis"/>
       <local:ZeroToVisibleConverter x:Key="ZeroVis"/>
+      <local:RunStateBrushConverter x:Key="RunStateBrush"/>
+      <local:NoteVisibilityConverter x:Key="NoteVis"/>
+      <local:NullToCollapsedConverter x:Key="NullToCollapsed"/>
     </ResourceDictionary>
   </Application.Resources>
 </Application>
