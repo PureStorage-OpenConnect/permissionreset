@@ -1010,6 +1010,7 @@ var ErrAuditNotRetained = auditproof.ErrAuditNotRetained
 //     probe never touches a real object for longer than it takes to restore
 //     it, so whose audit ACEs it carries doesn't matter, only whether this
 //     identity can write and keep one.
+//
 // matchRoot is Options.MatchRoot's: the root match.path rules are relative to
 // (the run's overall target root). "" only for a spec without path rules.
 func ProbePreflight(t transport.Transport, ref transport.Ref, s *spec.Spec, matchRoot string) (resultErr error) {

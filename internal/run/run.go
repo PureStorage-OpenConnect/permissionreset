@@ -85,10 +85,10 @@ func runPreflight(tr transport.Transport, cfg Config, errOut io.Writer) error {
 	}
 	if err == nil {
 		matchRoot := cfg.MatchRoot
-	if matchRoot == "" {
-		matchRoot = cfg.Root
-	}
-	err = apply.ProbePreflight(tr, transport.Ref{Path: cfg.Root}, cfg.Spec, matchRoot)
+		if matchRoot == "" {
+			matchRoot = cfg.Root
+		}
+		err = apply.ProbePreflight(tr, transport.Ref{Path: cfg.Root}, cfg.Spec, matchRoot)
 	}
 	if err == nil {
 		if cfg.Spec.Protocol == "nfsv4" && !cfg.Validate {
