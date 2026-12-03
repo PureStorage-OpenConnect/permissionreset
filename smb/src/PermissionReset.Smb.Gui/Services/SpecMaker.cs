@@ -13,8 +13,34 @@ public sealed record CopySource(string Path, bool IsDirectory);
 // SpecResult is the outcome of "Make spec". SpecPath is set only when a spec.yaml was written.
 // Problems are shown verbatim and stop the flow; Warnings do not stop it. Commands are the exact
 // command lines that ran, in order, for the screen's command pane.
+// What the spec will do, in plain words (Next 2): one card per rule from the entries of the folder and
+// file it was copied from, and the accounts and how each is written. Nothing here is computed from
+// the spec: it is the sources' own entries as Core describes them, the same text Explore shows.
+public sealed record PreviewRule(bool IsDirectory, string Source, bool ChangesNothing, IReadOnlyList<AceDescription> Entries, bool Protected)
+{
+    public string Kind => IsDirectory ? "folder" : "file";
+
+    public string Heading => ChangesNothing
+        ? $"{(IsDirectory ? "Folders" : "Files")} are left alone: the {Kind} you copy from has no entries of its own."
+        : $"Every {Kind} under the target gets these own entries, and keeps what it inherits from its parent:";
+
+    public string RemovalNote => ChangesNothing ? "" : $"Other own entries on a {Kind} are removed.";
+
+    // Names the object, which is possible only because it was read here.
+    public string ObjectNote => Protected
+        ? $"{System.IO.Path.GetFileName(Source.TrimEnd((char)92, (char)47))} blocks inheritance and has {Entries.Count} own {(Entries.Count == 1 ? "entry" : "entries")}. The spec does not set or clear that."
+        : "";
+}
+
+public sealed record PreviewAccount(string Sid, string Display, string Written, bool SameBothWays)
+{
+    public string BothWays => SameBothWays ? " · same SID both ways" : " · not verified";
+}
+public sealed record SpecPreview(IReadOnlyList<PreviewRule> Rules, IReadOnlyList<PreviewAccount> Accounts);
+
 public sealed record SpecResult(string? SpecPath, string? Folder, IReadOnlyList<string> Problems,
-    IReadOnlyList<string> Warnings, IReadOnlyList<string> Commands, IReadOnlyList<SidResolution> Unresolved)
+    IReadOnlyList<string> Warnings, IReadOnlyList<string> Commands, IReadOnlyList<SidResolution> Unresolved,
+    SpecPreview? Preview = null)
 {
     public bool Ok => SpecPath is not null;
 }
@@ -126,7 +152,21 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
         if (yr.ExitCode != 0) return Stop(folder, [yr.Stderr.Trim().Length > 0 ? yr.Stderr.Trim() : $"{ToolPaths.BuildSpecName} exited {yr.ExitCode}"]);
         var yamlPath = System.IO.Path.Combine(folder, "spec.yaml");
         await File.WriteAllTextAsync(yamlPath, yr.Stdout, new UTF8Encoding(false), ct);
-        return new SpecResult(yamlPath, folder, [], warnings, commands, []);
+        return new SpecResult(yamlPath, folder, [], warnings, commands, [], Preview(dir, file, dirRead!, fileRead!, dirAcl.Count, fileAcl.Count, dirFrag.DaclForm == "protected", fileFrag.DaclForm == "protected", allSids));
+    }
+
+    SpecPreview Preview(CopySource dir, CopySource file, InspectResult dirRead, InspectResult fileRead, int dirCount, int fileCount,
+        bool dirProtected, bool fileProtected, IReadOnlyList<string> allSids)
+    {
+        PreviewRule Rule(CopySource s, InspectResult r, int count, bool prot) => new(s.IsDirectory, s.Path, count == 0,
+            AceDescriber.Describe(r.Descriptor!, s.IsDirectory, false, sids.Display).Dacl.Aces.Where(a => !a.Inherited).ToList(), prot);
+        var accounts = allSids.Select(sid =>
+        {
+            var r = sids.Resolve(sid);
+            var written = string.Equals(sid, SidNames.Everyone, StringComparison.OrdinalIgnoreCase) ? "EVERYONE@" : r.Principal ?? "";
+            return new PreviewAccount(sid, r.Account ?? sid, written, written.Length > 0);
+        }).ToList();
+        return new SpecPreview([Rule(dir, dirRead, dirCount, dirProtected), Rule(file, fileRead, fileCount, fileProtected)], accounts);
     }
 
     static InspectResult? Find(IReadOnlyList<InspectResult> r, string path) =>

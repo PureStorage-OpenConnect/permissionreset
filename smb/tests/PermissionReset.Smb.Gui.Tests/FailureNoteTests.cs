@@ -22,7 +22,7 @@ public class FailureNoteTests
         Assert.Contains("The apply exited 1", note);
         Assert.Contains("preflight refused", note);
         Assert.Contains("nothing in the tree was written", note);
-        Assert.Contains("CLI OUTPUT pane", note);
+        Assert.Contains("Log tab", note);
         Assert.DoesNotContain("log pane", note);
     }
 

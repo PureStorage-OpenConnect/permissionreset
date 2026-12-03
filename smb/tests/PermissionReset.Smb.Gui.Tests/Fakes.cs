@@ -98,9 +98,9 @@ public sealed class FakeCli(string schema = "2")
             case "permissionreset-smb check":
             {
                 var validate = args.Contains("--validate");
-                if (!validate && CheckStaysRunning) { File.WriteAllText(s.Stdout, "check: started"); return null; }
                 var dir = args[args.ToList().IndexOf("--state-dir") + 1];
-                Directory.CreateDirectory(dir);
+                Directory.CreateDirectory(dir);                        // the real CLI makes its state dir first thing
+                if (!validate && CheckStaysRunning) { File.WriteAllText(s.Stdout, "check: started"); return null; }
                 var write = validate ? 0 : Write;
                 var ok = validate ? Ok + Write : Ok;
                 File.WriteAllText(Path.Combine(dir, "status.json"),

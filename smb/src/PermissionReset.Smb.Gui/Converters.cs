@@ -77,3 +77,118 @@ public sealed class InverseNonEmptyToVisibilityConverter : IValueConverter
         value is string { Length: > 0 } ? Visibility.Collapsed : Visibility.Visible;
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
+
+// An ACE tag from Core ("ALLOW", "DENY", "AUDIT SUCCESS") shown in sentence case, with its own pair of
+// colors: allow green, deny red, audit orange. The text always says the type, so color is never alone.
+public sealed class AceTagConverter : IValueConverter
+{
+    public static string Sentence(string tag) =>
+        tag.Length == 0 ? tag : char.ToUpperInvariant(tag[0]) + tag[1..].ToLowerInvariant();
+
+    public static string KeyFor(string tag, bool back)
+    {
+        var t = tag.ToUpperInvariant();
+        var pair = t.StartsWith("ALLOW") ? "Ok" : t.StartsWith("DENY") ? "Stop" : t.StartsWith("AUDIT") ? "Warn" : "Muted";
+        return $"{pair}.{(back ? "Back" : "Text")}";
+    }
+
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        var tag = value as string ?? "";
+        return (parameter as string) switch
+        {
+            "back" => Application.Current.Resources[KeyFor(tag, true)],
+            "text" => Application.Current.Resources[KeyFor(tag, false)],
+            _ => Sentence(tag),
+        };
+    }
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+// A tree badge's kind ("inherits", "mixed", "protected", "unread", "failed") to its chip colors.
+public sealed class BadgeKindConverter : IValueConverter
+{
+    public static string KeyFor(string kind, bool back) => (kind, back) switch
+    {
+        ("inherits", true) => "Ok.Back", ("inherits", false) => "Ok.Text",
+        ("protected", true) => "Stop.Back", ("protected", false) => "Stop.Text",
+        ("mixed", true) => "Muted.Back", ("mixed", false) => "Muted.Text",
+        ("failed", true) => "Error.Back", ("failed", false) => "Error.Text",
+        (_, true) => "Surface.Content", _ => "Text.Secondary",
+    };
+
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        Application.Current.Resources[KeyFor(value as string ?? "", parameter as string == "back")];
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+// "folder", "file" or "link" to a 16 px line icon. Plain shapes only, no brand artwork.
+public sealed class IconKindConverter : IValueConverter
+{
+    public static string Data(string kind) => kind switch
+    {
+        "folder" => "M1.5,4 L1.5,13 L14.5,13 L14.5,5.5 L7.5,5.5 L6,3.5 L1.5,3.5 Z",
+        "link" => "M2,8 L12,8 M8.5,4.5 L12,8 L8.5,11.5",
+        _ => "M3.5,1.5 L9.5,1.5 L12.5,4.5 L12.5,14.5 L3.5,14.5 Z M9.5,1.5 L9.5,4.5 L12.5,4.5",
+    };
+
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        Geometry.Parse(Data(value as string ?? "file"));
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+public sealed class ZeroToCollapsedConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is int n && n > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+public sealed class BoolToCollapsedWhenTrueConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is true ? Visibility.Collapsed : Visibility.Visible;
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+public sealed class ZeroToVisibleConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is int n && n == 0 ? Visibility.Visible : Visibility.Collapsed;
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+// The run header's state chip: running is orange, done green, failed red, everything else neutral.
+public sealed class RunStateBrushConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        var back = parameter as string == "back";
+        var pair = (value as string) switch
+        {
+            "Done" => "Ok",
+            "Failed" => "Error",
+            "Running" or "Planning" or "Pausing" => "Warn",
+            "Paused" or "Stopped" => "Stop",
+            _ => "Muted",
+        };
+        return Application.Current.Resources[$"{pair}.{(back ? "Back" : "Text")}"];
+    }
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+public sealed class NullToCollapsedConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is null ? Visibility.Visible : Visibility.Collapsed;
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+// A step's note shows only when the step failed, paused, stopped or is running: the note of a clean
+// step repeats what its line and the tiles already say.
+public sealed class NoteVisibilityConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
+        values is [string { Length: > 0 }, string state] && state is "failed" or "stopped" or "running" ? Visibility.Visible : Visibility.Collapsed;
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}

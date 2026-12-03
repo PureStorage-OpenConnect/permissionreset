@@ -1,6 +1,6 @@
 # Plan: permissionreset-smb Windows GUI
 
-Status: **plan. Two thin pieces are built: the DACL run console (lab-accepted for DACL runs, shipping in `smb-v0.3.0`) and, in front of it, Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow ([smb-gui-console.md](smb-gui-console.md), option C; #110, #112); nothing else here is implemented.** Section 7.7 designs the console's next version (G-1.1). Written against `main` at `626f76a`, updated
+Status: **plan. Built so far: the DACL run console (lab-accepted for DACL runs, shipping in `smb-v0.3.0`), Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow (#110, #112), and the next console version G-1.1 of section 7.7 (Pure Sans, lazy tree badges, grouped entries, spec preview, Pause for `check` and `validate`, the Results view). G-1.1 is implementation done, qualification pending. See [smb-gui-console.md](smb-gui-console.md), option C. Nothing else here is implemented.** Written against `main` at `626f76a`, updated
 for `main` at `79e8205`. `smb-v0.2.0` is published; its tag is on `0dee0bb`.
 
 State of the CLI at `smb-v0.2.0`:
@@ -651,7 +651,7 @@ before the measurement.
 
 ### 7.7 The next console version (G-1.1)
 
-Status: **design only.** A UX review of the built console (`main` at `626f76a`, PRs #110 and #112)
+Status: **built, qualification pending** (the design below is what shipped, with the deviations in the list that follows it). A UX review of the built console (`main` at `626f76a`, PRs #110 and #112)
 on 2026-12-01 found 12 gaps against this plan. The design canvas has 4 "Next" boards that close
 them. The scope stays as built: DACL only, the Windows session
 identity, no Connect, no ACL editor, no in-process descriptor reads.
@@ -703,8 +703,7 @@ Shown after **Preview Spec**, before any run:
 - "Not in this spec": whether an object blocks inheritance, audit entries, owner and group.
 - "Accounts in the spec": each account, how it is written (`name@DOMAIN`), and "same SID both ways"
   when the round-trip translation matched.
-- The target field and **Check Target**. "The check writes nothing. Apply is a separate step, after
-  you review the results."
+- The target field and **Check Target**. "Apply is a separate step, after you review the results."
 - The commands that made the spec, in a closed block.
 - A warning that names an object (for example "budget-locked.xlsx blocks inheritance and has 2 own
   entries") is possible only for objects already read in Explore. For the rest, the check is the
@@ -735,16 +734,54 @@ Shown after **Preview Spec**, before any run:
   and keep, the wanted and current form, a link back to Explore, and the raw record (closed).
   The remove/keep list needs data the records may not carry (open question 14).
 - **Export CSV** and **Open run folder**.
-- **Apply bar** at the bottom: "Apply N writes to *root*", the type-to-confirm field and **Apply…**.
-  When the gate (7.6) is closed, the bar says why, with a link ("Blocked: the check has 9 errors.
-  Show the 9 errors").
+- **Apply bar** at the bottom of the window, under every tab (Explore, Run and Results) from the moment a
+  check has finished, so the operator confirms where they are and never has to open Results to type the
+  confirmation: "Apply N writes to *root*", the type-to-confirm field (the last part of the root; the
+  share root is refused) and **Apply…**. When the gate (7.6) is closed, the bar says why, with a link
+  ("Blocked: the check has 9 errors. Show the 9 errors"). Results stays for the detail.
 
 #### Copy rules for G-1.1
 
 - Name the task, not the tool: "Writes nothing" beats "build-spec --smb-plan turns the spec into a
   plan". Commands stay visible in the Commands tab and in closed blocks.
+- Do not tell the operator that the console writes nothing itself or that only the CLI writes. It is
+  plainly a front end for the CLI. At most one short statement of it, in About or the first-run help
+  (none is built yet); no banners, tooltips, panel text or dialogs. A step's own line ("Writes nothing"
+  on Check, "Reading only" on Validate) is about that step and stays.
 - Never point at a screen position. Name the control or the tab.
 - Sentence-case labels; title-case buttons of 15 characters or fewer; no all caps.
+
+#### As built, and where it differs from the boards
+
+- **Tree.** Icons are plain geometry. The badge is the stored form plus "audited" when the SACL was read
+  and has entries. "Hide objects that only inherit" hides files, never folders, and only those already
+  read; the count a folder shows is of the files hidden under it.
+- **Inspector.** The raw block lists each entry as the SDDL fragment the CLI printed, one per line with
+  `D` or `S` in front, not one whole-descriptor SDDL string (the CLI does not print one). **Copy SDDL**
+  copies those lines. A slot shows own and inherited counts only for an object opened in the inspector
+  during the session; a path typed by hand shows none.
+- **Spec preview.** "Preview spec" is the old Make spec button. The cards are built from the own
+  entries of the folder and file copied from, described by Core's `AceDescriber`, and from the accounts
+  `build-spec` was given; the console never reads the YAML. It names an object only for the two it read.
+  **Check target** hands the spec and target to the Run tab, which builds the plan and runs the check by
+  itself; it never applies.
+- **Run.** One primary action for the state (Build plan, Run check, Pause, Force stop, Resume, Review
+  results, Validate, New run). **Pause** creates `STOP` in the state dir of a `check` or `validate` and
+  the exit 3 is a paused step that **Resume** continues; an exit 3 nobody asked for is a failure.
+  `apply` has no Pause. **Force stop** is under **More**. Outcome tiles open Results filtered to that
+  outcome. The not-elevated banner carries **Run as Admin**. Percent and time left appear only with
+  `previous_total`, and say where the number comes from. A step's note shows only for a step that
+  failed, paused or is running.
+- **Results.** Reads every record of the latest check (an earlier run opened later too), not a tail.
+  The table sorts by result or path from the header; "Group by folder" keeps each folder's records
+  together. The detail shows the CLI's `dacl_change` as given. The record carries the wanted form and
+  the first difference but not the current form, so those are what the panel shows. **Export CSV**
+  writes the rows as filtered and sorted, with a leading apostrophe on any cell a spreadsheet would
+  read as a formula. The apply bar is the old confirmation and Apply, now under every tab once a check
+  has finished (not only Results); it says why it is closed and links to the errors.
+- **Not done.** The forced `ThemeMode="Light"` (gap 11) stays: there is still no dark token set. "Re-run
+  errors only" needs open question 2. Results shows check records; an apply's records stay in the
+  Latest changes tab. Nothing here was measured on a share.
 
 ## 8. Spec files and the pipeline
 
@@ -885,34 +922,38 @@ unproven audit bypass: they are shown verbatim, in the same way and never rephra
 
 ## 12. Design system
 
-**Pending Brand (2026-12-01).** The design canvas was restyled to the Everpure brand rules (core
-palette, Pure Sans, Space Mono for code, Cloud White page, no all caps, no text under 14 px). The
-built app and the tables below still use the build-spec palette and Segoe UI. Do not change
-`Tokens.xaml` until Brand answers open question 15. Do not commit any Pure Sans font file to this
-repository before then.
+**Brand (decided 2026-12-02, open question 15).** The console follows the Everpure brand rules for an
+internal tool: the theme palette (Cloud White page, Ash Gray text, Pure Orange family), **Pure Sans**
+embedded in the exe, sentence case with no all-caps labels, no text under 14 px, and no Segoe UI where
+brand colors are used. Brand colors yes, brand iconography no: the icons are plain 16 px line shapes.
+Pure Sans is committed to this repository (`smb/src/PermissionReset.Smb.Gui/Fonts/`, four faces:
+Regular, Medium, SemiBold, Bold) under its SIL Open Font License 1.1, with the license beside the files
+and in `THIRD-PARTY-NOTICES`; the faces are the supplied WOFF2 files converted to TrueType and nothing
+else. Space Mono is not bundled: code stays in Cascadia Mono, then Consolas. `BrandTests` check the
+embedding, the colors' contrast, no Segoe, no all caps and no text under 14 px.
 
-The look keeps the build-spec GUI's palette (`gui/buildspec/frontend/app.css`) and layout (rail,
-list, inspector, CLI line), on top of native Windows type and controls.
+The look follows the brand theme palette below, with the build-spec GUI's layout (rail, list,
+inspector, CLI line), on top of native Windows controls.
 
 ### 12.1 Color tokens
 
 | Token | Hex | Use |
 |---|---|---|
-| `Surface.App` | `#F3F1EC` | window background |
-| `Surface.Panel` | `#F7ECD8` | rail, inspector, title bar, CLI line (parchment) |
+| `Surface.App` | `#FFF5E3` | window background (Cloud White) |
+| `Surface.Panel` | `#F4E8D3` | rail, inspector, title bar, CLI line |
 | `Surface.Content` | `#FFFFFF` | list, editor, cards |
-| `Surface.Selected` | `#FFF5E3` | selected row, selected radio card |
-| `Surface.Muted` | `#EFEDE8` | table header, neutral chip |
-| `Border.Default` | `#E7E3DC` | panel and card borders |
-| `Border.Strong` | `#C9C3B8` | input borders |
+| `Surface.Selected` | `#FFE8D1` | selected row, selected radio card |
+| `Surface.Muted` | `#EFE6D6` | table header, neutral chip |
+| `Border.Default` | `#D0C8BA` | panel and card borders (Stone Gray) |
+| `Border.Strong` | `#8A8275` | input borders |
 | `Text.Primary` | `#2D2A27` | body text |
-| `Text.Secondary` | `#5C4A40` | secondary text |
-| `Text.Label` | `#71584C` | uppercase section labels |
-| `Accent.Fill` | `#B9471A` | primary button fill, selected border, progress bar |
+| `Text.Secondary` | `#4A524A` | secondary text |
+| `Text.Label` | `#71584C` | section labels (sentence case) |
+| `Accent.Fill` | `#AA4B17` | primary button fill, selected border, progress bar |
 | `Accent.Brand` | `#FF7023` | decorative only (logo mark); never behind text |
 | `Link` | `#A8461A` | links |
 | `Code.Background` | `#2D2A27` | YAML, log and raw-record panes |
-| `Code.Text` | `#F7ECD8` | text in those panes |
+| `Code.Text` | `#F4E8D3` | text in those panes |
 
 Status pairs (background / text):
 
@@ -931,11 +972,14 @@ Measured contrast (WCAG 2.1):
 | Pair | Ratio |
 |---|---|
 | `Text.Primary` on `Surface.Content` | 14.27 |
-| `Text.Primary` on `Surface.Panel` | 12.19 |
-| `Text.Secondary` on `Surface.Content` | 8.37 |
-| `Text.Secondary` on `Surface.Panel` | 7.15 |
-| `Text.Label` on `Surface.Panel` | 5.60 |
-| white on `Accent.Fill` | 5.28 |
+| `Text.Primary` on `Surface.App` | 13.19 |
+| `Text.Primary` on `Surface.Panel` | 11.77 |
+| `Text.Secondary` on `Surface.Content` | 8.09 |
+| `Text.Secondary` on `Surface.App` | 7.48 |
+| `Text.Secondary` on `Surface.Panel` | 6.67 |
+| `Text.Label` on `Surface.Panel` | 5.41 |
+| `Border.Strong` on `Surface.Content` | 3.80 |
+| white on `Accent.Fill` | 5.63 |
 | `Link` on `Surface.Content` | 5.91 |
 | `Form.Inherits` pair | 8.32 |
 | `Form.Mixed` pair | 9.24 |
@@ -944,10 +988,10 @@ Measured contrast (WCAG 2.1):
 | `Ace.Audit` pair | 7.19 |
 | `Outcome.Error` pair | 7.47 |
 | `Warn.Text` pair | 6.62 |
-| `Code.Text` on `Code.Background` | 12.19 |
+| `Code.Text` on `Code.Background` | 11.77 |
 
 `#FF7023` with white text is 2.77:1 and fails AA; that is why `Accent.Fill` is the darker
-`#B9471A`.
+`#AA4B17`, a Pure Orange shade of the brand's product-UI scale.
 
 Outcome swatch colors (small squares next to labels, never behind text): ok `#5A8F69`, write
 `#B9471A`, follows `#8FA596`, keep `#95685D`, excluded `#C9BFAE`, reparse `#71584C`, error
@@ -960,17 +1004,18 @@ Dark theme: not in the first release. The Fluent theme's dark mode must be turne
 
 | Style | Font | Size / weight | Use |
 |---|---|---|---|
-| Title | Segoe UI Variable Display | 20 px semibold | screen titles |
-| Subtitle | Segoe UI Variable Display | 15–19 px semibold | inspector object name, dialog title |
-| Body | Segoe UI Variable Text | 13 px regular | default |
-| Body strong | Segoe UI Variable Text | 13 px semibold | principals, row names |
-| Caption | Segoe UI Variable Text | 11.5–12 px regular | secondary lines |
-| Label | Segoe UI Variable Text | 11 px bold, uppercase, 0.06 em tracking | section labels |
-| Mono | Cascadia Mono, then Consolas | 11–12.5 px | paths, SIDs, SDDL, CLI lines, YAML |
+| Title | Pure Sans SemiBold | 20 px | screen titles |
+| Subtitle | Pure Sans SemiBold | 16–18 px | inspector object name, run name |
+| Body | Pure Sans Regular | 14 px | default |
+| Body strong | Pure Sans SemiBold | 14 px | principals, row names |
+| Caption | Pure Sans Regular | 14 px | secondary lines |
+| Label | Pure Sans Bold | 14 px, sentence case | section labels |
+| Mono | Cascadia Mono, then Consolas | 14 px | paths, SIDs, SDDL, CLI lines, YAML |
 
-Windows Server 2022 has Segoe UI but may not have Segoe UI Variable; fall back to Segoe UI.
-Cascadia Mono is not on Server 2022 by default; bundle it (SIL Open Font License) or fall back to
-Consolas.
+WPF treats Pure Sans Medium and SemiBold as families of their own, because their name tables say so:
+the SemiBold style is `Font.Semibold` (family "Pure Sans SemiBold"), not `FontWeight`. The fallback
+if the embedded font cannot load is Arial (the brand's Arial-metrics fallback), never Segoe UI.
+Cascadia Mono is not on Server 2022 by default; the fallback is Consolas.
 
 ### 12.3 Spacing, shape, icons
 
@@ -978,8 +1023,8 @@ Consolas.
   10 × 12 px. Gap between cards 8 px.
 - Radius: chips and primary buttons 999 px (pill); cards and inputs 8 px; tags 4 px; dialogs 10 px.
 - Borders: 1 px default; 1.5 px for inputs and the selected-card border.
-- Icons: Segoe Fluent Icons (system font on Windows 11; bundle the font or use the matching line
-  icons from the build-spec GUI for Server 2022). Line icons, 16 px, 1.7 px stroke. No emoji.
+- Icons: plain line shapes drawn as WPF geometry (folder, file, link), 16 px, 1.5 px stroke. No
+  emoji, no brand iconography, no icon font.
 
 ### 12.4 Components
 
@@ -1072,6 +1117,13 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
     - Badge the rows in view (plus one screen ahead), in one `inspect` call per scroll stop; cache by
       path for the session; cancel the calls for rows that scroll away.
     - A row with no badge yet shows a neutral "not read" state, never a guessed form.
+    **Built (G-1.1):** `BadgeLoader` reads the rows on screen and one screen ahead (at most 50 paths, so
+    one `inspect` call) when scrolling or expanding settles for 200 ms, caches by path (ignoring case)
+    for the session, and cancels the older call when a newer one starts; the rows of a cancelled call
+    go back to "not read". A row the CLI could not read says "unreadable" with the CLI's message as its
+    tooltip. "Hide objects that only inherit" hides files already read as inheriting and never a folder;
+    a folder says how many it hides. Not measured on a share: the cost of the 40 reads behind one call
+    is still the open number.
     - Each line is 1.5 KB (the JSON has the decoded descriptor as well as `raw`, and the GUI reads
       only `raw`). A `--raw-only` output option would cut that, but it is not needed at 50 paths a call.
 14. Results detail (7.7, Next 4): do the `check` records carry the current and the wanted DACL, or
@@ -1094,16 +1146,26 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
     - The record size grows only for objects that differ; `ok` records stay as they are. The GUI
       panel shows the form only until the field lands.
       **Built: the CLI writes `dacl_change`; see [smb/README.md](../smb/README.md) (`check`).**
+      **The console shows it and computes nothing (G-1.1):** the Results detail lists the entries the
+      CLI marked `remove`, `keep` and `add` as the CLI wrote them (the SDDL string and its inherited
+      flag) and the protected flag change; a record without the field shows the wanted form and the
+      first difference only. No code in the console compares two DACLs.
 15. Brand (12): may Pure Sans be embedded in the exe and committed to a public repository; is
     Segoe UI acceptable for a native Windows app; do the brand UI rules apply to internal and field
-    engineering tools. Asked 2026-12-01; no answer yet.
+    engineering tools. Asked 2026-12-01. **Decided 2026-12-02 by the maintainers:**
+    - Pure Sans is embedded in the exe, and the font files are committed to the public repository
+      (the four faces in use, with their SIL Open Font License 1.1 text and a `THIRD-PARTY-NOTICES`
+      entry).
+    - No Segoe UI where brand colors are used. The console has no Segoe UI left; the fallback is Arial.
+    - The brand UI rules apply to this internal tool, with the theme palette: brand colors yes, brand
+      iconography no.
 
 ## 16. Phases
 
 | Phase | Content | Depends on |
 |---|---|---|
 | G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
-| G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar | G-1; open questions 13 and 14; the look waits for open question 15 |
+| G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar. **Built; qualification pending** | G-1; open questions 13, 14 and 15, all decided |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
 | G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0. **Partly built in the thin console** ([smb-gui-console.md](smb-gui-console.md)): Explore with the description engine, through `inspect`; Connect, Copy SDDL and Effective access are not |
 | G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1. **Partly built in the thin console**: the copy-permissions spec pipeline (`inspect`, `--from-smb-descriptor`, `--from-spec-json`), DACL only; implementation done, qualification pending |

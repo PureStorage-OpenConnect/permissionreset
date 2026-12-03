@@ -69,3 +69,10 @@ file carries no copyright header of its own; the attribution notice is
 recorded in PROVENANCE.md alongside the generated file.
 
 Licensed under the Apache License, Version 2.0.
+
+## Pure Sans (permissionreset-smb-gui)
+
+- Files: `smb/src/PermissionReset.Smb.Gui/Fonts/PureSans-{Regular,Medium,SemiBold,Bold}.ttf`, embedded in the `permissionreset-smb-gui` exe
+- License: SIL Open Font License 1.1 (full text in `smb/src/PermissionReset.Smb.Gui/Fonts/OFL.txt`)
+- Copyright 2021 The Familjen Grotesk Project Authors (https://github.com/Familjen-Sthlm/Familjen-Grotesk), modified in 2025 under the name Pure Sans.
+- The faces are the supplied ones converted from WOFF2 to TrueType, nothing else changed.

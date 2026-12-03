@@ -629,7 +629,7 @@ public sealed class LeaveRunTests : IDisposable
         Vm.ConfirmText = rig.DataRoot.Split('\\', '/').Last();
         await Vm.ApplyAsync();
         Vm.NewRun();
-        Assert.Contains("(Apply) failed (exit 1)", Vm.LeaveWarning);
+        Assert.Contains("(Review and apply) failed (exit 1)", Vm.LeaveWarning);
     }
 
     [Fact]

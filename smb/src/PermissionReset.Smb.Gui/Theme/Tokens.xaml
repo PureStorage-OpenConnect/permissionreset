@@ -3,17 +3,17 @@
   <!-- Design tokens of docs/plan-smb-gui.md section 12 (the build-spec GUI's palette). Light only:
        a dark set has not been designed or contrast-measured. -->
 
-  <Color x:Key="SurfaceAppColor">#F3F1EC</Color>
-  <Color x:Key="SurfacePanelColor">#F7ECD8</Color>
+  <Color x:Key="SurfaceAppColor">#FFF5E3</Color>
+  <Color x:Key="SurfacePanelColor">#F4E8D3</Color>
   <Color x:Key="SurfaceContentColor">#FFFFFF</Color>
-  <Color x:Key="SurfaceSelectedColor">#FFF5E3</Color>
-  <Color x:Key="SurfaceMutedColor">#EFEDE8</Color>
-  <Color x:Key="BorderDefaultColor">#E7E3DC</Color>
-  <Color x:Key="BorderStrongColor">#C9C3B8</Color>
+  <Color x:Key="SurfaceSelectedColor">#FFE8D1</Color>
+  <Color x:Key="SurfaceMutedColor">#EFE6D6</Color>
+  <Color x:Key="BorderDefaultColor">#D0C8BA</Color>
+  <Color x:Key="BorderStrongColor">#8A8275</Color>
   <Color x:Key="TextPrimaryColor">#2D2A27</Color>
-  <Color x:Key="TextSecondaryColor">#5C4A40</Color>
+  <Color x:Key="TextSecondaryColor">#4A524A</Color>
   <Color x:Key="TextLabelColor">#71584C</Color>
-  <Color x:Key="AccentFillColor">#B9471A</Color>
+  <Color x:Key="AccentFillColor">#AA4B17</Color>
 
   <SolidColorBrush x:Key="Surface.App" Color="{StaticResource SurfaceAppColor}"/>
   <SolidColorBrush x:Key="Surface.Panel" Color="{StaticResource SurfacePanelColor}"/>
@@ -27,7 +27,7 @@
   <SolidColorBrush x:Key="Text.Label" Color="{StaticResource TextLabelColor}"/>
   <SolidColorBrush x:Key="Accent.Fill" Color="{StaticResource AccentFillColor}"/>
   <SolidColorBrush x:Key="Code.Background" Color="#2D2A27"/>
-  <SolidColorBrush x:Key="Code.Text" Color="#F7ECD8"/>
+  <SolidColorBrush x:Key="Code.Text" Color="#F4E8D3"/>
 
   <!-- Status pairs: background / text. -->
   <SolidColorBrush x:Key="Ok.Back" Color="#C5E4CC"/>
@@ -41,26 +41,28 @@
   <SolidColorBrush x:Key="Error.Back" Color="#F8D3CF"/>
   <SolidColorBrush x:Key="Error.Text" Color="#7A1F17"/>
 
-  <FontFamily x:Key="Font.Body">Segoe UI Variable Text, Segoe UI</FontFamily>
-  <FontFamily x:Key="Font.Display">Segoe UI Variable Display, Segoe UI</FontFamily>
+  <FontFamily x:Key="Font.Body">pack://application:,,,/Fonts/#Pure Sans, Arial</FontFamily>
+  <FontFamily x:Key="Font.Display">pack://application:,,,/Fonts/#Pure Sans SemiBold, Arial</FontFamily>
+  <FontFamily x:Key="Font.Semibold">pack://application:,,,/Fonts/#Pure Sans SemiBold, Arial</FontFamily>
+  <FontFamily x:Key="Font.Medium">pack://application:,,,/Fonts/#Pure Sans Medium, Arial</FontFamily>
   <FontFamily x:Key="Font.Mono">Cascadia Mono, Consolas</FontFamily>
 
   <Style x:Key="SectionLabel" TargetType="TextBlock">
-    <Setter Property="FontSize" Value="11"/>
+    <Setter Property="FontSize" Value="14"/>
     <Setter Property="FontWeight" Value="Bold"/>
     <Setter Property="Foreground" Value="{StaticResource Text.Label}"/>
     <Setter Property="Margin" Value="0,14,0,6"/>
   </Style>
 
   <Style x:Key="Caption" TargetType="TextBlock">
-    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="FontSize" Value="14"/>
     <Setter Property="Foreground" Value="{StaticResource Text.Secondary}"/>
     <Setter Property="TextWrapping" Value="Wrap"/>
   </Style>
 
   <Style x:Key="Mono" TargetType="TextBlock">
     <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
-    <Setter Property="FontSize" Value="11.5"/>
+    <Setter Property="FontSize" Value="14"/>
   </Style>
 
   <Style x:Key="Field" TargetType="TextBox">
@@ -99,7 +101,7 @@
     <Setter Property="BorderBrush" Value="{StaticResource Accent.Fill}"/>
     <Setter Property="BorderThickness" Value="1.5"/>
     <Setter Property="Foreground" Value="White"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontFamily" Value="{StaticResource Font.Semibold}"/>
     <Setter Property="Padding" Value="20,0"/>
     <Setter Property="MinHeight" Value="40"/>
     <Setter Property="Margin" Value="0,0,8,0"/>
@@ -109,6 +111,43 @@
     <Setter Property="Background" Value="{StaticResource Surface.Content}"/>
     <Setter Property="BorderBrush" Value="{StaticResource Border.Strong}"/>
     <Setter Property="Foreground" Value="{StaticResource Text.Primary}"/>
+  </Style>
+
+  <!-- A link: text on no chrome, underlined, in the accent. -->
+  <Style x:Key="LinkButton" TargetType="Button">
+    <Setter Property="Foreground" Value="{StaticResource Accent.Fill}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <TextBlock x:Name="t" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" TextDecorations="Underline" VerticalAlignment="Center"/>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="t" Property="Foreground" Value="{StaticResource Text.Primary}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- An outcome tile that opens Results filtered to its outcome. -->
+  <Style x:Key="TileButton" TargetType="Button">
+    <Setter Property="Background" Value="{StaticResource Surface.Content}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Border.Default}"/>
+    <Setter Property="Padding" Value="10,6"/>
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="b" CornerRadius="8" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="Left"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Accent.Fill}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{StaticResource Text.Primary}"/><Setter TargetName="b" Property="BorderThickness" Value="2"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
   </Style>
 
   <Style x:Key="Card" TargetType="Border">
@@ -122,7 +161,7 @@
 
   <Style x:Key="CodePane" TargetType="TextBox">
     <Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/>
-    <Setter Property="FontSize" Value="11.5"/>
+    <Setter Property="FontSize" Value="14"/>
     <Setter Property="Background" Value="{StaticResource Code.Background}"/>
     <Setter Property="Foreground" Value="{StaticResource Code.Text}"/>
     <Setter Property="IsReadOnly" Value="True"/>
@@ -135,7 +174,7 @@
   <!-- A tab header: a radio button drawn as a tab, the checked one underlined with the accent. -->
   <Style x:Key="TabButton" TargetType="RadioButton">
     <Setter Property="Foreground" Value="{StaticResource Text.Secondary}"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontFamily" Value="{StaticResource Font.Semibold}"/>
     <Setter Property="Margin" Value="0,0,18,0"/>
     <Setter Property="Template">
       <Setter.Value>
