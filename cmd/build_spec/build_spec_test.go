@@ -937,6 +937,45 @@ func TestRunSmbPlanDaclOnlyGolden(t *testing.T) {
 	}
 }
 
+// TestRunSmbPlanPathGolden pins the plan for a spec with match.path rules:
+// every path rule carries "path" in its match, and -- because the golden for
+// a path-less spec does not change -- a spec without match.path stays
+// byte-identical.
+func TestRunSmbPlanPathGolden(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"--smb-plan", "testdata/smbplan-path.yaml"}, &out, &errBuf, deps{}); code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, errBuf.String())
+	}
+	golden := filepath.Join("testdata", "smbplan-path.golden.json")
+	if *updateGolden {
+		if err := os.WriteFile(golden, out.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, w := out.String(), strings.ReplaceAll(string(want), "\r\n", "\n"); got != w {
+		t.Errorf("plan differs from %s:\n--- got\n%s\n--- want\n%s", golden, got, w)
+	}
+}
+
+// --sacl-plan has no path matcher (Set-SaclOnly selects by type and base-name
+// pattern only), so a spec using match.path is refused rather than planned
+// with the path silently dropped.
+func TestRunSaclPlanRefusesPathRules(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"--sacl-plan", "testdata/smbplan-path.yaml"}, &out, &errBuf, deps{}); code == 0 {
+		t.Fatalf("exit 0, want non-zero; stdout:\n%s", out.String())
+	}
+	for _, want := range []string{"match.path", "rule[0]", "--smb-plan"} {
+		if !strings.Contains(errBuf.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errBuf.String())
+		}
+	}
+}
+
 // A creator SID in sacl: is refused by BuildSMB (smb/DESIGN-sacl-write.md, 2.2
 // item 1; the remaining cases are tested in internal/saclplan). The flag
 // surface must report the refusal cleanly.

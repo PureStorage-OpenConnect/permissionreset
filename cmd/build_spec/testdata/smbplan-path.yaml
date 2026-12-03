@@ -1,0 +1,26 @@
+# Golden input for TestRunSmbPlanPathGolden: match.path adds "path" to the
+# plan's rule match, emitted only when the rule sets one (older plans stay
+# byte-identical). build-spec --sacl-plan refuses this spec: a schema 1 plan
+# has no path matcher (TestSaclPlanRefusesPathRules).
+protocol: nfsv4
+default:
+  acl:
+    - "A:fd:EVERYONE@:rxtncy"
+    - "A:fdg:smb-admins@example.net:rwaDdxtTnNcCoy"
+rules:
+  # Exceptions first: the shadow check refuses this file otherwise.
+  - match: {type: directory, path: "Finance/Payroll/**"}
+    acl:
+      - "A:fdg:payroll-admins@example.net:rwaDdxtTnNcCoy"
+      - "A:fd:EVERYONE@:rtncy"
+  - match: {type: directory, path: "Legal/Privileged/**"}
+    acl:
+      - "A:fdg:legal-privileged@example.net:rwaDdxtTnNcCoy"
+  - match: {type: directory, path: "Finance/**"}
+    acl:
+      - "A:fdg:finance@example.net:rwaDdxtTnNcCoy"
+      - "A:fd:EVERYONE@:rxtncy"
+  # path ANDs with type and pattern.
+  - match: {type: file, pattern: "*.pdf", path: "Finance/**"}
+    acl:
+      - "A::EVERYONE@:rtncy"
