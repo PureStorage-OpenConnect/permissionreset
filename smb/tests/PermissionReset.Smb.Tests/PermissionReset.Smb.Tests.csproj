@@ -22,5 +22,7 @@
     <None Include="..\..\..\cmd\build_spec\testdata\saclplan.golden.json" Link="testdata\saclplan.golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\..\cmd\build_spec\testdata\smbplan.golden.json" Link="testdata\smbplan.golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\..\cmd\build_spec\testdata\smbplan-dacl.golden.json" Link="testdata\smbplan-dacl.golden.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\..\internal\spec\testdata\pathglob_vectors.json" Link="testdata\pathglob_vectors.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\..\cmd\build_spec\testdata\smbplan-path.golden.json" Link="testdata\smbplan-path.golden.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

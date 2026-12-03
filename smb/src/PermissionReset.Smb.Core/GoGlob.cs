@@ -19,6 +19,14 @@ public static class GoGlob {
         catch (BadPattern) { return false; }
     }
 
+    // IsValid is Match's error split out: true when the pattern compiles. PathGlob.Validate uses
+    // it to refuse the segments match.path validation refuses in Go (a trailing escape, an
+    // unterminated or malformed character class), where Match would only answer "matches nothing".
+    public static bool IsValid(string pattern) {
+        try { MatchOrThrow(System.Text.Encoding.UTF8.GetBytes(pattern), []); return true; }
+        catch (BadPattern) { return false; }
+    }
+
     static bool MatchOrThrow(byte[] pattern, byte[] name) {
         int p = 0, n = 0;
         while (p < pattern.Length) {

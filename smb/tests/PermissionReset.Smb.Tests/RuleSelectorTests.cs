@@ -7,6 +7,51 @@ public class RuleSelectorTests
     static PlanRule Rule(string label, string type, string pattern) =>
         new(label, new PlanMatch(type, pattern), true, true, false, false, false, "", "", []);
 
+    static PlanRule PathRule(string label, string type, string pattern, string path) =>
+        new(label, new PlanMatch(type, pattern, path), true, true, false, false, false, "", "", []);
+
+    // The departments demo shape: exceptions first, then the subtree, then the default baseline.
+    static readonly Plan Paths = new(Plan.SmbSchema, "t.yaml", "nfsv4",
+        new PlanExclude([], [], []),
+        Rule("default", "", ""),
+        [PathRule("rule[0]", "directory", "", "Finance/Payroll/**"),
+         PathRule("rule[1]", "directory", "", "Legal/Privileged/**"),
+         PathRule("rule[2]", "directory", "", "Finance/**")]);
+
+    [Theory]
+    [InlineData("Finance/Payroll", 0)]            // "**" covers the exception folder itself
+    [InlineData("Finance/Payroll/q4", 0)]
+    [InlineData("Finance/Payroll/q4/deep", 0)]
+    [InlineData("Legal/Privileged/deal", 1)]
+    [InlineData("Finance", 2)]                    // Finance/** covers the folder itself
+    [InlineData("Finance/TR", 2)]
+    [InlineData("Legal", -1)]                     // outside every path rule: the default
+    [InlineData("", -1)]                          // the root needs a zero-segment pattern; no rule has one
+    [InlineData("finance/payroll", 0)]            // SMB matching folds case
+    [InlineData("FINANCE/TR", 2)]
+    public void SelectsByPath(string rel, int index)
+    {
+        var s = new RuleSelector(Paths, "root").Select(rel, true);
+        Assert.False(s.Excluded);
+        Assert.Equal(index, s.Index);
+    }
+
+    [Fact]
+    public void PathAndTypeAndPatternAreAnded()
+    {
+        var plan = new Plan(Plan.SmbSchema, "t.yaml", "nfsv4", new PlanExclude([], [], []),
+            Rule("default", "", ""),
+            [PathRule("rule[0]", "directory", "", "Finance/**"),
+             PathRule("rule[1]", "file", "*.pdf", "Finance/**")]);
+        var s = new RuleSelector(plan, "root");
+        // A directory skips the file rule; a .pdf under Finance skips the directory rule.
+        Assert.Equal(0, s.Select("Finance/x", true).Index);
+        Assert.Equal(-1, s.Select("Finance/x.txt", false).Index);
+        Assert.Equal(1, s.Select("Finance/x.pdf", false).Index);
+        // The same file name outside the subtree falls to the default: path is anchored.
+        Assert.Equal(-1, s.Select("Legal/x.pdf", false).Index);
+    }
+
     static readonly Plan P = new(1, "t.yaml", "nfsv4",
         new PlanExclude([".snapshot", "./logs/*.gz"], [".snapshot"], ["logs/*.gz"]),
         Rule("default", "", ""),

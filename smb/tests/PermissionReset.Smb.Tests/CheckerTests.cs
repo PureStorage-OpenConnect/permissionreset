@@ -267,14 +267,14 @@ public class CheckerTests
 
     internal static readonly Plan Usual = MakePlan(Rule("rule[0]", "directory", "", DirWant), Rule("rule[1]", "file", "", FileWant));
 
-    static (List<CheckRecord> Records, CheckSummary Summary) Run(Plan plan, FakeTree tree, int workers = 1, string rootName = "root")
+    internal static (List<CheckRecord> Records, CheckSummary Summary) Run(Plan plan, FakeTree tree, int workers = 1, string rootName = "root")
     {
         var recs = new List<CheckRecord>();
         var s = new Checker(plan, tree, rootName, _ => null).Run(recs.Add, workers);
         return (recs.OrderBy(r => r.Path, StringComparer.Ordinal).ToList(), s);
     }
 
-    static CheckRecord At(List<CheckRecord> recs, string path) => Assert.Single(recs, r => r.Path == path);
+    internal static CheckRecord At(List<CheckRecord> recs, string path) => Assert.Single(recs, r => r.Path == path);
 
     // ---- the walk ------------------------------------------------------------------------------
 
@@ -843,5 +843,77 @@ public class CheckerTests
         var f = At(recs, "a");
         Assert.Equal(Outcome.Follows, f.Outcome);
         Assert.Null(f.DaclChange);
+    }
+}
+
+public class CheckerPathRuleTests
+{
+    // The departments demo over match.path, the docs/spec-guide.md example: one plan, one run
+    // root, the Finance/Payroll and Legal/Privileged exceptions listed before Finance/**, and a
+    // baseline default. "Explicit" here is Form.Protected -- a complete, non-inheriting ACL at the
+    // exception root (Desired.Classify's explicit form); each exception's children classify as
+    // inherits and need no write.
+
+    static PlanRule PathRule(string label, string type, string path, Ace[] dacl) =>
+        new(label, new PlanMatch(type, "", path), false, false, true, false, false, "", "",
+            [], dacl.Select(a => CheckerTests.PA(a)).ToList());
+
+    static Ace A(byte flags, string sid, uint mask = 0x1200a9) => CheckerTests.A(flags, sid, mask);
+
+    [Fact]
+    public void DepartmentExceptionsLandOnTheRightSubtrees()
+    {
+        const byte OI = 0x01, CI = 0x02, ID = 0x10;
+        var payroll = new[] { A((byte)(OI | CI), CheckerTests.Other, 0x1f01ff) };
+        var priv = new[] { A((byte)(OI | CI), CheckerTests.Admins, 0x1f01ff) };
+        var finance = new[] { A((byte)(OI | CI), CheckerTests.Users, 0x1f01ff) };
+        var plan = new Plan(Plan.SmbSchema, "t.yaml", "nfsv4", new PlanExclude([], [], []),
+            CheckerTests.Rule("default", "", "", CheckerTests.DirWant),
+            [PathRule("rule[0]", "directory", "Finance/Payroll/**", payroll),
+             PathRule("rule[1]", "directory", "Legal/Privileged/**", priv),
+             PathRule("rule[2]", "directory", "Finance/**", finance),
+             CheckerTests.Rule("rule[3]", "file", "", CheckerTests.FileWant)]);
+
+        var tree = new CheckerTests.FakeTree(new()
+        {
+            [""] = new(true, CheckerTests.DirWant, true),
+            ["Finance"] = new(true, finance, true),                                        // exception ACL, explicit
+            ["Finance/TR"] = new(true, [A((byte)(ID | OI | CI), CheckerTests.Users, 0x1f01ff)], false),
+            ["Finance/Payroll"] = new(true, payroll, true),                                // exception ACL, explicit
+            ["Finance/Payroll/q4"] = new(true, [A((byte)(ID | OI | CI), CheckerTests.Other, 0x1f01ff)], false),
+            ["Legal"] = new(true, CheckerTests.DirInherited, false),
+            ["Legal/Privileged"] = new(true, priv, true),
+            ["f.txt"] = new(false, CheckerTests.FileInherited, false),
+        });
+
+        var (recs, s) = CheckerTests.Run(plan, tree);
+        Assert.All(recs, r => Assert.Equal(Outcome.Ok, r.Outcome));
+        Assert.Empty(tree.Writes);                                   // nothing needs an explicit write
+
+        var pay = CheckerTests.At(recs, "Finance/Payroll");
+        Assert.Equal("rule[0]", pay.Rule);
+        Assert.Equal(Form.Protected, pay.Form);                      // the exception ACL is explicit here
+        var q4 = CheckerTests.At(recs, "Finance/Payroll/q4");
+        Assert.Equal("rule[0]", q4.Rule);
+        Assert.Equal(Form.Inherits, q4.Form);                        // its children only inherit
+
+        var fin = CheckerTests.At(recs, "Finance");
+        Assert.Equal("rule[2]", fin.Rule);
+        Assert.Equal(Form.Protected, fin.Form);
+        var tr = CheckerTests.At(recs, "Finance/TR");
+        Assert.Equal("rule[2]", tr.Rule);
+        Assert.Equal(Form.Inherits, tr.Form);
+
+        var lp = CheckerTests.At(recs, "Legal/Privileged");
+        Assert.Equal("rule[1]", lp.Rule);
+        Assert.Equal(Form.Protected, lp.Form);
+        var legal = CheckerTests.At(recs, "Legal");
+        Assert.Equal("default", legal.Rule);
+        Assert.Equal(Form.Inherits, legal.Form);
+
+        Assert.Equal("default", CheckerTests.At(recs, "").Rule);
+        Assert.Equal("rule[3]", CheckerTests.At(recs, "f.txt").Rule);
+        Assert.Equal(Form.Inherits, CheckerTests.At(recs, "f.txt").Form);
+        Assert.Equal(8, s.Count(Outcome.Ok));
     }
 }

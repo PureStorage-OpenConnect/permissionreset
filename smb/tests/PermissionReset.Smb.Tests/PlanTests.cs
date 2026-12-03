@@ -201,4 +201,35 @@ public class PlanTests
         int i = s.IndexOf(from, StringComparison.Ordinal);
         return s[..i] + to + s[(i + from.Length)..];
     }
+
+    static string SmbPathGolden => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "testdata", "smbplan-path.golden.json"));
+
+    // A match.path plan loads with the rule paths carried; rules that set no path have Path ""
+    // and older plans never carry the member at all (the other goldens parse unchanged above).
+    [Fact]
+    public void LoadsThePathPlanGolden()
+    {
+        var p = Plan.Parse(SmbPathGolden);
+        Assert.Equal(Plan.SmbSchema, p.Schema);
+        Assert.Equal("Finance/Payroll/**", p.Rules[0].Match.Path);
+        Assert.Equal("Legal/Privileged/**", p.Rules[1].Match.Path);
+        Assert.Equal("Finance/**", p.Rules[2].Match.Path);
+        Assert.Equal("Finance/**", p.Rules[3].Match.Path);          // ANDed with pattern "*.pdf"
+        Assert.Equal("*.pdf", p.Rules[3].Match.Pattern);
+        Assert.Equal("", p.Default.Match.Path);
+    }
+
+    // build-spec refuses a bad match.path at spec load; a hand-edited plan carrying one is
+    // refused here with the same validator rather than mis-matched.
+    [Theory]
+    [InlineData("\"path\": \"Finance/Payroll/**\"", "\"path\": \"/Finance\"", "starts with '/'")]
+    [InlineData("\"path\": \"Finance/Payroll/**\"", "\"path\": \"Finance//Payroll\"", "empty segment")]
+    [InlineData("\"path\": \"Finance/Payroll/**\"", "\"path\": \"Finance/Pa**\"", "whole segment")]
+    public void RefusesABadMatchPath(string from, string to, string want)
+    {
+        Assert.Contains(from, SmbPathGolden);
+        var e = Assert.Throws<PlanException>(() => Plan.Parse(ReplaceFirst(SmbPathGolden, from, to)));
+        Assert.Contains("rule[0]", e.Message);
+        Assert.Contains(want, e.Message);
+    }
 }
