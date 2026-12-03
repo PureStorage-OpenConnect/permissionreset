@@ -21,6 +21,15 @@ func TestProcessPathAppliesPathRulesRelativeToMatchRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, f := range []string{"Finance/Payroll/pay.txt", "Finance/readme.txt", "top.txt"} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(f)), []byte("x"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The departments shape (docs/spec-guide.md "Path rules"): each subtree
+	// exception is a directory rule plus a file rule on the same path, so a
+	// file under the exception selects the exception's file rule instead of
+	// falling to the baseline -- a directory-only rule would leave it there.
 	s := loadSpec(t, `
 protocol: posix
 default:
@@ -28,14 +37,18 @@ default:
 rules:
   - match: {type: directory, path: "Finance/Payroll/**"}
     mode: "0711"
+  - match: {type: file, path: "Finance/Payroll/**"}
+    mode: "0600"
   - match: {type: directory, path: "Finance/**"}
     mode: "0700"
+  - match: {type: file}
+    mode: "0640"
 `)
 	opts := Options{MatchRoot: root}
-	chmod := func(rel string, want uint32) {
+	chmod := func(rel string, isDir bool, want uint32) {
 		t.Helper()
 		p := filepath.Join(root, filepath.FromSlash(rel))
-		r := ProcessPath(kernelTransport(t), transport.Ref{Path: p}, true, s, opts, 0)
+		r := ProcessPath(kernelTransport(t), transport.Ref{Path: p}, isDir, s, opts, 0)
 		if r.Error != nil {
 			t.Fatalf("%s: %v", rel, r.Error)
 		}
@@ -50,10 +63,16 @@ rules:
 			t.Errorf("%s mode = 0%o, want 0%o", rel, got, want)
 		}
 	}
-	chmod("Finance/Payroll", 0o711) // the exception listed first wins
-	chmod("Finance/TR", 0o700)      // under Finance/** but not the exception
-	chmod("Finance", 0o700)         // Finance/** covers the folder itself
-	chmod("Legal", 0o644)           // outside every path rule: the default
+	chmod("Finance/Payroll", true, 0o711) // the exception listed first wins
+	chmod("Finance/TR", true, 0o700)      // under Finance/** but not the exception
+	chmod("Finance", true, 0o700)         // Finance/** covers the folder itself
+	chmod("Legal", true, 0o644)           // outside every path rule: the default
+	// Files: path ANDs with type, so pay.txt matches the exception's file
+	// rule -- not its directory rule -- and a file outside every path rule
+	// takes the baseline file rule.
+	chmod("Finance/Payroll/pay.txt", false, 0o600)
+	chmod("Finance/readme.txt", false, 0o640)
+	chmod("top.txt", false, 0o640)
 }
 
 func TestProcessPathRefusesPathRulesWithoutMatchRoot(t *testing.T) {

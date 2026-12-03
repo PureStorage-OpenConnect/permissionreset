@@ -218,3 +218,36 @@ func TestRelToRoot(t *testing.T) {
 		t.Error("RelToRoot outside the root = nil error, want a refusal")
 	}
 }
+
+// The rule-pair requirement behind the docs warning: with only a
+// type: directory exception, a file under the exception matches no exception
+// rule and falls to later rules or the default; the file rule on the same
+// path is what selects it.
+func TestMatchRulePairSelectsFilesUnderAnException(t *testing.T) {
+	s := mustParseSpec(t, `
+protocol: posix
+default: {mode: "0644"}
+rules:
+  - match: {type: directory, path: "Finance/Payroll/**"}
+    mode: "0711"
+  - match: {type: file, path: "Finance/Payroll/**"}
+    mode: "0600"
+`)
+	if p := s.EffectivePerms("/r/Finance/Payroll/pay.txt", "Finance/Payroll/pay.txt", false); p.Mode != "0600" {
+		t.Errorf("pay.txt mode = %q, want the exception's file rule 0600", p.Mode)
+	}
+	if p := s.EffectivePerms("/r/Finance/Payroll", "Finance/Payroll", true); p.Mode != "0711" {
+		t.Errorf("Payroll mode = %q, want the exception's directory rule 0711", p.Mode)
+	}
+
+	dirOnly := mustParseSpec(t, `
+protocol: posix
+default: {mode: "0644"}
+rules:
+  - match: {type: directory, path: "Finance/Payroll/**"}
+    mode: "0711"
+`)
+	if p := dirOnly.EffectivePerms("/r/Finance/Payroll/pay.txt", "Finance/Payroll/pay.txt", false); p.Mode != "0644" {
+		t.Errorf("pay.txt mode = %q, want the default 0644: a directory-only rule skips files (the trap)", p.Mode)
+	}
+}

@@ -849,10 +849,12 @@ public class CheckerTests
 public class CheckerPathRuleTests
 {
     // The departments demo over match.path, the docs/spec-guide.md example: one plan, one run
-    // root, the Finance/Payroll and Legal/Privileged exceptions listed before Finance/**, and a
-    // baseline default. "Explicit" here is Form.Protected -- a complete, non-inheriting ACL at the
-    // exception root (Desired.Classify's explicit form); each exception's children classify as
-    // inherits and need no write.
+    // root, and each subtree exception as a RULE PAIR: a directory rule whose OI|CI ACEs are
+    // written once (explicit, protected -- Desired.Classify's explicit form) at the subtree root,
+    // and a file rule with the same principals and no inherit flags, so files under the subtree
+    // classify as inheriting from it. A "type: directory" exception alone is the trap
+    // ADirectoryOnlyExceptionLeavesFilesToTheBaseline documents: files skip it and fall to the
+    // baseline, so the checker wants an explicit baseline write on every one of them.
 
     static PlanRule PathRule(string label, string type, string path, Ace[] dacl) =>
         new(label, new PlanMatch(type, "", path), false, false, true, false, false, "", "",
@@ -860,60 +862,114 @@ public class CheckerPathRuleTests
 
     static Ace A(byte flags, string sid, uint mask = 0x1200a9) => CheckerTests.A(flags, sid, mask);
 
-    [Fact]
-    public void DepartmentExceptionsLandOnTheRightSubtrees()
+    const byte OI = 0x01, CI = 0x02, ID = 0x10;
+    const uint Full = 0x1f01ff;
+
+    static Ace[] Dir(byte flags, string sid) => [A(flags, sid, Full)];
+
+    // The demo plan: exceptions first (dir+file pairs), the Finance subtree behind its
+    // exception, a baseline file rule, and the baseline default for directories.
+    static Plan Demo()
     {
-        const byte OI = 0x01, CI = 0x02, ID = 0x10;
-        var payroll = new[] { A((byte)(OI | CI), CheckerTests.Other, 0x1f01ff) };
-        var priv = new[] { A((byte)(OI | CI), CheckerTests.Admins, 0x1f01ff) };
-        var finance = new[] { A((byte)(OI | CI), CheckerTests.Users, 0x1f01ff) };
+        return new Plan(Plan.SmbSchema, "t.yaml", "nfsv4", new PlanExclude([], [], []),
+            CheckerTests.Rule("default", "", "", CheckerTests.DirWant),
+            [PathRule("rule[0]", "directory", "Finance/Payroll/**", Dir((byte)(OI | CI), CheckerTests.Other)),
+             PathRule("rule[1]", "file", "Finance/Payroll/**", Dir(0, CheckerTests.Other)),
+             PathRule("rule[2]", "directory", "Legal/Privileged/**", Dir((byte)(OI | CI), CheckerTests.Admins)),
+             PathRule("rule[3]", "file", "Legal/Privileged/**", Dir(0, CheckerTests.Admins)),
+             PathRule("rule[4]", "directory", "Finance/**", Dir((byte)(OI | CI), CheckerTests.Users)),
+             PathRule("rule[5]", "file", "Finance/**", Dir(0, CheckerTests.Users)),
+             CheckerTests.Rule("rule[6]", "file", "", CheckerTests.FileWant)]);
+    }
+
+    static CheckerTests.FakeTree DemoTree()
+    {
+        return new CheckerTests.FakeTree(new()
+        {
+            [""] = new(true, CheckerTests.DirWant, true),
+            ["Finance"] = new(true, Dir((byte)(OI | CI), CheckerTests.Users), true),          // exception ACL, explicit
+            ["Finance/readme.txt"] = new(false, Dir(ID, CheckerTests.Users), false),          // inherits it
+            ["Finance/Payroll"] = new(true, Dir((byte)(OI | CI), CheckerTests.Other), true),  // exception ACL, explicit
+            ["Finance/Payroll/pay.txt"] = new(false, Dir(ID, CheckerTests.Other), false),     // inherits it
+            ["Finance/Payroll/q4"] = new(true, Dir((byte)(ID | OI | CI), CheckerTests.Other), false),
+            ["Finance/Payroll/q4/report.xlsx"] = new(false, Dir(ID, CheckerTests.Other), false),
+            ["Legal"] = new(true, CheckerTests.DirInherited, false),
+            ["Legal/Privileged"] = new(true, Dir((byte)(OI | CI), CheckerTests.Admins), true),
+            ["Legal/Privileged/deal.docx"] = new(false, Dir(ID, CheckerTests.Admins), false),
+            ["f.txt"] = new(false, CheckerTests.FileInherited, false),
+        });
+    }
+
+    [Fact]
+    public void DepartmentExceptionsCoverFilesToo()
+    {
+        var tree = DemoTree();
+        var (recs, s) = CheckerTests.Run(Demo(), tree);
+        Assert.All(recs, r => Assert.Equal(Outcome.Ok, r.Outcome));
+        Assert.Empty(tree.Writes);                                    // nothing needs an explicit write
+
+        Assert.Equal("rule[0]", CheckerTests.At(recs, "Finance/Payroll").Rule);
+        Assert.Equal(Form.Protected, CheckerTests.At(recs, "Finance/Payroll").Form);
+        Assert.Equal("rule[2]", CheckerTests.At(recs, "Legal/Privileged").Rule);
+        Assert.Equal(Form.Protected, CheckerTests.At(recs, "Legal/Privileged").Form);
+        Assert.Equal("rule[4]", CheckerTests.At(recs, "Finance").Rule);
+        Assert.Equal(Form.Protected, CheckerTests.At(recs, "Finance").Form);
+
+        // Dirs inside an exception inherit it under the exception's directory rule.
+        var q4 = CheckerTests.At(recs, "Finance/Payroll/q4");
+        Assert.Equal("rule[0]", q4.Rule);
+        Assert.Equal(Form.Inherits, q4.Form);
+        Assert.Equal("default", CheckerTests.At(recs, "Legal").Rule);
+        Assert.Equal(Form.Inherits, CheckerTests.At(recs, "Legal").Form);
+
+        // Every file under an exception matches the exception's file rule and only
+        // inherits; the file rule is what makes that possible (a "type: directory"
+        // exception alone would leave them to the baseline -- see the trap test below).
+        foreach (var (path, label) in new[]
+        {
+            ("Finance/Payroll/pay.txt", "rule[1]"),
+            ("Finance/Payroll/q4/report.xlsx", "rule[1]"),
+            ("Legal/Privileged/deal.docx", "rule[3]"),
+            ("Finance/readme.txt", "rule[5]"),
+        })
+        {
+            var f = CheckerTests.At(recs, path);
+            Assert.Equal(label, f.Rule);
+            Assert.Equal(Form.Inherits, f.Form);
+            Assert.Equal(Outcome.Ok, f.Outcome);
+        }
+
+        // A root-level file is the baseline's file rule.
+        Assert.Equal("rule[6]", CheckerTests.At(recs, "f.txt").Rule);
+        Assert.Equal(Form.Inherits, CheckerTests.At(recs, "f.txt").Form);
+        Assert.Equal(11, s.Count(Outcome.Ok));
+    }
+
+    // The trap the docs warn about: with the exception restricted to type: directory,
+    // a file under it matches no exception rule and falls to the baseline file rule.
+    // Its stored ACL (inherited from the exception) then mismatches the baseline's
+    // desired ACL, so instead of inheriting the exception every such file wants an
+    // explicit baseline write -- payroll files end up with baseline access.
+    [Fact]
+    public void ADirectoryOnlyExceptionLeavesFilesToTheBaseline()
+    {
         var plan = new Plan(Plan.SmbSchema, "t.yaml", "nfsv4", new PlanExclude([], [], []),
             CheckerTests.Rule("default", "", "", CheckerTests.DirWant),
-            [PathRule("rule[0]", "directory", "Finance/Payroll/**", payroll),
-             PathRule("rule[1]", "directory", "Legal/Privileged/**", priv),
-             PathRule("rule[2]", "directory", "Finance/**", finance),
-             CheckerTests.Rule("rule[3]", "file", "", CheckerTests.FileWant)]);
-
+            [PathRule("rule[0]", "directory", "Finance/Payroll/**", Dir((byte)(OI | CI), CheckerTests.Other)),
+             CheckerTests.Rule("rule[1]", "file", "", CheckerTests.FileWant)]);
         var tree = new CheckerTests.FakeTree(new()
         {
             [""] = new(true, CheckerTests.DirWant, true),
-            ["Finance"] = new(true, finance, true),                                        // exception ACL, explicit
-            ["Finance/TR"] = new(true, [A((byte)(ID | OI | CI), CheckerTests.Users, 0x1f01ff)], false),
-            ["Finance/Payroll"] = new(true, payroll, true),                                // exception ACL, explicit
-            ["Finance/Payroll/q4"] = new(true, [A((byte)(ID | OI | CI), CheckerTests.Other, 0x1f01ff)], false),
-            ["Legal"] = new(true, CheckerTests.DirInherited, false),
-            ["Legal/Privileged"] = new(true, priv, true),
-            ["f.txt"] = new(false, CheckerTests.FileInherited, false),
+            ["Finance"] = new(true, CheckerTests.DirInherited, false),
+            ["Finance/Payroll"] = new(true, Dir((byte)(OI | CI), CheckerTests.Other), true),
+            ["Finance/Payroll/pay.txt"] = new(false, Dir(ID, CheckerTests.Other), false),
         });
-
-        var (recs, s) = CheckerTests.Run(plan, tree);
-        Assert.All(recs, r => Assert.Equal(Outcome.Ok, r.Outcome));
-        Assert.Empty(tree.Writes);                                   // nothing needs an explicit write
-
+        var (recs, _) = CheckerTests.Run(plan, tree);
         var pay = CheckerTests.At(recs, "Finance/Payroll");
         Assert.Equal("rule[0]", pay.Rule);
-        Assert.Equal(Form.Protected, pay.Form);                      // the exception ACL is explicit here
-        var q4 = CheckerTests.At(recs, "Finance/Payroll/q4");
-        Assert.Equal("rule[0]", q4.Rule);
-        Assert.Equal(Form.Inherits, q4.Form);                        // its children only inherit
-
-        var fin = CheckerTests.At(recs, "Finance");
-        Assert.Equal("rule[2]", fin.Rule);
-        Assert.Equal(Form.Protected, fin.Form);
-        var tr = CheckerTests.At(recs, "Finance/TR");
-        Assert.Equal("rule[2]", tr.Rule);
-        Assert.Equal(Form.Inherits, tr.Form);
-
-        var lp = CheckerTests.At(recs, "Legal/Privileged");
-        Assert.Equal("rule[1]", lp.Rule);
-        Assert.Equal(Form.Protected, lp.Form);
-        var legal = CheckerTests.At(recs, "Legal");
-        Assert.Equal("default", legal.Rule);
-        Assert.Equal(Form.Inherits, legal.Form);
-
-        Assert.Equal("default", CheckerTests.At(recs, "").Rule);
-        Assert.Equal("rule[3]", CheckerTests.At(recs, "f.txt").Rule);
-        Assert.Equal(Form.Inherits, CheckerTests.At(recs, "f.txt").Form);
-        Assert.Equal(8, s.Count(Outcome.Ok));
+        Assert.Equal(Outcome.Ok, pay.Outcome);
+        var f = CheckerTests.At(recs, "Finance/Payroll/pay.txt");
+        Assert.Equal("rule[1]", f.Rule);                  // the file missed the exception entirely
+        Assert.Equal(Outcome.Write, f.Outcome);           // and wants an explicit baseline rewrite
     }
 }

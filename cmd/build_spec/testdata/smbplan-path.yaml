@@ -8,7 +8,10 @@ default:
     - "A:fd:EVERYONE@:rxtncy"
     - "A:fdg:smb-admins@example.net:rwaDdxtTnNcCoy"
 rules:
-  # Exceptions first: the shadow check refuses this file otherwise.
+  # Exceptions first: the shadow check refuses this file otherwise. The
+  # directory-only rules here pin the plan's shape; a real departments spec
+  # pairs each with a type: file rule on the same path so files under the
+  # exception inherit it too (examples/smb_departments_path_rules.yaml).
   - match: {type: directory, path: "Finance/Payroll/**"}
     acl:
       - "A:fdg:payroll-admins@example.net:rwaDdxtTnNcCoy"

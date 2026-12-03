@@ -920,7 +920,15 @@ storageadmins@corp.example.com</code></pre>
 
 <p>Folder vs children: <code>path: "Finance"</code> matches the folder only; <code>path: "Finance/**"</code> matches the folder and every descendant. First-match ordering is unchanged, and spec load refuses the one provable ordering mistake&mdash;an earlier literal <code>L/**</code> (or <code>**</code>) rule shadowing a later rule under <code>L</code>&mdash;naming both rules and telling you to move the more specific rule first.</p>
 
-<p>Give a <code>**</code> path rule an ACL whose ACEs carry inherit flags (<code>fd</code> on NFSv4, OI/CI on SMB): the folder gets one explicit, protected ACL and every descendant inherits it (the checker classifies children as <code>inherits</code>, so the walk writes nothing below the exception root). A <code>**</code> rule without inherit flags puts an explicit ACL on every descendant&mdash;legal, rarely wanted. A complete example ships as <code>examples/smb_departments_path_rules.yaml</code>.</p>
+<p><strong>Inheritance and files: each subtree exception is a pair of rules.</strong> The <code>type: directory</code> rule's ACL carries inherit flags (<code>fd</code> on NFSv4, OI/CI on SMB): the folder gets one explicit, protected ACL and every descendant directory inherits it (the checker classifies children as <code>inherits</code>, so the walk writes nothing below the exception root). The <code>type: file</code> rule on the same path carries the same principals with <strong>no</strong> inherit flags, which is what lets a file under the exception classify as inheriting from the folder instead of needing its own write.</p>
+
+<p>Two traps, both caught by a <code>check</code> before you apply:</p>
+<ol>
+  <li>A <code>type: directory</code> exception alone leaves the files under it to later rules or the default: a file matches no directory rule, its wanted ACL is the baseline instead of what it inherits from the exception, and the checker wants an explicit baseline write on every such file&mdash;payroll files end up with baseline access.</li>
+  <li>A single path-only rule (no <code>type:</code>) with inherit-flagged ACEs does not fix it: the rule matches files too, but a file's wanted ACL then carries the inherit flags while what it actually inherits does not, so the checker still wants an explicit write on every file.</li>
+</ol>
+
+<p>A <code>**</code> directory rule whose ACL has no inherit flags puts an explicit ACL on every descendant directory&mdash;legal, rarely wanted. A complete example ships as <code>examples/smb_departments_path_rules.yaml</code>.</p>
 
 <p>Plans: <code>build-spec --smb-plan</code> carries <code>path</code>; older <code>permissionreset-smb</code> (v0.2.0 and earlier) refuses such a plan rather than ignoring the rule. <code>build-spec --sacl-plan</code> refuses a spec that uses <code>match.path</code>. Plans for specs without path rules are byte-identical to before.</p>
 

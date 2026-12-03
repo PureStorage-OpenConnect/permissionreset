@@ -350,21 +350,45 @@ first match decides.
 
 ```yaml
 rules:
-  - match: {type: directory, path: "Finance/Payroll/**"}   # exception first
+  - match: {type: directory, path: "Finance/Payroll/**"}   # exception first: dirs, fd ACEs
+    acl: [...]   # fd (inherit) flags
+  - match: {type: file, path: "Finance/Payroll/**"}        # files: same principals, no flags
     acl: [...]
   - match: {type: directory, path: "Legal/Privileged/**"}
     acl: [...]
+  - match: {type: file, path: "Legal/Privileged/**"}
+    acl: [...]
   - match: {type: directory, path: "Finance/**"}           # the subtree behind its exception
     acl: [...]
+  - match: {type: file, path: "Finance/**"}
+    acl: [...]
+  - match: {type: file}                                    # baseline files
+    acl: [...]
 default:
-  acl: [...]   # baseline, files included
+  acl: [...]   # baseline directories
 ```
 
-Inheritance note: give a `**` path rule an ACL whose ACEs carry container/object inherit flags
-(`fd` on NFSv4, OI/CI on SMB). The folder then gets that ACL as its one explicit, protected ACL
-and every descendant simply inherits it — the checker classifies children as `inherits` and the
-walk writes nothing explicit below the exception root, so there is no ACE bloat. A `**` rule whose
-ACL has no inherit flags instead puts an explicit ACL on every descendant: legal, rarely wanted.
+Inheritance and files — the part that trips people up: **each subtree exception is a pair of
+rules.** The `type: directory` rule's ACL carries container/object inherit flags (`fd` on NFSv4,
+OI/CI on SMB), so the folder gets that ACL as its one explicit, protected ACL and every
+descendant directory simply inherits it — the checker classifies children as `inherits` and the
+walk writes nothing explicit below the exception root, so there is no ACE bloat. The `type: file`
+rule on the same path carries the same principals with **no** inherit flags, which is what lets a
+file under the exception classify as inheriting from the folder instead of needing its own write.
+
+Two traps, both caught by a `check` before you apply:
+
+1. **A `type: directory` exception alone leaves the files under it to later rules or the
+   default.** A file matches no directory rule, so it falls to the baseline; its wanted ACL is
+   then the baseline, not what it inherits from the exception folder, and the checker wants an
+   explicit baseline write on every such file — payroll files end up with baseline access.
+2. **A single path-only rule (no `type:`) with inherit-flagged ACEs does not fix it.** The rule
+   then matches files too, but a file's wanted ACL carries the inherit flags while what it
+   actually inherits does not, so the checker still wants an explicit write on every file.
+
+The file rule is the recommended form, paired with the directory rule as above. A `**` directory
+rule whose ACL has no inherit flags instead puts an explicit ACL on every descendant directory:
+legal, rarely wanted.
 A complete example ships as `examples/smb_departments_path_rules.yaml`.
 
 Plan and compatibility notes: `build-spec --smb-plan` carries each rule's `path` in the plan;
