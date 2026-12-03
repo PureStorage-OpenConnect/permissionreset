@@ -1,0 +1,44 @@
+# Departments demo in one spec: a baseline default for the whole tree, with
+# Finance/Payroll and Legal/Privileged exceptions scoped by match.path and a
+# Finance-wide rule behind them. Match paths are relative to the run root, so
+# one spec and one run root replaces one spec per exception.
+#
+# Drive the SMB share with the plan flow:
+#
+#   build-spec --smb-plan examples/smb_departments_path_rules.yaml > dept.plan.json
+#   permissionreset-smb check dept.plan.json \\array\share\dept --dry-run  (see smb docs)
+#
+# Protocol: the plan flow reads an nfsv4 spec (its ACE lines carry the OI/CI
+# inheritance intent as f/d flags), as every --smb-plan spec does. Under
+# permissionreset-smb, match.path folds case, as SMB names do; under the
+# Go run (permissionreset --spec, nfsv4) the same paths match
+# case-sensitively, as NFS names do.
+#
+# Every directory ACL uses fd (container/object inherit) ACEs: the exception
+# folder gets the ACL as an explicit, protected ACL and every descendant
+# inherits it, so the walk writes nothing below the exception root (see
+# "Path rules" in docs/spec-guide.md).
+protocol: nfsv4
+exclude:
+  - .snapshot
+
+default:
+  # Baseline: department users read-traverse, admins full control.
+  acl:
+    - "A:fd:dept-users@example.net:rxtncy"
+    - "A:fdg:smb-admins@example.net:rwaDdxtTnNcCoy"
+
+rules:
+  # Exceptions first: first match wins, and spec load refuses this file in
+  # the reverse (shadowed) order.
+  - match: {type: directory, path: "Finance/Payroll/**"}
+    acl:
+      - "A:fd:payroll-users@example.net:rxtncy"
+      - "A:fdg:payroll-admins@example.net:rwaDdxtTnNcCoy"
+  - match: {type: directory, path: "Legal/Privileged/**"}
+    acl:
+      - "A:fdg:legal-privileged@example.net:rwaDdxtTnNcCoy"
+  - match: {type: directory, path: "Finance/**"}
+    acl:
+      - "A:fd:dept-users@example.net:rxtncy"
+      - "A:fdg:finance-rw@example.net:rwaDdxtTnNcCoy"
