@@ -84,7 +84,11 @@ func runPreflight(tr transport.Transport, cfg Config, errOut io.Writer) error {
 		err = apply.CheckKeepDACLTarget(tr, transport.Ref{Path: cfg.Root})
 	}
 	if err == nil {
-		err = apply.ProbePreflight(tr, transport.Ref{Path: cfg.Root}, cfg.Spec)
+		matchRoot := cfg.MatchRoot
+	if matchRoot == "" {
+		matchRoot = cfg.Root
+	}
+	err = apply.ProbePreflight(tr, transport.Ref{Path: cfg.Root}, cfg.Spec, matchRoot)
 	}
 	if err == nil {
 		if cfg.Spec.Protocol == "nfsv4" && !cfg.Validate {
@@ -290,6 +294,11 @@ type Config struct {
 	// sets it to the manifest root, so `logs/*.gz` names the same objects
 	// whichever partition reaches them (PS-12, #81).
 	ExcludeRoot string
+	// MatchRoot anchors match.path rule globs. Empty means Root. A partition
+	// sets it to the manifest root, exactly as ExcludeRoot does for slash
+	// excludes, so `Finance/**` names the same objects whichever partition
+	// reaches them.
+	MatchRoot string
 	// Handoff lists directories under Root that another partition owns. Each is
 	// pruned like an excluded directory -- not fixed, not descended -- but
 	// counted in Result.HandedOff and recorded as HANDOFF:, never as an
@@ -530,6 +539,10 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	if err != nil {
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		return result, errRunFailed
+	}
+	matchRoot := cfg.MatchRoot
+	if matchRoot == "" {
+		matchRoot = cfg.Root
 	}
 	result.Excludes = effectiveExcludes
 	handoff, err := newHandoff(cfg)
@@ -921,7 +934,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	// One resolver for the whole run: it memoizes, and the apply workers all
 	// share it rather than each rediscovering the same handful of principals.
 	resolver := idmap.NewNSS()
-	opts := apply.Options{DryRun: cfg.DryRun, Compare: cfg.Compare, SetOwner: cfg.SetOwner, Idmap: resolver, AllowAuditedDACLReset: cfg.AllowAuditedDACLReset}
+	opts := apply.Options{DryRun: cfg.DryRun, Compare: cfg.Compare, SetOwner: cfg.SetOwner, Idmap: resolver, AllowAuditedDACLReset: cfg.AllowAuditedDACLReset, MatchRoot: matchRoot}
 	fmt.Fprintln(out)
 
 	if !cfg.DryRun {
@@ -991,7 +1004,11 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	}
 	if cfg.Spec.Protocol == "nfsv4" && !cfg.DryRun && !cfg.Compare && !cfg.SetOwner {
 		popts.DirACL = func(path string) []byte {
-			perms := cfg.Spec.EffectivePerms(path, true)
+			// A rel error (path outside matchRoot) falls through to "":
+			// a path rule then does not select this directory, no ACL is
+			// folded into READDIR, and the ordinary apply path decides.
+			rel, _ := spec.RelToRoot(matchRoot, path)
+			perms := cfg.Spec.EffectivePerms(path, rel, true)
 			// A rule that keeps auditing must read the directory before it
 			// writes, which a write folded into READDIR cannot do.
 			if len(perms.ACL) == 0 || perms.PreserveSACL() {
@@ -1156,7 +1173,11 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			var refs []transport.Ref
 			var refIdx []int
 			for _, p := range pendingEntries {
-				perms := cfg.Spec.EffectivePerms(p.e.Path, p.e.IsDir)
+				// A rel error gives "", under which a path rule does not
+				// select the object; applyKeepDACL's own per-object GetACL is
+				// the fallback when this batch then reads nothing for it.
+				rel, _ := spec.RelToRoot(matchRoot, p.e.Path)
+				perms := cfg.Spec.EffectivePerms(p.e.Path, rel, p.e.IsDir)
 				reads := useACLBatch && (perms.KeepDACL() || perms.PreserveSACL())
 				if reads || detailedRead {
 					refs = append(refs, p.e.Ref())
@@ -1469,6 +1490,10 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	// shares one: the resolver memoizes, and a spec names a handful of
 	// principals however many objects it touches.
 	resolver := idmap.NewNSS()
+	validateMatchRoot := cfg.MatchRoot
+	if validateMatchRoot == "" {
+		validateMatchRoot = cfg.Root
+	}
 
 	result = base
 	st := &stats.Stats{}
@@ -1621,7 +1646,7 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 			if cachedACLs != nil {
 				acl = cachedACLs[i]
 			}
-			r := apply.ValidatePath(tr, v.e.Ref(), v.e.IsDir, cfg.Spec, v.e.Mode, acl, resolver)
+			r := apply.ValidatePath(tr, v.e.Ref(), v.e.IsDir, cfg.Spec, v.e.Mode, acl, resolver, validateMatchRoot)
 			if r.Error != nil {
 				mu.Lock()
 				errCount++

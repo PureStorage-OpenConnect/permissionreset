@@ -35,6 +35,13 @@ type Options struct {
 	SetOwner bool           // apply owner/group from spec (requires root or CAP_CHOWN)
 	Idmap    idmap.Resolver // reconciles numeric and name@domain ACE principals; nil compares strictly
 
+	// MatchRoot is the root match.path rules are relative to: the run's
+	// overall target root (a partition's manifest root, not its sub-root).
+	// Empty means no path rule can be honored: ruleRel refuses a spec that
+	// has one rather than matching it against a guessed root. A spec without
+	// match.path never consults it.
+	MatchRoot string
+
 	// CachedACL, when non-nil, is used by applyKeepDACL and applyPreserveSACL
 	// instead of calling
 	// t.GetACL -- the caller's batch pre-fetch (run.go's processBatch, the way
@@ -50,6 +57,21 @@ type Options struct {
 	// reset (an acl: rule with no sacl: key) refuses any object that already
 	// carries audit ACEs (ErrAuditedObject) instead of writing it.
 	AllowAuditedDACLReset bool
+}
+
+// ruleRel resolves an object path to the run-root-relative form a rule's
+// match.path globs over (spec.MatchRule's rel). A spec without path rules
+// needs no root and gets "" (never consulted). A spec with path rules and no
+// known root is refused: guessing one would silently scope the rule to the
+// wrong subtree.
+func ruleRel(s *spec.Spec, path, matchRoot string) (string, error) {
+	if !s.HasPathRules() {
+		return "", nil
+	}
+	if matchRoot == "" {
+		return "", fmt.Errorf("%s: the spec uses match.path rules, which need the run's target root, and this caller did not supply one", path)
+	}
+	return spec.RelToRoot(matchRoot, path)
 }
 
 // uidGidCache caches name-to-id lookups so we don't hit nsswitch per file.
@@ -157,7 +179,11 @@ func ProcessPath(t transport.Transport, ref transport.Ref, isDir bool, s *spec.S
 		return r
 	}
 
-	perms := s.EffectivePerms(path, isDir)
+	rel, err := ruleRel(s, path, opts.MatchRoot)
+	if err != nil {
+		return Result{Error: err}
+	}
+	perms := s.EffectivePerms(path, rel, isDir)
 	if perms.Owner == "" && perms.Group == "" {
 		return r
 	}
@@ -179,7 +205,11 @@ func ProcessPath(t transport.Transport, ref transport.Ref, isDir bool, s *spec.S
 
 func applyPosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, opts Options, cachedMode uint32) Result {
 	path := ref.Path
-	perms := s.EffectivePerms(path, isDir)
+	rel, err := ruleRel(s, path, opts.MatchRoot)
+	if err != nil {
+		return Result{Error: err}
+	}
+	perms := s.EffectivePerms(path, rel, isDir)
 	if perms.Mode == "" {
 		return Result{Skipped: true}
 	}
@@ -223,7 +253,11 @@ func applyPosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 
 func applyNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, opts Options) Result {
 	path := ref.Path
-	perms := s.EffectivePerms(path, isDir)
+	rel, err := ruleRel(s, path, opts.MatchRoot)
+	if err != nil {
+		return Result{Error: err}
+	}
+	perms := s.EffectivePerms(path, rel, isDir)
 
 	if perms.KeepDACL() {
 		return applyKeepDACL(t, ref, perms, opts)
@@ -559,7 +593,11 @@ func applyPreserveSACL(t transport.Transport, ref transport.Ref, perms *spec.Rul
 }
 
 func applySMB(path string, isDir bool, s *spec.Spec, opts Options) Result {
-	perms := s.EffectivePerms(path, isDir)
+	rel, err := ruleRel(s, path, opts.MatchRoot)
+	if err != nil {
+		return Result{Error: err}
+	}
+	perms := s.EffectivePerms(path, rel, isDir)
 	if len(perms.DACL) == 0 {
 		return Result{Skipped: true}
 	}
@@ -606,20 +644,26 @@ type ValidateResult struct {
 //
 // cachedACL, when non-nil, is used instead of calling t.GetACL, allowing the
 // caller to pre-fetch ACLs in batch.
-func ValidatePath(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, cachedMode uint32, cachedACL []byte, resolver idmap.Resolver) ValidateResult {
+// matchRoot is Options.MatchRoot's: the root match.path rules are relative
+// to, "" only when the spec has none.
+func ValidatePath(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, cachedMode uint32, cachedACL []byte, resolver idmap.Resolver, matchRoot string) ValidateResult {
 	switch s.Protocol {
 	case "posix":
-		return validatePosix(t, ref, isDir, s, cachedMode)
+		return validatePosix(t, ref, isDir, s, cachedMode, matchRoot)
 	case "nfsv4":
-		return validateNFSv4(t, ref, isDir, s, cachedACL, resolver)
+		return validateNFSv4(t, ref, isDir, s, cachedACL, resolver, matchRoot)
 	default:
 		return ValidateResult{Error: fmt.Errorf("validate not supported for protocol %q", s.Protocol)}
 	}
 }
 
-func validatePosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, cachedMode uint32) ValidateResult {
+func validatePosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, cachedMode uint32, matchRoot string) ValidateResult {
 	path := ref.Path
-	perms := s.EffectivePerms(path, isDir)
+	rel, err := ruleRel(s, path, matchRoot)
+	if err != nil {
+		return ValidateResult{Error: err}
+	}
+	perms := s.EffectivePerms(path, rel, isDir)
 	var mismatches []string
 
 	if perms.Mode != "" {
@@ -653,9 +697,13 @@ func validatePosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec
 	}
 }
 
-func validateNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, cachedACL []byte, resolver idmap.Resolver) ValidateResult {
+func validateNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, cachedACL []byte, resolver idmap.Resolver, matchRoot string) ValidateResult {
 	path := ref.Path
-	perms := s.EffectivePerms(path, isDir)
+	rel, err := ruleRel(s, path, matchRoot)
+	if err != nil {
+		return ValidateResult{Error: err}
+	}
+	perms := s.EffectivePerms(path, rel, isDir)
 	var mismatches []string
 
 	switch {
@@ -962,7 +1010,9 @@ var ErrAuditNotRetained = auditproof.ErrAuditNotRetained
 //     probe never touches a real object for longer than it takes to restore
 //     it, so whose audit ACEs it carries doesn't matter, only whether this
 //     identity can write and keep one.
-func ProbePreflight(t transport.Transport, ref transport.Ref, s *spec.Spec) (resultErr error) {
+// matchRoot is Options.MatchRoot's: the root match.path rules are relative to
+// (the run's overall target root). "" only for a spec without path rules.
+func ProbePreflight(t transport.Transport, ref transport.Ref, s *spec.Spec, matchRoot string) (resultErr error) {
 	target, isDir, cleanup, err := t.ProbeTarget(ref)
 	if err != nil {
 		return err
@@ -984,7 +1034,7 @@ func ProbePreflight(t transport.Transport, ref transport.Ref, s *spec.Spec) (res
 
 	if s.Protocol != "nfsv4" {
 		// Posix chmods a mode bit; there is no ACL to read back or restore.
-		return ProcessPath(t, target, isDir, s, Options{DryRun: false}, 0).Error
+		return ProcessPath(t, target, isDir, s, Options{DryRun: false, MatchRoot: matchRoot}, 0).Error
 	}
 
 	orig, err := t.GetACL(target)
@@ -1024,7 +1074,11 @@ func ProbePreflight(t transport.Transport, ref transport.Ref, s *spec.Spec) (res
 		}
 	}()
 
-	matched := s.EffectivePerms(target.Path, isDir)
+	rel, relErr := ruleRel(s, target.Path, matchRoot)
+	if relErr != nil {
+		return relErr
+	}
+	matched := s.EffectivePerms(target.Path, rel, isDir)
 	matchedSacl := matched.SaclACEs()
 
 	// Whether ProcessPath is actually going to issue a SetACL, predicted from
@@ -1049,7 +1103,7 @@ func ProbePreflight(t transport.Transport, ref transport.Ref, s *spec.Spec) (res
 	// The probe target is disposable, so the audited-object refusal
 	// (ErrAuditedObject) does not apply to it: what it carries is restored and
 	// then removed.
-	if err := ProcessPath(t, target, isDir, s, Options{AllowAuditedDACLReset: true}, 0).Error; err != nil {
+	if err := ProcessPath(t, target, isDir, s, Options{AllowAuditedDACLReset: true, MatchRoot: matchRoot}, 0).Error; err != nil {
 		if len(matchedSacl) > 0 && isAuditAccessDenied(err) {
 			return fmt.Errorf("%w: %v", ErrAuditPrivilege, err)
 		}

@@ -188,6 +188,9 @@ func runPartition(ctx context.Context, plan *partition.Plan, job partition.Job, 
 	}
 	cfg := bcr.cfg
 	cfg.ExcludeRoot = plan.Root
+	// match.path rules are relative to the manifest's root, as slash excludes
+	// are: `Finance/**` names the same objects whichever partition reaches them.
+	cfg.MatchRoot = plan.Root
 	cfg.Handoff = job.Handoff
 
 	res, runErr := runCommand(ctx, cfg, out)

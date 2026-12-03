@@ -31,6 +31,17 @@ type Rule struct {
 type RuleMatch struct {
 	Type    string `yaml:"type"`
 	Pattern string `yaml:"pattern"`
+	// Path scopes the rule to objects at a path relative to the run root, as a
+	// '/'-separated glob (pathglob.go): "**" as a whole segment spans depths,
+	// every other segment is one filepath.Match against one path segment. ""
+	// (the key omitted) matches at any path, exactly as a spec without it
+	// always has. It ANDs with Type and Pattern, and matching is
+	// case-insensitive only for protocol smb.
+	Path string `yaml:"path"`
+
+	// parsedPath is Path parsed once at validate, populated like encodedACL:
+	// Load-built specs carry it, struct literals parse lazily at match time.
+	parsedPath *pathPattern
 }
 
 type RulePerms struct {
@@ -237,9 +248,20 @@ func (s *Spec) validate() error {
 				return fmt.Errorf("%s: invalid glob pattern %q: %w", label, r.Match.Pattern, err)
 			}
 		}
+		if r.Match.Path != "" {
+			pp, err := parsePathPattern(r.Match.Path)
+			if err != nil {
+				return fmt.Errorf("%s: %w", label, err)
+			}
+			r.Match.parsedPath = pp
+		}
 		if err := s.validatePerms(label, &r.RulePerms); err != nil {
 			return err
 		}
+	}
+
+	if err := s.checkPathShadowing(); err != nil {
+		return err
 	}
 
 	for i, p := range s.Exclude {
@@ -533,8 +555,95 @@ func (s *Spec) KeepDACLRules() []string {
 	return out
 }
 
-func (s *Spec) MatchRule(path string, isDir bool) *Rule {
+// HasPathRules reports whether any rule uses match.path. Callers that would
+// match rules without knowing the run's target root refuse such a spec (the
+// path of an object relative to that root is what match.path globs over).
+func (s *Spec) HasPathRules() bool {
+	for i := range s.Rules {
+		if s.Rules[i].Match.Path != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkPathShadowing refuses the classic first-match ordering mistake: a rule
+// an earlier rule provably shadows, where "provably" is kept deliberately
+// narrow so that only the literal-prefix case is caught and every other
+// overlap stays legal (first match decides). An earlier rule shadows a later
+// one when the earlier rule has no pattern, a type that is empty or equal to
+// the later one's, and a path of the form L/** (L literal, possibly empty --
+// the pattern "**"), while the later rule's path starts with L's segments.
+func (s *Spec) checkPathShadowing() error {
+	for i := range s.Rules {
+		e := &s.Rules[i]
+		if e.Match.Path == "" || e.Match.Pattern != "" || e.Match.parsedPath == nil {
+			continue
+		}
+		prefix, ok := literalStarPrefix(e.Match.parsedPath)
+		if !ok {
+			continue
+		}
+		for j := i + 1; j < len(s.Rules); j++ {
+			l := &s.Rules[j]
+			if e.Match.Type != "" && e.Match.Type != l.Match.Type {
+				continue
+			}
+			if !pathUnderPrefix(l.Match.Path, prefix) {
+				continue
+			}
+			return fmt.Errorf("rule[%d] is shadowed by rule[%d]: rule[%d] (path %q) matches every object rule[%d] (path %q) can match; move the more specific rule first",
+				j, i, i, e.Match.Path, j, l.Match.Path)
+		}
+	}
+	return nil
+}
+
+// pathUnderPrefix reports whether the rule path p provably matches only paths
+// under the literal segment prefix (an L/** shadow target): p's own literal
+// leading segments start with the prefix. Globs in p keep it out of the
+// check -- first match simply decides, as the design limits the refusal to
+// the literal case.
+func pathUnderPrefix(p string, prefix []string) bool {
+	if p == "" {
+		// A rule with no path matches anywhere, so an earlier "**" covers it.
+		return len(prefix) == 0
+	}
+	segs := strings.Split(p, "/")
+	if len(segs) < len(prefix) {
+		return false
+	}
+	for i, want := range prefix {
+		if segs[i] != want {
+			return false
+		}
+	}
+	// The segments past the prefix must be literal or whole "**" segments:
+	// "Finance/Payroll/**" is provably covered by "Finance/**", while a
+	// segment glob like "Finance/*/Payroll" is an ordinary overlap that first
+	// match resolves.
+	for _, seg := range segs[len(prefix):] {
+		if seg == "**" {
+			continue
+		}
+		if strings.ContainsAny(seg, "*?[") {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchRule returns the first rule matching the object, or nil. path is the
+// object path as the walk enumerated it: Type and the base-name Pattern match
+// on it exactly as they always have. rel is the same object relative to the
+// run's target root with '/' separators ("" for the root itself); rel is what
+// a rule's match.path globs over, case-insensitively for protocol smb. A
+// caller that cannot name the root passes rel "" -- safe for a spec without
+// path rules, and HasPathRules exists so such a caller can refuse a spec that
+// has them rather than mis-match.
+func (s *Spec) MatchRule(path, rel string, isDir bool) *Rule {
 	base := filepath.Base(path)
+	ci := s.Protocol == "smb"
 	for i := range s.Rules {
 		r := &s.Rules[i]
 		if r.Match.Type == "directory" && !isDir {
@@ -549,6 +658,19 @@ func (s *Spec) MatchRule(path string, isDir bool) *Rule {
 				continue
 			}
 		}
+		if r.Match.Path != "" {
+			pp := r.Match.parsedPath
+			if pp == nil {
+				var err error
+				pp, err = parsePathPattern(r.Match.Path)
+				if err != nil {
+					continue
+				}
+			}
+			if !pp.match(rel, ci) {
+				continue
+			}
+		}
 		return r
 	}
 	return nil
@@ -556,10 +678,26 @@ func (s *Spec) MatchRule(path string, isDir bool) *Rule {
 
 // EffectivePerms returns the first matching rule, or the default if none match.
 // A matching rule REPLACES the default entirely — fields the rule omits are
-// zero-valued, not inherited from the default.
-func (s *Spec) EffectivePerms(path string, isDir bool) *RulePerms {
-	if r := s.MatchRule(path, isDir); r != nil {
+// zero-valued, not inherited from the default. path and rel are MatchRule's.
+func (s *Spec) EffectivePerms(path, rel string, isDir bool) *RulePerms {
+	if r := s.MatchRule(path, rel, isDir); r != nil {
 		return &r.RulePerms
 	}
 	return &s.Default
+}
+
+// RelToRoot expresses path (an object the walk enumerated under root) relative
+// to root, with '/' separators, "" for the root itself -- the rel form
+// MatchRule's match.path matching consumes. It is the exclude matcher's
+// root-relative rule (exclude.go): a path outside the root is not a run
+// object and gets an error rather than a bogus rel.
+func RelToRoot(root, path string) (string, error) {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q is not under the run root %q", path, root)
+	}
+	if rel == "." {
+		return "", nil
+	}
+	return filepath.ToSlash(rel), nil
 }

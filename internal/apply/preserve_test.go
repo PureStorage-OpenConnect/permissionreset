@@ -218,11 +218,11 @@ func TestPreserveSACLCachedReadAndDryRun(t *testing.T) {
 func TestValidatePreserveSACLIgnoresAudit(t *testing.T) {
 	s := loadNFSv4Spec(t, preserveSpec)
 	withAudit := nfs4acl.JoinRaw(s.Default.EncodedACL(), saclOf(t, nfs4acl.Encode([]nfs4acl.ACE{auditFile})))
-	if r := ValidatePath(&recordingTransport{}, transport.Ref{Path: "/f"}, false, s, 0, withAudit, nil); !r.Matches || r.Error != nil {
+	if r := ValidatePath(&recordingTransport{}, transport.Ref{Path: "/f"}, false, s, 0, withAudit, nil, ""); !r.Matches || r.Error != nil {
 		t.Errorf("spec DACL + audit: %+v, want a match", r)
 	}
 	wrong := nfs4acl.Encode([]nfs4acl.ACE{allowEveryone, auditFile})
-	if r := ValidatePath(&recordingTransport{}, transport.Ref{Path: "/f"}, false, s, 0, wrong, nil); r.Matches {
+	if r := ValidatePath(&recordingTransport{}, transport.Ref{Path: "/f"}, false, s, 0, wrong, nil, ""); r.Matches {
 		t.Error("wrong DACL + audit matched")
 	}
 }
