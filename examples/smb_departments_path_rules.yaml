@@ -1,0 +1,68 @@
+# Departments demo in one spec: a baseline default for the whole tree, with
+# Finance/Payroll and Legal/Privileged exceptions scoped by match.path and a
+# Finance-wide rule behind them. Match paths are relative to the run root, so
+# one spec and one run root replaces one spec per exception.
+#
+# Drive the SMB share with the plan flow:
+#
+#   build-spec --smb-plan examples/smb_departments_path_rules.yaml > dept.plan.json
+#   permissionreset-smb check dept.plan.json \\array\share\dept --dry-run  (see smb docs)
+#
+# Protocol: the plan flow reads an nfsv4 spec (its ACE lines carry the OI/CI
+# inheritance intent as f/d flags), as every --smb-plan spec does. Under
+# permissionreset-smb, match.path folds case, as SMB names do; under the
+# Go run (permissionreset --spec, nfsv4) the same paths match
+# case-sensitively, as NFS names do.
+#
+# Each subtree exception is a PAIR of rules (see "Path rules" in
+# docs/spec-guide.md):
+#   - a directory rule whose fd (container/object inherit) ACEs are written
+#     once, as an explicit protected ACL, at the exception root; every
+#     descendant directory then inherits it and needs no write, and
+#   - a file rule on the same path with the same principals and NO inherit
+#     flags: files under the exception inherit from it too.
+# Without the file rule, a "type: directory" exception leaves the files under
+# it to later rules or the default, which usually breaks the exception.
+protocol: nfsv4
+exclude:
+  - .snapshot
+
+default:
+  # Baseline for directories: department users read-traverse, admins full
+  # control. The type: file rule at the end covers files.
+  acl:
+    - "A:fd:dept-users@example.net:rxtncy"
+    - "A:fdg:smb-admins@example.net:rwaDdxtTnNcCoy"
+
+rules:
+  # Exceptions first: first match wins, and spec load refuses this file in
+  # the reverse (shadowed) order.
+  - match: {type: directory, path: "Finance/Payroll/**"}
+    acl:
+      - "A:fd:payroll-users@example.net:rxtncy"
+      - "A:fdg:payroll-admins@example.net:rwaDdxtTnNcCoy"
+  - match: {type: file, path: "Finance/Payroll/**"}
+    acl:
+      - "A::payroll-users@example.net:rxtncy"
+      - "A:g:payroll-admins@example.net:rwaDdxtTnNcCoy"
+  - match: {type: directory, path: "Legal/Privileged/**"}
+    acl:
+      - "A:fdg:legal-privileged@example.net:rwaDdxtTnNcCoy"
+  - match: {type: file, path: "Legal/Privileged/**"}
+    acl:
+      - "A:g:legal-privileged@example.net:rwaDdxtTnNcCoy"
+  - match: {type: directory, path: "Finance/**"}
+    acl:
+      - "A:fd:dept-users@example.net:rxtncy"
+      - "A:fdg:finance-rw@example.net:rwaDdxtTnNcCoy"
+  - match: {type: file, path: "Finance/**"}
+    acl:
+      - "A::dept-users@example.net:rxtncy"
+      - "A:g:finance-rw@example.net:rwaDdxtTnNcCoy"
+  # Baseline files: the default covers directories; without this rule a file
+  # outside every exception would get the fd (inherit-flagged) default written
+  # explicitly instead of inheriting from its folder.
+  - match: {type: file}
+    acl:
+      - "A::dept-users@example.net:rxtncy"
+      - "A:g:smb-admins@example.net:rwaDdxtTnNcCoy"

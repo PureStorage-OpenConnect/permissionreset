@@ -285,7 +285,7 @@ protocol: posix
 default:
   mode: "0644"
 `)
-	r := ValidatePath(kernelTransport(t), transport.Ref{Path: f}, false, s, 0644, nil, nil)
+	r := ValidatePath(kernelTransport(t), transport.Ref{Path: f}, false, s, 0644, nil, nil, "")
 	if !r.Matches {
 		t.Errorf("expected match, got: %s", r.Detail)
 	}
@@ -301,7 +301,7 @@ protocol: posix
 default:
   mode: "0644"
 `)
-	r := ValidatePath(kernelTransport(t), transport.Ref{Path: f}, false, s, 0600, nil, nil)
+	r := ValidatePath(kernelTransport(t), transport.Ref{Path: f}, false, s, 0600, nil, nil, "")
 	if r.Matches {
 		t.Error("expected mismatch for 0600 vs 0644")
 	}
@@ -322,7 +322,7 @@ rules:
 `)
 	// File doesn't match any rule and default has a mode, but test a path
 	// where the effective perms mode matches — validate should say "matches."
-	r := ValidatePath(kernelTransport(t), transport.Ref{Path: "/any"}, false, s, 0755, nil, nil)
+	r := ValidatePath(kernelTransport(t), transport.Ref{Path: "/any"}, false, s, 0755, nil, nil, "")
 	if !r.Matches {
 		t.Error("matching mode should report matches")
 	}
@@ -416,7 +416,7 @@ func TestProbePreflightAppliesTheSpec(t *testing.T) {
 		Protocol: "nfsv4",
 		Default:  spec.RulePerms{ACL: []string{"A::OWNER@:rwatTnNcCy"}},
 	}
-	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s); err != nil {
+	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, ""); err != nil {
 		t.Fatalf("ProbePreflight: %v", err)
 	}
 	if len(rec.setACLCalls) != 2 {
@@ -445,7 +445,7 @@ func TestProbePreflightPropagatesCleanupFailure(t *testing.T) {
 		Protocol: "nfsv4",
 		Default:  spec.RulePerms{ACL: []string{"A::OWNER@:rwatTnNcCy"}},
 	}
-	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s)
+	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
 	if err == nil {
 		t.Fatal("ProbePreflight() error = nil, want the cleanup failure surfaced")
 	}
@@ -585,7 +585,7 @@ func TestProbePreflightHonorsTheProbeIsADirectory(t *testing.T) {
 
 	// A directory probe, as the userspace transport reports.
 	rec := &recordingTransport{probeIsDir: true, getACL: orig}
-	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s); err != nil {
+	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, ""); err != nil {
 		t.Fatalf("ProbePreflight: %v", err)
 	}
 	if len(rec.setACLCalls) != 2 {
@@ -603,7 +603,7 @@ func TestProbePreflightHonorsTheProbeIsADirectory(t *testing.T) {
 
 	// A file probe, as the kernel transport reports.
 	recFile := &recordingTransport{probeIsDir: false, getACL: orig}
-	if err := ProbePreflight(recFile, transport.Ref{Path: "/tree"}, s); err != nil {
+	if err := ProbePreflight(recFile, transport.Ref{Path: "/tree"}, s, ""); err != nil {
 		t.Fatalf("ProbePreflight: %v", err)
 	}
 	if !bytes.Equal(recFile.setACLCalls[0].acl, wantFile) {
@@ -640,7 +640,7 @@ default:
 `)
 	orig := plainACL
 	rec := &recordingTransport{getACL: orig, setACLErr: fmt.Errorf("setxattr /probe-target: %w", unix.EPERM)}
-	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s)
+	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
 	if !errors.Is(err, ErrAuditPrivilege) {
 		t.Fatalf("ProbePreflight error = %v, want ErrAuditPrivilege", err)
 	}
@@ -672,7 +672,7 @@ rules:
 		t.Fatal(err)
 	}
 	rec := &recordingTransport{getACL: orig, failSetACLOnAttempt: 2, setACLErr: fmt.Errorf("setxattr /probe-target: %w", unix.EACCES)}
-	gotErr := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s)
+	gotErr := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
 	if !errors.Is(gotErr, ErrAuditPrivilege) {
 		t.Fatalf("ProbePreflight error = %v, want ErrAuditPrivilege", gotErr)
 	}
@@ -701,7 +701,7 @@ default:
 		t.Fatal(err)
 	}
 	rec := &recordingTransport{getACL: daclOnly}
-	gotErr := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s)
+	gotErr := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
 	if !errors.Is(gotErr, ErrAuditNotRetained) {
 		t.Fatalf("ProbePreflight error = %v, want ErrAuditNotRetained", gotErr)
 	}
@@ -726,7 +726,7 @@ default:
     - "U:SF:EVERYONE@:rwaD"
 `)
 	rec := &recordingTransport{getACLErr: errors.New("getxattr: boom")}
-	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s)
+	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
 	if err == nil {
 		t.Fatal("ProbePreflight: want an error when the target's current ACL cannot be read")
 	}
@@ -749,7 +749,7 @@ default:
 `)
 	auditOnly := nfs4acl.Encode([]nfs4acl.ACE{{Type: nfs4acl.TypeAudit, Who: "EVERYONE@", Mask: nfs4acl.MaskReadData, Flags: nfs4acl.FlagSuccessAccess}})
 	rec := &recordingTransport{getACL: auditOnly}
-	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s)
+	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
 	if err == nil {
 		t.Fatal("ProbePreflight: want an error when the probe target has no ALLOW/DENY entries to keep")
 	}
@@ -773,7 +773,7 @@ default:
     - "U:SF:EVERYONE@:rwaD"
 `)
 	rec := &recordingTransport{setACLErr: &fakeStatusError{status: uint32(xdr.NFS4ERR_ACCESS)}}
-	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s)
+	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
 	if !errors.Is(err, ErrAuditPrivilege) {
 		t.Fatalf("ProbePreflight error = %v, want ErrAuditPrivilege", err)
 	}
@@ -795,7 +795,7 @@ default:
 		t.Fatal(err)
 	}
 	rec := &recordingTransport{getACL: daclOnly}
-	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s); !errors.Is(err, ErrAuditNotRetained) {
+	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, ""); !errors.Is(err, ErrAuditNotRetained) {
 		t.Fatalf("ProbePreflight error = %v, want ErrAuditNotRetained", err)
 	}
 }
@@ -824,7 +824,7 @@ rules:
 		t.Fatal(err)
 	}
 	rec := &recordingTransport{probeIsDir: false, getACL: orig, echoACLOnGet: true}
-	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s); err != nil {
+	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, ""); err != nil {
 		t.Fatalf("ProbePreflight: %v", err)
 	}
 	if len(rec.setACLCalls) != 3 {
@@ -862,7 +862,7 @@ default:
 		t.Fatal(err)
 	}
 	rec := &recordingTransport{getACL: orig, echoACLOnGet: true}
-	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s); err != nil {
+	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, ""); err != nil {
 		t.Fatalf("ProbePreflight: %v", err)
 	}
 	if len(rec.setACLCalls) != 2 {
@@ -893,7 +893,7 @@ default:
 		t.Fatal(err)
 	}
 	rec := &recordingTransport{getACL: orig, echoACLOnGet: true}
-	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s); err != nil {
+	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, ""); err != nil {
 		t.Fatalf("ProbePreflight: %v", err)
 	}
 	if len(rec.setACLCalls) != 3 {
@@ -923,7 +923,7 @@ func TestProbePreflightNoSaclUnaffected(t *testing.T) {
 		Protocol: "nfsv4",
 		Default:  spec.RulePerms{ACL: []string{"A::OWNER@:rwatTnNcCy"}},
 	}
-	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s); err != nil {
+	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, ""); err != nil {
 		t.Fatalf("ProbePreflight: %v", err)
 	}
 	if len(rec.setACLCalls) != 2 {
@@ -1237,7 +1237,7 @@ func TestValidateKeepDACLComparesOnlySacl(t *testing.T) {
 	})
 	rec := &recordingTransport{getACL: current}
 
-	res := ValidatePath(rec, transport.Ref{Path: "/f"}, false, s, 0, nil, nil)
+	res := ValidatePath(rec, transport.Ref{Path: "/f"}, false, s, 0, nil, nil, "")
 	if res.Error != nil {
 		t.Fatalf("ValidatePath: %v", res.Error)
 	}
@@ -1257,7 +1257,7 @@ func TestValidateKeepDACLMismatchReportsSaclOnly(t *testing.T) {
 	})
 	rec := &recordingTransport{getACL: current}
 
-	res := ValidatePath(rec, transport.Ref{Path: "/f"}, false, s, 0, nil, nil)
+	res := ValidatePath(rec, transport.Ref{Path: "/f"}, false, s, 0, nil, nil, "")
 	if res.Error != nil {
 		t.Fatalf("ValidatePath: %v", res.Error)
 	}
@@ -1601,7 +1601,7 @@ func TestProbePreflightRefusesUnmappedBeforeAnyWrite(t *testing.T) {
 	s := loadSpec(t, keepDACLSpec)
 	rec := &recordingTransport{getACL: faUnmappedDACL()}
 
-	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s)
+	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
 	if !errors.Is(err, ErrUnmappedPrincipal) {
 		t.Fatalf("ProbePreflight error = %v, want ErrUnmappedPrincipal", err)
 	}
@@ -1616,7 +1616,7 @@ func TestProbePreflightRefusesUnmappedBeforeAnyWrite(t *testing.T) {
 func TestProbePreflightUnmappedIgnoredForSpecDACL(t *testing.T) {
 	s := loadNFSv4Spec(t, "default:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCoy\"\n")
 	rec := &recordingTransport{getACL: faUnmappedDACL()}
-	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s); errors.Is(err, ErrUnmappedPrincipal) {
+	if err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, ""); errors.Is(err, ErrUnmappedPrincipal) {
 		t.Fatalf("ProbePreflight error = %v; the unmapped guard must only apply to DACL-keeping rules", err)
 	}
 }

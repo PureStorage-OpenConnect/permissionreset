@@ -892,7 +892,7 @@ storageadmins@corp.example.com</code></pre>
 
 <h3>Match criteria</h3>
 
-<p>Each rule has a <code>match:</code> block with two optional fields:</p>
+<p>Each rule has a <code>match:</code> block with three optional fields:</p>
 
 <div class="table-wrap">
 <table>
@@ -900,11 +900,37 @@ storageadmins@corp.example.com</code></pre>
   <tbody>
     <tr><td><code>type</code></td><td><code>file</code>, <code>directory</code>, or omit</td><td>Restricts to files or directories. Omit to match both.</td></tr>
     <tr><td><code>pattern</code></td><td>A glob like <code>*.sh</code></td><td>Matched against the <strong>base name</strong> only (not the full path). <code>*</code> matches any sequence except <code>/</code>, <code>?</code> matches one character, <code>[abc]</code> matches a character class.</td></tr>
+    <tr><td><code>path</code></td><td>A path glob like <code>Finance/**</code></td><td>Matched against the <strong>path relative to the run root</strong> (<code>/</code> separators; the root itself is <code>""</code>). Omit to match at any path.</td></tr>
   </tbody>
 </table>
 </div>
 
-<p>If both are omitted, the rule matches everything&mdash;put it last or it will shadow all rules after it.</p>
+<p>All three fields AND: an object must satisfy every field the rule sets. If all are omitted, the rule matches everything&mdash;put it last or it will shadow all rules after it.</p>
+
+<h3>Path rules (match.path)</h3>
+
+<p><code>match.path</code> scopes a rule to a subtree, so one spec and one run root can carry several department exceptions instead of one spec per exception. Paths are relative to the run root (under <code>--partitions</code>, to the manifest <code>root:</code>, not a partition sub-root).</p>
+
+<ul>
+  <li>Each segment uses the same glob syntax as <code>pattern</code>; <code>*</code> never crosses a <code>/</code>.</li>
+  <li><code>**</code> as a whole segment matches <strong>zero or more</strong> segments: <code>Finance/**</code> matches <code>Finance</code> itself and everything under it; <code>**/Payroll</code> matches a <code>Payroll</code> at any depth.</li>
+  <li>A backslash, leading <code>/</code>, empty segments, <code>.</code>/<code>..</code> segments and <code>**</code> inside a segment are refused at spec load.</li>
+  <li><code>protocol: smb</code> matches paths case-insensitively; <code>posix</code> and <code>nfsv4</code> match case-sensitively. <code>permissionreset-smb</code> always matches plan paths case-insensitively.</li>
+</ul>
+
+<p>Folder vs children: <code>path: "Finance"</code> matches the folder only; <code>path: "Finance/**"</code> matches the folder and every descendant. First-match ordering is unchanged, and spec load refuses the one provable ordering mistake&mdash;an earlier literal <code>L/**</code> (or <code>**</code>) rule shadowing a later rule under <code>L</code>&mdash;naming both rules and telling you to move the more specific rule first.</p>
+
+<p><strong>Inheritance and files: each subtree exception is a pair of rules.</strong> The <code>type: directory</code> rule's ACL carries inherit flags (<code>fd</code> on NFSv4, OI/CI on SMB): the folder gets one explicit, protected ACL and every descendant directory inherits it (the checker classifies children as <code>inherits</code>, so the walk writes nothing below the exception root). The <code>type: file</code> rule on the same path carries the same principals with <strong>no</strong> inherit flags, which is what lets a file under the exception classify as inheriting from the folder instead of needing its own write.</p>
+
+<p>Two traps, both caught by a <code>check</code> before you apply:</p>
+<ol>
+  <li>A <code>type: directory</code> exception alone leaves the files under it to later rules or the default: a file matches no directory rule, its wanted ACL is the baseline instead of what it inherits from the exception, and the checker wants an explicit baseline write on every such file&mdash;payroll files end up with baseline access.</li>
+  <li>A single path-only rule (no <code>type:</code>) with inherit-flagged ACEs does not fix it: the rule matches files too, but a file's wanted ACL then carries the inherit flags while what it actually inherits does not, so the checker still wants an explicit write on every file.</li>
+</ol>
+
+<p>A <code>**</code> directory rule whose ACL has no inherit flags puts an explicit ACL on every descendant directory&mdash;legal, rarely wanted. A complete example ships as <code>examples/smb_departments_path_rules.yaml</code>.</p>
+
+<p>Plans: <code>build-spec --smb-plan</code> carries <code>path</code>; older <code>permissionreset-smb</code> (v0.2.0 and earlier) refuses such a plan rather than ignoring the rule. <code>build-spec --sacl-plan</code> refuses a spec that uses <code>match.path</code>. Plans for specs without path rules are byte-identical to before.</p>
 
 <h3>Rules replace, they do not merge</h3>
 

@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `match.path` on spec rules scopes a rule to a path relative to the run root (`/`-separated
+  globs, `**` as a whole segment spanning depths, `Finance/**` covering the folder and its
+  subtree), so one spec and one run root carry several subtree exceptions
+  (`docs/spec-guide.md` "Path rules", `examples/smb_departments_path_rules.yaml`). `type`,
+  `pattern` and `path` AND within a rule; first match in file order still wins, and spec load now
+  refuses the one provable ordering mistake (an earlier literal-prefix `L/**` or `**` rule
+  shadowing a later one), naming both rules. Matching is case-insensitive only for `protocol: smb`
+  (and always in permissionreset-smb, plans being SMB). Under `--partitions`, paths anchor at the
+  manifest `root:`. `build-spec --smb-plan` carries `path` in the plan (older permissionreset-smb
+  builds refuse such a plan rather than ignoring the rule); `--sacl-plan` refuses a spec using
+  `match.path`; spec JSON carries it both ways. Specs without `path` behave and plan exactly as
+  before.
 - permissionreset-smb-gui G-1.1 (unreleased, qualification pending): the console is Everpure-branded with Pure Sans embedded in the exe (SIL Open Font License 1.1, files and notice in the repository), the "Copy permissions from…" tab reads tree badges lazily (only rows on screen and one screen ahead) and groups own and inherited entries, a spec preview and **Check target** replace Make spec and Use in Run, the Run tab has a header with Pause for `check` and `validate`, a stepper and tabbed details, and a Results tab reads every record, shows the CLI's `dacl_change` and carries the apply bar (`docs/plan-smb-gui.md` section 7.7, `docs/smb-gui-console.md`).
 - permissionreset-smb `--records PATH` on `check` and `apply` chooses the run's record file
   (`--records -` puts the per-object records on stdout, the previous behavior).

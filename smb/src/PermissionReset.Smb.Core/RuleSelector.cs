@@ -36,6 +36,9 @@ public sealed class RuleSelector(Plan plan, string rootName)
             if (r.Match.Type == "directory" && !isDir) continue;
             if (r.Match.Type == "file" && isDir) continue;
             if (r.Match.Pattern.Length > 0 && !GoGlob.Match(r.Match.Pattern, b)) continue;
+            // type, pattern and path AND; path matches against rel ("" for the root),
+            // case-insensitively -- the plan is SMB regardless of the spec's protocol.
+            if (r.Match.Path is { Length: > 0 } path && !PathGlob.Match(path, rel, ci: true)) continue;
             return new Selection(false, r, i);
         }
         return new Selection(false, plan.Default, Selection.DefaultIndex);

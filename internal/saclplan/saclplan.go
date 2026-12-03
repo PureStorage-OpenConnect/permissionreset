@@ -131,6 +131,13 @@ type Rule struct {
 type Match struct {
 	Type    string `json:"type"`
 	Pattern string `json:"pattern"`
+	// Path is the rule's match.path (a root-relative glob; see
+	// internal/spec/pathglob.go), carried only for --smb-plan: Build refuses a
+	// spec that uses one because Set-SaclOnly has no path matcher. omitempty
+	// keeps plans for path-less specs byte-identical, and an old
+	// permissionreset-smb (strict JSON) refuses a plan that carries it rather
+	// than silently ignoring the rule.
+	Path string `json:"path,omitempty"`
 }
 
 type ACE struct {
@@ -152,6 +159,13 @@ type ACE struct {
 // Rules that are not sacl:-only are reported, not refused: Set-SaclOnly
 // decides what it will do with them.
 func Build(s *spec.Spec, source string) (*Plan, error) {
+	return build(s, source, false)
+}
+
+// build is Build and BuildSMB's shared core. allowPath is true only for
+// BuildSMB: a schema 1 plan has no path matcher, so a spec using match.path
+// is refused for --sacl-plan but carried by --smb-plan.
+func build(s *spec.Spec, source string, allowPath bool) (*Plan, error) {
 	if s.Protocol != "nfsv4" {
 		return nil, fmt.Errorf("spec %s: protocol is %q; a SACL plan needs protocol nfsv4", source, s.Protocol)
 	}
@@ -166,6 +180,13 @@ func Build(s *spec.Spec, source string) (*Plan, error) {
 		}
 	}
 	base, rel := spec.SplitExcludes(patterns)
+	if !allowPath {
+		for i := range s.Rules {
+			if s.Rules[i].Match.Path != "" {
+				return nil, fmt.Errorf("spec %s: rule[%d] uses match.path %q; a SACL plan (schema 1) has no path matcher -- Set-SaclOnly selects by type and base-name pattern only. build-spec --smb-plan carries match.path", source, i, s.Rules[i].Match.Path)
+			}
+		}
+	}
 	p := &Plan{
 		Schema:   Schema,
 		Source:   source,
@@ -202,7 +223,7 @@ func Build(s *spec.Spec, source string) (*Plan, error) {
 //   - a numeric principal or owner/group: an SMB ACE needs a SID;
 //   - dacl: (a field no SMB rule defines).
 func BuildSMB(s *spec.Spec, source string) (*Plan, error) {
-	p, err := Build(s, source)
+	p, err := build(s, source, true)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +350,7 @@ func (p *Plan) Marshal() ([]byte, error) {
 func buildRule(label string, m spec.RuleMatch, rp *spec.RulePerms) (Rule, error) {
 	r := Rule{
 		Label:    label,
-		Match:    Match{Type: m.Type, Pattern: m.Pattern},
+		Match:    Match{Type: m.Type, Pattern: m.Pattern, Path: m.Path},
 		SaclSet:  rp.SaclSet(),
 		KeepDACL: rp.KeepDACL(),
 		HasACL:   len(rp.ACL) > 0,

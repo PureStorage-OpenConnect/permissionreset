@@ -204,7 +204,7 @@ rules:
 		{"/data/script.py", false, "0664"},
 	}
 	for _, tt := range tests {
-		p := s.EffectivePerms(tt.path, tt.isDir)
+		p := s.EffectivePerms(tt.path, "", tt.isDir)
 		if p.Mode != tt.want {
 			t.Errorf("EffectivePerms(%q, isDir=%v).Mode = %q, want %q",
 				tt.path, tt.isDir, p.Mode, tt.want)
@@ -221,7 +221,7 @@ default:
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := s.EffectivePerms("/any/path.txt", false)
+	p := s.EffectivePerms("/any/path.txt", "", false)
 	if p.Mode != "0644" {
 		t.Errorf("Mode = %q, want 0644", p.Mode)
 	}
@@ -244,7 +244,7 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := s.EffectivePerms("/bin/deploy.sh", false)
+	p := s.EffectivePerms("/bin/deploy.sh", "", false)
 	if p.Mode != "0755" {
 		t.Errorf("deploy.sh should match *.sh rule, got %q", p.Mode)
 	}
@@ -268,7 +268,7 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := s.EffectivePerms("/data/subdir", true)
+	p := s.EffectivePerms("/data/subdir", "", true)
 	if len(p.ACL) != 2 {
 		t.Errorf("rule ACL should have 2 entries, got %d", len(p.ACL))
 	}
@@ -352,7 +352,7 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := s.EffectivePerms("/data/src", true)
+	p := s.EffectivePerms("/data/src", "", true)
 	if p.Mode != "2775" {
 		t.Errorf("Mode = %q, want 2775", p.Mode)
 	}

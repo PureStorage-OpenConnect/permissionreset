@@ -69,7 +69,12 @@ func TestRoundTripKeepsValues(t *testing.T) {
 				t.Fatalf("spec differs after the round trip:\n%s", y1)
 			}
 			for i := range orig.Rules {
-				if orig.Rules[i].Match != back.Rules[i].Match || !samePerms(&orig.Rules[i].RulePerms, &back.Rules[i].RulePerms) {
+				// RuleMatch carries the parsed path glob unexported (a
+				// pointer, unequal across two parses), so the match criteria
+				// compare field by field.
+				om, bm := orig.Rules[i].Match, back.Rules[i].Match
+				if om.Type != bm.Type || om.Pattern != bm.Pattern || om.Path != bm.Path ||
+					!samePerms(&orig.Rules[i].RulePerms, &back.Rules[i].RulePerms) {
 					t.Errorf("rule %d differs:\n got %+v\nwant %+v", i, back.Rules[i], orig.Rules[i])
 				}
 			}
@@ -87,15 +92,20 @@ func TestRoundTripKeepsValues(t *testing.T) {
 
 			// The plans built from the original and the round-tripped spec agree.
 			if orig.Protocol == "nfsv4" {
+				// A match.path spec is refused by --sacl-plan (schema 1 has no
+				// path matcher), so errors compare symmetrically, as
+				// BuildSMB's below already do.
 				a, errA := saclplan.Build(orig, "x")
 				b, errB := saclplan.Build(back, "x")
-				if errA != nil || errB != nil {
-					t.Fatalf("Build: %v / %v", errA, errB)
+				if (errA == nil) != (errB == nil) {
+					t.Fatalf("Build errors differ: %v / %v", errA, errB)
 				}
-				ja, _ := a.Marshal()
-				jb, _ := b.Marshal()
-				if !bytes.Equal(ja, jb) {
-					t.Errorf("sacl plans differ")
+				if errA == nil {
+					ja, _ := a.Marshal()
+					jb, _ := b.Marshal()
+					if !bytes.Equal(ja, jb) {
+						t.Errorf("sacl plans differ")
+					}
 				}
 				sa, errA := saclplan.BuildSMB(orig, "x")
 				sb, errB := saclplan.BuildSMB(back, "x")

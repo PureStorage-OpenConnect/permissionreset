@@ -308,14 +308,96 @@ rules:
 
 ### Match criteria
 
-Each rule has a `match:` block with two optional fields:
+Each rule has a `match:` block with three optional fields:
 
 | Field | Values | Behavior |
 |-------|--------|----------|
 | `type` | `file`, `directory`, or omit | Restricts to files or directories. Omit to match both. |
 | `pattern` | A glob like `*.sh`, `*.log` | Matched against the **base name** only (not the full path). Uses Go's `filepath.Match` syntax: `*` matches any sequence except `/`, `?` matches one character, `[abc]` matches a character class. |
+| `path` | A path glob like `Finance/**` | Matched against the **path relative to the run root** (see [Path rules](#path-rules-matchpath)). Omit to match at any path. |
 
-If both are omitted, the rule matches everything — put it last or it will shadow all rules after it.
+All three fields AND: an object must satisfy every field the rule sets. If all are omitted, the rule matches everything — put it last or it will shadow all rules after it.
+
+### Path rules (`match.path`)
+
+`match.path` scopes a rule to a subtree, so one spec and one run root can carry several department
+exceptions instead of needing one spec per exception. The path is relative to the run root (the
+target argument), with `/` separators; the root itself has path `""`. Under `--partitions`, paths
+are relative to the manifest `root:`, not to a partition's sub-root.
+
+Syntax:
+
+- Each segment uses the same glob syntax as `pattern` (`*`, `?`, `[...]`); `*` never crosses a `/`.
+- `**` as a whole segment matches **zero or more** segments. `Finance/**` therefore matches
+  `Finance` itself *and* everything under it. `**/Payroll` matches a `Payroll` at any depth.
+- A backslash, a leading `/`, an empty segment (`a//b`, trailing `/`), `.`/`..` segments, and `**`
+  inside a segment (`a**`, `**b`) are refused when the spec loads.
+
+Case: `protocol: smb` matches paths case-insensitively (as SMB names are); `posix` and `nfsv4`
+match case-sensitively (as NFS and POSIX names are). `permissionreset-smb` always matches plan
+paths case-insensitively, whatever the spec's protocol — plans describe an SMB tree.
+`match.pattern` is case-sensitive always, unchanged.
+
+Folder vs children: a rule applies to every object it matches and only to those. `path: "Finance"`
+matches the folder only; its children fall through to later rules or the default.
+`path: "Finance/**"` matches the folder and every descendant.
+
+First-match ordering is unchanged, and spec load now catches the classic ordering mistake for the
+one provable case: an earlier rule with no `pattern`, an equal or empty `type`, and a path of the
+form `L/**` (L literal, or just `**`) shadows a later rule under `L`, and the spec is refused with
+both rules named, telling you to move the more specific rule first. Any other overlap stays legal —
+first match decides.
+
+```yaml
+rules:
+  - match: {type: directory, path: "Finance/Payroll/**"}   # exception first: dirs, fd ACEs
+    acl: [...]   # fd (inherit) flags
+  - match: {type: file, path: "Finance/Payroll/**"}        # files: same principals, no flags
+    acl: [...]
+  - match: {type: directory, path: "Legal/Privileged/**"}
+    acl: [...]
+  - match: {type: file, path: "Legal/Privileged/**"}
+    acl: [...]
+  - match: {type: directory, path: "Finance/**"}           # the subtree behind its exception
+    acl: [...]
+  - match: {type: file, path: "Finance/**"}
+    acl: [...]
+  - match: {type: file}                                    # baseline files
+    acl: [...]
+default:
+  acl: [...]   # baseline directories
+```
+
+Inheritance and files — the part that trips people up: **each subtree exception is a pair of
+rules.** The `type: directory` rule's ACL carries container/object inherit flags (`fd` on NFSv4,
+OI/CI on SMB), so the folder gets that ACL as its one explicit, protected ACL and every
+descendant directory simply inherits it — the checker classifies children as `inherits` and the
+walk writes nothing explicit below the exception root, so there is no ACE bloat. The `type: file`
+rule on the same path carries the same principals with **no** inherit flags, which is what lets a
+file under the exception classify as inheriting from the folder instead of needing its own write.
+
+Two traps, both caught by a `check` before you apply:
+
+1. **A `type: directory` exception alone leaves the files under it to later rules or the
+   default.** A file matches no directory rule, so it falls to the baseline; its wanted ACL is
+   then the baseline, not what it inherits from the exception folder, and the checker wants an
+   explicit baseline write on every such file — payroll files end up with baseline access.
+2. **A single path-only rule (no `type:`) with inherit-flagged ACEs does not fix it.** The rule
+   then matches files too, but a file's wanted ACL carries the inherit flags while what it
+   actually inherits does not, so the checker still wants an explicit write on every file.
+
+The file rule is the recommended form, paired with the directory rule as above. A `**` directory
+rule whose ACL has no inherit flags instead puts an explicit ACL on every descendant directory:
+legal, rarely wanted.
+A complete example ships as `examples/smb_departments_path_rules.yaml`.
+
+Plan and compatibility notes: `build-spec --smb-plan` carries each rule's `path` in the plan;
+plans for specs without path rules are byte-identical to before. An older `permissionreset-smb`
+(v0.2.0 and earlier) refuses a plan that carries `path` — it fails safe rather than silently
+ignoring the rule — so rebuild with a matching build-spec or an older spec. `build-spec
+--sacl-plan` refuses a spec that uses `match.path` (schema 1 has no path matcher). Spec JSON
+(`--spec-json`, `--from-spec-json`) carries `path` both ways. A spec edit still refuses a
+`--resume`, as before.
 
 ### Rules replace, they do not merge
 

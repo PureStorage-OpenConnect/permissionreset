@@ -44,6 +44,10 @@ type Rule struct {
 type Match struct {
 	Type    string `json:"type"`
 	Pattern string `json:"pattern"`
+	// Path is the rule's match.path, a glob over the object's path relative to
+	// the run root (internal/spec/pathglob.go). omitempty keeps the JSON of a
+	// path-less spec byte-identical.
+	Path string `json:"path,omitempty"`
 }
 
 // Perms is what a rule (or the default) sets. Sacl is three-valued, as in
@@ -78,7 +82,7 @@ func FromSpec(s *spec.Spec) Doc {
 	for i := range s.Rules {
 		r := &s.Rules[i]
 		d.Rules = append(d.Rules, Rule{
-			Match: Match{Type: r.Match.Type, Pattern: r.Match.Pattern},
+			Match: Match{Type: r.Match.Type, Pattern: r.Match.Pattern, Path: r.Match.Path},
 			Perms: fromPerms(&r.RulePerms),
 		})
 	}
@@ -171,6 +175,9 @@ func YAML(d Doc, source string) ([]byte, *spec.Spec, error) {
 			}
 			if r.Match.Pattern != "" {
 				add(m, "pattern", quoted(r.Match.Pattern))
+			}
+			if r.Match.Path != "" {
+				add(m, "path", quoted(r.Match.Path))
 			}
 			rules.Content = append(rules.Content, permsNode(&r.Perms, m))
 		}

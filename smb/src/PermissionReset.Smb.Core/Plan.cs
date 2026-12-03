@@ -41,6 +41,10 @@ public sealed record Plan(
         {
             if (r.Match.Type is not ("" or "file" or "directory"))
                 throw new PlanException($"plan rule {r.Label}: unknown match type \"{r.Match.Type}\"");
+            // build-spec has already refused a bad path at spec load; a hand-edited or misbuilt
+            // plan is refused here with the same rules instead of being mis-matched.
+            if (r.Match.Path is { Length: > 0 } && PathGlob.Validate(r.Match.Path) is { } bad)
+                throw new PlanException($"plan rule {r.Label}: {bad}");
             CheckAces(p.Schema, r);
         }
         return p;
@@ -190,7 +194,12 @@ public sealed record PlanRule(
 
 public sealed record PlanMatch(
     [property: JsonPropertyName("type")] string Type,
-    [property: JsonPropertyName("pattern")] string Pattern);
+    [property: JsonPropertyName("pattern")] string Pattern,
+    // Path is the rule's match.path from build-spec --smb-plan: a root-relative glob
+    // (PathGlob; internal/spec/pathglob.go is the Go form). Absent in older plans and for rules
+    // that set no path (build-spec emits it only then), "" matches at any path. RuleSelector
+    // matches it case-insensitively, plans being SMB.
+    [property: JsonPropertyName("path")] string Path = "");
 
 public sealed record PlanAce(
     [property: JsonPropertyName("line")] string Line,
