@@ -785,16 +785,17 @@ Shown after **Preview Spec**, before any run:
 
 ### 7.8 The SACL console (G-2)
 
-Status: **design only, nothing built.** Robert approved this scope on 2026-12-03, on `main` at `8ac39ad`
-(`smb-v0.3.0`). It is the next console version after G-1.1 (7.7); "G-2" here is a console version like G-1
-and G-1.1, not the phase `G2` of section 16 (open question 16 asks whether to rename one).
+Status: **design only, nothing built.** Robert approved this scope on 2026-12-03, and answered the open
+questions the same day (16 to 23 below, rebased on `main` at `e13b618`, which has #117). It is the next
+console version after G-1.1 (7.7); "G-2" here is a console version like G-1 and G-1.1, not the phase `G2`
+of section 16 (open question 16: the hyphenated names stay).
 
 **Scope**
 
 1. The Run tab accepts `sacl:` rules (a schema 3 plan) on FlashArray over SMB. Owner and group changes
    stay refused.
-2. Before **Build plan**, the console checks that `SeSecurityPrivilege` is usable and refuses with a
-   clear message if not.
+2. The console always shows whether `SeSecurityPrivilege` is held (a chip), and refuses a schema 3 plan
+   just before **Check** with a clear message if it is not enabled (open question 19, reading B).
 3. The CLI's audit-bypass probe result is shown before the Apply confirmation, in the run header.
 4. Preview and check show the SACL before and after, beside the DACL.
 5. A FlashBlade target gets a warning: FlashBlade SACL writes are not qualified.
@@ -825,9 +826,9 @@ itself needs one qualification run (below).
 
 | Step | G-1.1 (schema 2) | G-2, schema 3 |
 |---|---|---|
-| Before Build plan | tools found, version equal | and the privilege check of (2) |
+| Before Build plan | tools found, version equal | the same, plus the privilege chip of (2); Build plan is not blocked by it |
 | Build plan | `build-spec --smb-plan`, `plan` | the same; schema 2 and 3 are accepted. A plan whose rules set `owner` or `group` is refused |
-| Check | "Writes nothing" | "Writes only a temporary probe": the CLI creates and removes one object under the probe location. The step line says so and names the location |
+| Check | "Writes nothing" | the privilege refusal of (2) first; then "Writes only a temporary probe in <folder>": the CLI creates and removes one object under the Probe folder (empty = ROOT). The step line names the folder |
 | Review | DACL change | DACL and SACL side by side (4); the probe result in the run header (3) |
 | Apply | confirmation, Apply… | the same gate, plus: probe passed, target chosen (5), order acknowledged (6) |
 | Validate | fresh `check --validate` | the same; it reads the SACL too, so it needs the privilege and runs its own probe |
@@ -841,29 +842,35 @@ itself needs one qualification run (below).
   case itself, so the console's refusal is only earlier and clearer. If the plan cannot be loaded, the
   console shows `plan`'s own message.
 - The console never passes `--write-order dacl-first`, `--no-combined-write` or `--root-sacl-protected`
-  (open question 17 asks whether the last needs a control). The CLI's pre-write NOTEs show verbatim,
-  like errors (10).
+  (`--root-sacl-protected` is a control, below). The CLI's pre-write NOTEs show verbatim, like errors (10).
+- **Force root SACL protected.** For a schema 3 plan the Run tab has an unticked checkbox, "Force the root's
+  audit entries to protected", that passes `--root-sacl-protected` to `check` and `apply` (open question 17).
+  The default is off, so the plan's own `S:AI` rule decides; the choice is recorded in the run's metadata,
+  and the confirmation card repeats it when it is on.
 - `check` and `apply` always get `--evidence-dir` inside the run envelope when the plan is schema 3, so the
   probe's events are kept as the shard the manifest binds (`DESIGN-sacl-write.md` 7.2).
-- Explore and the copy-permissions flow stay DACL-only: they still read with `--no-sacl` and write a spec
-  with no `sacl:` key. A `sacl:` rule comes only from an approved spec chosen on the Run tab (open
-  question 18).
-- **PR #117 (`match.path`), still open.** A rule's `match.path` travels inside the same schema 2 and 3
-  plans, and Core's `Plan`, `RuleSelector` and `PathGlob` own it. The console never reads `match`, so
-  nothing in G-2 depends on #117 and #117 changes nothing the console reads. The preview cards (4) name a
-  rule by the plan's own `label`, which already shows its scope. Under the SMB CLI `match.path` matches
-  case-insensitively. `--sacl-plan` (schema 1) refuses a spec that uses it, and the console never runs that
-  mode. G-2 code starts after #117 merges, or is rebased on it (open question 23), so the Core `Plan` the console links
-  against is the one that knows `match.path`.
+- **Explore carries audit entries (open question 18).** "Copy permissions from…" may copy the source's
+  audit entries: it reads the source with SACLs (not `--no-sacl`), which needs the privilege and the CLI's
+  audit-bypass probe like any schema 3 read, and passes them to `build-spec`, which writes `sacl:`-only
+  rules for an exemplar that has audit entries and no `sacl:` key for one that has none (`CLAUDE.md`,
+  build-spec). The tab offers it as a choice, "Also copy audit entries", off by default, and shows the
+  probe chip when it is on. The spec still goes through the Run tab's plan, check and apply; the Explore
+  tab itself writes nothing to the tree. The Explore preview of the spec is a later step, as above.
+- **PR #117 (`match.path`), merged at `e13b618`.** A rule's `match.path` travels inside the same schema 2
+  and 3 plans, and Core's `Plan`, `RuleSelector` and `PathGlob` own it. The console never reads `match`,
+  so nothing in G-2 depends on it. The preview cards (4) name a rule by the plan's own `label`, which
+  already shows its scope. Under the SMB CLI `match.path` matches case-insensitively. `--sacl-plan`
+  (schema 1) refuses a spec that uses it, and the console never runs that mode. G-2 code starts from a
+  `main` that has it, so the Core `Plan` the console links is the one that knows `match.path`.
 
-#### (2) The privilege check, before Build plan
+#### (2) The privilege chip, and the refusal before Check
 
 `SeSecurityPrivilege` and `SeBackupPrivilege` are held by an elevated administrator token but start
 **disabled**; the CLI enables them on its own token. So "enabled" cannot be read from the console's token,
 and "held" is the useful fact: the token has the privilege and the CLI can enable it. Where the console
 learns it matters, because the console references Core only and does no Win32 reads (7.6):
 
-- **Proposed: the CLI answers (open question 20).** A small `permissionreset-smb privileges` command (CLI-owned) enables
+- **Decided: the CLI answers (open question 20).** A small `permissionreset-smb privileges` command (CLI-owned) enables
   `SeBackupPrivilege` and `SeSecurityPrivilege` on its own token and prints one JSON line per privilege,
   `{"privilege", "held", "enabled"}`, exiting 0 only when both are enabled. The console runs it at start,
   after **Run as Admin**, and before each run, and shows the result in the privilege chip of 6.3. The
@@ -871,17 +878,13 @@ learns it matters, because the console references Core only and does no Win32 re
 - Fallback if Robert does not want a new CLI command: the console reads its own token with a read-only
   P/Invoke. That breaks the rule that the console references Core only, so it is not recommended.
 
-The design has to face one fact: the privilege is only needed when the plan has a `sacl:` rule, and the
-console cannot tell that **before** Build plan, because the spec is YAML that it never reads. So there are
-two readings of "before Build plan" (open question 19):
+The privilege is only needed when the plan has a `sacl:` rule, and the console cannot tell that before
+Build plan, because the spec is YAML that it never reads. **Decided (open question 19, reading B):** the
+chip always shows the privilege state; **Build plan** is allowed (it touches nothing); the plan's schema is
+known right after it, and a schema 3 plan with the privilege not enabled is refused just before **Check**,
+with the message below. Nothing is read or written in between. A DACL-only plan is never blocked by it.
 
-- **A. As approved, literally:** refuse Build plan whenever `SeSecurityPrivilege` is not held. Simple, but
-  it also blocks DACL-only runs that never needed it.
-- **B. Recommended:** the chip always shows the privilege state; **Build plan** is allowed (it touches
-  nothing); the plan's schema is known right after it, and a schema 3 plan with the privilege not held is
-  refused there, before **Check**, with the message below. Nothing is read or written in between.
-
-Message, in either reading: "This plan sets audit (SACL) entries, which needs SeSecurityPrivilege. This
+Message: "This plan sets audit (SACL) entries, which needs SeSecurityPrivilege. This
 console's token does not hold it. Use Run as Admin, or an account with the Manage auditing and security
 log right, and build the plan again." The CLI's own refusal still stands behind it.
 
@@ -898,11 +901,32 @@ header gets a second chip beside the state chip:
 
 The console never claims "proven" except from a probe record the CLI wrote for the latest check of this
 plan and root, and it names that run (6.3 already says this). Apply's own preflight proves it again; the
-apply step shows that result too. Where the console reads the record from is open question 21.
-**Proposed:** the CLI adds `probe: {passed, detail, location}` to `status.json`, next to the counts the
-console already reads, so no stdout line is parsed. The alternative is to read the `{"probe": ...}` line
-from the check's stdout file, which is JSON the CLI wrote but is on stdout only when `--evidence-dir` is
-not given.
+apply step shows that result too. **Decided (open question 21):** the CLI adds
+`probe: {passed, detail, location}` to `status.json`, next to the counts the console already reads, so no
+stdout line is parsed.
+
+**Probe folder.** For a schema 3 plan the Run tab has a "Probe folder" field, empty by default, which
+passes `--probe-dir`. Empty means ROOT. The folder must exist (the CLI refuses a missing one) and, per the
+CLI change below, must be on the same volume as ROOT. The Check step line reads "Writes only a temporary
+probe in <folder>", with the folder being the field or the root. The folder is recorded in the run's
+metadata and shown in the probe chip's tooltip.
+
+**CLI change: refuse a probe on another volume.** Today `--probe-dir` is only checked to exist; `check`
+(`Program.cs`, `CheckSaclPreflight`, where the probe tree is built from `probeDir`) and `apply` (the probe
+tree built from `probeDir`) take any directory. A probe on another volume proves nothing about the target,
+because the audit bypass is a property of the volume's server, not of the process. The CLI must refuse a
+`--probe-dir` that is not on the same volume as ROOT, in `check` and `apply` alike, before any probe object
+is created, with a message naming both; the check is the CLI's, the console only shows its refusal. It
+needs a CLI change and its tests (a fake pair of volumes), not a hardware run. It is on the CLI-asks list
+below.
+
+**CLI-asks list for G-2** (CLI-owned; the console only reads what these write):
+
+1. `permissionreset-smb privileges` (2).
+2. `probe: {passed, detail, location}` in `status.json` (3).
+3. `sacl_change`, shaped like `dacl_change` (4).
+4. `check` and `apply` refuse a `--probe-dir` not on the same volume as ROOT (this section).
+5. Optional, later: the target's server product, to prefill the FlashArray / FlashBlade choice (5).
 
 The apply bar's gate gains one rule, read from the same record: closed with "The audit bypass was not
 proven on this target. Fix the cause and run the check again." Everything else in 7.7's gate stays; the
@@ -932,15 +956,17 @@ confirmation is still the last part of the root, and the share root is still ref
 
 #### (5) The FlashBlade warning
 
-The console cannot see what array a UNC path is on. Two designs (open question 22):
+The console cannot see what array a UNC path is on. How to tell FlashArray from FlashBlade over SMB is
+**pending**: `win01-lab` is researching it (open question 22). Until that returns, the design below is the
+fallback, and nothing in G-2 code depends on the answer for a first version.
 
-- **Proposed:** a required choice on the Run tab for a schema 3 plan, "This target is a: FlashArray /
+- **Fallback:** a required choice on the Run tab for a schema 3 plan, "This target is a: FlashArray /
   FlashBlade". FlashBlade shows a warning card ("SACL writes on FlashBlade SMB are not qualified. Do not
   run this on data you cannot restore.") and Apply stays closed until the operator ticks "I accept that
   this is not qualified". FlashArray shows nothing. The choice is recorded in the run's metadata, never
   inferred.
-- If the CLI can report the target's server product (`inspect` or a `check` field), the console prefills
-  and locks the choice from it. That is a CLI change, not needed for a first version.
+- If the research finds a way to tell, the CLI reports the target's server product (CLI-asks item 5) and
+  the console prefills and locks the choice from it. That is a CLI change, not needed for a first version.
 
 It is a warning, not a refusal, as decided. The wording above is a draft.
 
@@ -965,8 +991,8 @@ comes after every NFS `acl:` run on the tree.**
 
 - Plan gate: schema 2 and 3 accepted; schema 1, a missing schema and an unreadable plan refused; a rule
   that sets `owner` or `group` refused with the rule named.
-- Privilege: the chip and the refusal read a fake CLI's JSON lines; each reading of (2) has a test of where
-  Build plan and Check refuse; under reading B a DACL-only plan is never blocked by it.
+- Privilege: the chip and the refusal read a fake CLI's JSON lines; a test of where
+  Build plan and Check refuse (Build plan never; Check on a schema 3 plan only); a DACL-only plan is never blocked by it. Probe folder: empty passes no `--probe-dir`, a value passes it, the step line names it; `--root-sacl-protected` is passed only when ticked.
 - Probe: a fake `status.json` gives each of the three chip states; a failed probe closes the apply bar; the
   chip never says "proven" without a record from the latest check of the same plan and root.
 - Results: `sacl_change` present and absent; the Part filter; the CSV columns; a DACL-only run is unchanged.
@@ -1358,35 +1384,23 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
     - No Segoe UI where brand colors are used. The console has no Segoe UI left; the fallback is Arial.
     - The brand UI rules apply to this internal tool, with the theme palette: brand colors yes, brand
       iconography no.
-16. Naming (7.8): "G-2" is the SACL console, but section 16 already has a phase `G2` (Target ACL,
-    spec pipeline). Keep "G-2" with the hyphen, as G-1 and G-1.1 do, or rename one (for example
-    "G-1.2" for the SACL console)? Asked 2026-12-03. Recommended: keep the hyphen and say in 16 that
-    the hyphenated names are console versions.
-17. `--root-sacl-protected` (7.8, 1): force the root's SACL protected is a CLI flag on `check` and
-    `apply`. Does the console need a control for it, or does a schema 3 run always leave it off?
-    Recommended: leave it off; the plan's own `S:AI` rule decides, and the CLI records it in the
-    checkpoint.
-18. Explore and SACL (7.8, 1): the copy-permissions flow reads with `--no-sacl` and never writes a
-    `sacl:` key. Should a later version carry the source's audit entries into the spec, or does a
-    `sacl:` rule stay something an approved spec brings? Recommended: stay as it is for G-2.
-19. "Before Build plan" (7.8, 2): the console cannot know a spec has `sacl:` rules until the plan
-    exists, so a literal gate before Build plan also blocks DACL-only runs. Reading A (refuse Build plan
-    without the privilege) or reading B (show the chip, refuse a schema 3 plan before Check)?
-    Recommended: B.
-20. The privilege fact (7.8, 2): a new CLI command `permissionreset-smb privileges` (two booleans, exit
-    code), or the console reads its own token? Recommended: the CLI, so the console keeps referencing
-    Core only.
-21. The probe record (7.8, 3): a `probe` field in `status.json` (CLI-owned), or the console parses the
-    `{"probe": ...}` stdout line? That line is on stdout only without `--evidence-dir`, and G-2 passes
-    `--evidence-dir`, so reading it would mean dropping the evidence directory for check. Recommended:
-    the `status.json` field. Also: does a check of a schema 3 plan need a probe-location field on the Run
-    tab (`--probe-dir`), since by default the probe object is created under ROOT?
-22. The FlashBlade target (7.8, 5): an operator choice recorded in the run, or CLI detection? And is a
-    warning with a tick enough, or should a FlashBlade target be refused until qualified? Recommended:
-    the choice, with the tick, as decided.
-23. #117 (`match.path`) is open: should G-2 code wait for it to merge, or branch from it? The console reads
-    nothing `#117` changes, so either works; waiting keeps the Core `Plan` the console links one version.
-    Recommended: wait for the merge, since G-2 starts after the design is approved anyway.
+16. Naming (7.8): "G-2" is the SACL console, but section 16 already has a phase `G2`. **Answered
+    2026-12-03:** keep the hyphenated console names (G-1, G-1.1, G-2); section 16 says they are console
+    versions.
+17. `--root-sacl-protected` (7.8, 1). **Answered:** yes, support it: an unticked checkbox on a schema 3 run
+    that passes the flag to `check` and `apply`.
+18. Explore and SACL (7.8, 1). **Answered:** yes, "Copy permissions from…" may copy the source's audit
+    entries, as an opt-in choice (7.8, 1).
+19. "Before Build plan" (7.8, 2). **Answered:** reading B. Always show the privilege chip; refuse a schema 3
+    plan just before Check if `SeSecurityPrivilege` is not enabled.
+20. The privilege fact (7.8, 2). **Answered:** the CLI `privileges` command, as proposed.
+21. The probe record (7.8, 3). **Answered:** `probe` in `status.json`, as proposed, plus a "Probe folder"
+    field on the Run tab (empty = ROOT), a Check step line "Writes only a temporary probe in <folder>", and
+    a CLI change: `check` and `apply` refuse a `--probe-dir` that is not on the same volume as ROOT (today
+    they only require it to exist; a probe elsewhere proves nothing about the target).
+22. The FlashBlade target (7.8, 5). **Open, pending:** how to tell FlashArray from FlashBlade over SMB is
+    being researched by `win01-lab`. The operator choice with a tick is the fallback until it reports.
+23. #117 (`match.path`). **Closed:** merged at `e13b618`; G-2 code starts from a `main` that has it.
 
 ## 16. Phases
 
@@ -1394,7 +1408,7 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 |---|---|---|
 | G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
 | G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar. **Built; qualification pending** | G-1; open questions 13, 14 and 15, all decided |
-| G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege check, audit-bypass probe in the run header, SACL before and after, FlashBlade warning, order rule. **Design only; open questions 16 to 23** | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`) |
+| G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege chip and refusal before Check, audit-bypass probe in the run header, Probe folder, SACL before and after, FlashBlade warning, order rule. **Design only; questions 16 to 21 and 23 answered, 22 pending** | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`, the same-volume `--probe-dir` refusal) |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
 | G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0. **Partly built in the thin console** ([smb-gui-console.md](smb-gui-console.md)): Explore with the description engine, through `inspect`; Connect, Copy SDDL and Effective access are not |
 | G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1. **Partly built in the thin console**: the copy-permissions spec pipeline (`inspect`, `--from-smb-descriptor`, `--from-spec-json`), DACL only; implementation done, qualification pending |
