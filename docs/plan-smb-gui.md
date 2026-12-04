@@ -920,29 +920,31 @@ is created, with a message naming both; the check is the CLI's, the console only
 needs a CLI change and its tests (a fake pair of volumes), not a hardware run. It is on the CLI-asks list
 below.
 
-How the CLI decides "same volume" depends on the array (win01-lab research, lab #186 and #187; raw numbers
-stay in the lab repository, open questions 20 and 24):
+How the CLI decides "same volume" depends on the array (lab research; raw numbers stay in the private lab
+repository, open questions 20 and 24):
 
-- **FlashArray: the first path component of `NetShareGetInfo` level 2.** The CLI asks the server for level 2
-  of ROOT's share and of the probe folder's share, takes the **share path** (not the share name) and its
-  first component, and compares the two **case-insensitively**, **together with the array identity**,
-  because file system names repeat across arrays. In the lab it separated all three cases: the same share
+- **FlashArray: the first path component of `NetShareGetInfo` level 2, with the array identity.** The CLI
+  asks the server for level 2 of ROOT's share and of the probe folder's share, takes the **share path**
+  (not the share name) and its first component, and compares the **key** (array identity, first component)
+  of the two, with the component compared **case-insensitively**. The identity is in the key because file
+  system names repeat across arrays. In the lab the key separated all three cases: the same share
   (including through a second VIP and a DNS name), two shares on the same file system (same first
   component), and a different file system. Level 2 returns the path even when the share root cannot be
   opened. The share-root file index is not a substitute and is not used. A non-admin domain user, on a
   fresh logon, could read levels 0, 1, 2 and 502 and `NetShareEnum`, and level 2 returned the share path,
   so the method does not need an administrator.
+- **The FlashArray array identity (decided, for now):** the **file server's computer name**, read with
+  `NetServerGetInfo` level 101. The SMB2 NEGOTIATE **ServerGuid** is the fallback when the computer name
+  cannot be read. Both are facts the server reports, not something the operator types.
+- **Known limit:** two file systems with the same bare name in different pods map to the same
+  (identity, first component) key, because the path cannot tell them apart. The CLI then reads them as one
+  volume and would accept a probe folder on the other. The doc records this and does not claim to close it;
+  a later method (a per-pod fact) would have to.
 - **FlashBlade: the volume serial number**, which differs per share. The first-component method is not used
   there: for the same non-admin user, levels 0 and 1 worked but levels 2 and 502 failed with error 1783 and
   `NetShareEnum` level 2 was denied. A failed share-path read on FlashBlade is therefore reported as "path
   unavailable", not as an error, and the check rests on the serial. The serial must not be used on
   FlashArray, where every share reports the same one.
-- **Still pending:** proof that the FlashArray first component is the file system name (linux01-lab is
-  checking), and how the CLI forms the array identity from a name, VIP or DNS alias; the lab result that
-  separated the second VIP and the DNS name is the evidence it can be done, but this doc does not specify
-  the mechanism. Until the first returns, the FlashArray method is the working choice, not final. If it
-  fails, the fallback is to accept a `--probe-dir` only when it is ROOT or a folder under ROOT, which is
-  stricter and needs no volume fact.
 
 **CLI-asks list for G-2** (CLI-owned; the console only reads what these write):
 
@@ -951,7 +953,7 @@ stay in the lab repository, open questions 20 and 24):
 3. `sacl_change`, shaped like `dacl_change` (4).
 4. `check` and `apply` refuse a `--probe-dir` not on the same volume as ROOT (this section).
 5. The target reading: maximum component length and volume label, reported by the CLI (5).
-6. The same-volume method: FlashArray, first component of the share path from `NetShareGetInfo` level 2 with the array identity; FlashBlade, the volume serial, a failed path read being "unavailable" (above; two items pending).
+6. The same-volume method: FlashArray, (array identity, first component of the share path from `NetShareGetInfo` level 2), the identity being the file server computer name from `NetServerGetInfo` level 101, else the NEGOTIATE ServerGuid; FlashBlade, the volume serial, a failed path read being "unavailable" (above).
 
 The apply bar's gate gains one rule, read from the same record: closed with "The audit bypass was not
 proven on this target. Fix the cause and run the check again." Everything else in 7.7's gate stays; the
@@ -982,7 +984,7 @@ confirmation is still the last part of the root, and the share root is still ref
 #### (5) The FlashBlade warning
 
 The console cannot see what array a UNC path is on, so the CLI reports it and the console shows it.
-**Research (win01-lab, lab PR #185; raw numbers stay in the lab repository):** one FlashArray and one
+**Research (lab; raw numbers stay in the private lab repository):** one FlashArray and one
 FlashBlade, three shares each. These differ, all readable from the path the CLI already has open:
 
 | Signal | FlashArray | FlashBlade |
@@ -1050,7 +1052,7 @@ comes after every NFS `acl:` run on the tree.**
 G-2 is a console change over a write path that has its own runs (`smb/README.md`: only the combined write
 has a hardware run). It needs one lab run of its own, driven from the console, before a release names it:
 a schema 3 plan on FlashArray over SMB; the probe chip; the apply; the fresh validate; the Results before and
-after against an independent SMB read. The lab session defines the matrix. G-2 is reported "implementation
+after against an independent SMB read. The lab defines the matrix. G-2 is reported "implementation
 done, qualification pending" until it passes.
 
 ## 8. Spec files and the pipeline
@@ -1445,14 +1447,14 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
     they only require it to exist; a probe elsewhere proves nothing about the target).
 22. The FlashBlade target (7.8, 5). **Answered:** the CLI's automatic signal is maximum component length
     plus volume label, shown with its basis; the operator choice is the fallback. The sample is two arrays
-    with three shares each, so it is a hint, not a proof (research: win01-lab, lab PR #185).
+    with three shares each, so it is a hint, not a proof (lab research).
 23. #117 (`match.path`). **Closed:** merged at `e13b618`; G-2 code starts from a `main` that has it.
-24. The same-volume method (7.8, 3). **Decided, with two items pending:** FlashArray compares the first
-    component of the share path (`NetShareGetInfo` level 2) for ROOT's share and the probe folder's share,
-    keyed with the array identity, case-insensitively (lab #186); a non-admin user can read it there (lab
-    #187). FlashBlade compares the volume serial (per share); a failed path read on FlashBlade is "path
-    unavailable", not an error. Pending: proof that the FlashArray first component is the file system name,
-    and how the CLI forms the array identity. Fallback if the first fails: ROOT or a folder under ROOT only.
+24. The same-volume method (7.8, 3). **Resolved.** FlashArray compares the key (array identity, first
+    component of the share path from `NetShareGetInfo` level 2), case-insensitively; a non-admin user can
+    read it. The array identity is the file server computer name (`NetServerGetInfo` level 101) for now, and
+    the NEGOTIATE ServerGuid when the name cannot be read. FlashBlade compares the volume serial (per
+    share); a failed path read there is "path unavailable", not an error. Known limit: two file systems
+    with the same bare name in different pods share one key, and the path cannot tell them apart.
 
 ## 16. Phases
 
@@ -1460,7 +1462,7 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 |---|---|---|
 | G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
 | G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar. **Built; qualification pending** | G-1; open questions 13, 14 and 15, all decided |
-| G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege chip and refusal before Check, audit-bypass probe in the run header, Probe folder, SACL before and after, FlashBlade warning, order rule. **Design only; questions 16 to 24 answered, two items under 24 pending** | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`, the same-volume `--probe-dir` refusal) |
+| G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege chip and refusal before Check, audit-bypass probe in the run header, Probe folder, SACL before and after, FlashBlade warning, order rule. **Design only; questions 16 to 24 resolved** | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`, the same-volume `--probe-dir` refusal) |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
 | G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0. **Partly built in the thin console** ([smb-gui-console.md](smb-gui-console.md)): Explore with the description engine, through `inspect`; Connect, Copy SDDL and Effective access are not |
 | G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1. **Partly built in the thin console**: the copy-permissions spec pipeline (`inspect`, `--from-smb-descriptor`, `--from-spec-json`), DACL only; implementation done, qualification pending |
