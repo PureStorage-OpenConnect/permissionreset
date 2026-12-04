@@ -920,13 +920,24 @@ is created, with a message naming both; the check is the CLI's, the console only
 needs a CLI change and its tests (a fake pair of volumes), not a hardware run. It is on the CLI-asks list
 below.
 
+How the CLI decides "same volume" depends on the array (win01-lab research, open question 20):
+
+- **FlashBlade:** the volume serial number works, and it is different per share.
+- **FlashArray:** the volume serial number does **not** work, because every share reports the same one, so
+  two shares compare equal. A different method is needed. **Pending:** the candidate is the first path
+  component of the share, from `NetShareGetInfo` level 2 (the share's own local path on the server), and
+  win01-lab is testing it now. Until it reports, the FlashArray method is not decided, and the doc names
+  no method as final. If it fails, the fallback is to refuse any `--probe-dir` that is not ROOT itself or a
+  folder under ROOT, which is stricter and needs no volume fact.
+
 **CLI-asks list for G-2** (CLI-owned; the console only reads what these write):
 
 1. `permissionreset-smb privileges` (2).
 2. `probe: {passed, detail, location}` in `status.json` (3).
 3. `sacl_change`, shaped like `dacl_change` (4).
 4. `check` and `apply` refuse a `--probe-dir` not on the same volume as ROOT (this section).
-5. Optional, later: the target's server product, to prefill the FlashArray / FlashBlade choice (5).
+5. The target reading: maximum component length and volume label, reported by the CLI (5).
+6. The same-volume method on FlashArray (above; pending the lab test).
 
 The apply bar's gate gains one rule, read from the same record: closed with "The audit bypass was not
 proven on this target. Fix the cause and run the check again." Everything else in 7.7's gate stays; the
@@ -956,17 +967,37 @@ confirmation is still the last part of the root, and the share root is still ref
 
 #### (5) The FlashBlade warning
 
-The console cannot see what array a UNC path is on. How to tell FlashArray from FlashBlade over SMB is
-**pending**: `win01-lab` is researching it (open question 22). Until that returns, the design below is the
-fallback, and nothing in G-2 code depends on the answer for a first version.
+The console cannot see what array a UNC path is on, so the CLI reports it and the console shows it.
+**Research (win01-lab, lab PR #185; raw numbers stay in the lab repository):** one FlashArray and one
+FlashBlade, three shares each. These differ, all readable from the path the CLI already has open:
 
-- **Fallback:** a required choice on the Run tab for a schema 3 plan, "This target is a: FlashArray /
-  FlashBlade". FlashBlade shows a warning card ("SACL writes on FlashBlade SMB are not qualified. Do not
-  run this on data you cannot restore.") and Apply stays closed until the operator ticks "I accept that
-  this is not qualified". FlashArray shows nothing. The choice is recorded in the run's metadata, never
-  inferred.
-- If the research finds a way to tell, the CLI reports the target's server product (CLI-asks item 5) and
-  the console prefills and locks the choice from it. That is a CLI change, not needed for a first version.
+| Signal | FlashArray | FlashBlade |
+|---|---|---|
+| Maximum path component length | 1040 | 255 |
+| Volume label | empty | the share's name |
+| Volume flags and sector size | differ | differ |
+
+SMB2 negotiate also differs: the FlashBlade settled on dialect 2.1 when 3.0.x was offered, its maximum
+transfer size was 64 KiB against 1 MiB, and its server time read 0. No difference: the `Get-SmbConnection`
+fields, the file system name (NTFS on both) and the reported server version (6.1).
+
+**Decided (open question 22):** the CLI's automatic signal is **maximum component length plus volume
+label**: a component length of 1040 with an empty label reads as FlashArray, 255 with a non-empty label as
+FlashBlade, anything else as unknown. The sample is small (two arrays, three shares each), so the doc
+treats it as a strong hint, not a proof: the console shows the result with its basis ("FlashBlade: maximum
+name length 255, volume label set") and never states it as certain. The operator choice stays as the
+fallback.
+
+- **Target card.** For a schema 3 plan the Run tab shows the CLI's reading. A FlashArray reading shows
+  nothing more. A FlashBlade reading shows the warning card ("SACL writes on FlashBlade SMB are not
+  qualified. Do not run this on data you cannot restore.") and Apply stays closed until the operator ticks
+  "I accept that this is not qualified". The reading is recorded in the run's metadata with its basis.
+- **Unknown or unreadable.** The console falls back to a required choice, "This target is a: FlashArray /
+  FlashBlade"; the same card and tick follow from it. The operator may also correct a reading they know is
+  wrong, and the correction is recorded as the operator's, next to the CLI's reading.
+- The CLI reports the reading as a field the console reads (CLI-asks item 5); it is no longer optional,
+  because the choice is automatic by default. It is read-only (a query on the open path) and needs a CLI
+  change and its tests, not a hardware run beyond the lab's own check.
 
 It is a warning, not a refusal, as decided. The wording above is a draft.
 
@@ -1394,13 +1425,17 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 19. "Before Build plan" (7.8, 2). **Answered:** reading B. Always show the privilege chip; refuse a schema 3
     plan just before Check if `SeSecurityPrivilege` is not enabled.
 20. The privilege fact (7.8, 2). **Answered:** the CLI `privileges` command, as proposed.
-21. The probe record (7.8, 3). **Answered:** `probe` in `status.json`, as proposed, plus a "Probe folder"
+21. The probe record (7.8, 3), and Q20 follow-up. **Answered:** `probe` in `status.json`, as proposed, plus a "Probe folder"
     field on the Run tab (empty = ROOT), a Check step line "Writes only a temporary probe in <folder>", and
     a CLI change: `check` and `apply` refuse a `--probe-dir` that is not on the same volume as ROOT (today
     they only require it to exist; a probe elsewhere proves nothing about the target).
-22. The FlashBlade target (7.8, 5). **Open, pending:** how to tell FlashArray from FlashBlade over SMB is
-    being researched by `win01-lab`. The operator choice with a tick is the fallback until it reports.
+22. The FlashBlade target (7.8, 5). **Answered:** the CLI's automatic signal is maximum component length
+    plus volume label, shown with its basis; the operator choice is the fallback. The sample is two arrays
+    with three shares each, so it is a hint, not a proof (research: win01-lab, lab PR #185).
 23. #117 (`match.path`). **Closed:** merged at `e13b618`; G-2 code starts from a `main` that has it.
+24. The same-volume method on FlashArray (7.8, 3). **Open, pending:** the volume serial works on FlashBlade
+    (per share) but not on FlashArray (all shares report one serial). Candidate: the first path component
+    from `NetShareGetInfo` level 2, being tested by win01-lab. Fallback: accept only ROOT or a folder under ROOT.
 
 ## 16. Phases
 
@@ -1408,7 +1443,7 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 |---|---|---|
 | G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
 | G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar. **Built; qualification pending** | G-1; open questions 13, 14 and 15, all decided |
-| G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege chip and refusal before Check, audit-bypass probe in the run header, Probe folder, SACL before and after, FlashBlade warning, order rule. **Design only; questions 16 to 21 and 23 answered, 22 pending** | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`, the same-volume `--probe-dir` refusal) |
+| G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege chip and refusal before Check, audit-bypass probe in the run header, Probe folder, SACL before and after, FlashBlade warning, order rule. **Design only; questions 16 to 23 answered except 24 pending** | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`, the same-volume `--probe-dir` refusal) |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
 | G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0. **Partly built in the thin console** ([smb-gui-console.md](smb-gui-console.md)): Explore with the description engine, through `inspect`; Connect, Copy SDDL and Effective access are not |
 | G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1. **Partly built in the thin console**: the copy-permissions spec pipeline (`inspect`, `--from-smb-descriptor`, `--from-spec-json`), DACL only; implementation done, qualification pending |
