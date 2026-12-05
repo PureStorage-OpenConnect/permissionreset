@@ -49,6 +49,8 @@ static class Cli
                                         and proves the audit bypass on a disposable probe it
                                         creates and removes under --probe-dir, or under ROOT when
                                         --probe-dir is not given, before any tree object is read;
+                                        --probe-dir must be ROOT, under ROOT, or provably on
+                                        ROOT's volume (else exit 1 before any probe is made);
                                         --accept-unproven-read skips that proof with a NOTE. The
                                         probe's events go to --evidence-dir, else to NOTE lines and
                                         a "probe" JSON line on stdout. --write-order,
@@ -476,6 +478,7 @@ static class Cli
         // unused the same way (the DACL steps are apply's too).
         try
         {
+            if (probeDir is not null) deps.RequireProbeOnRootVolume(root, probeDir);
             var probeTree = probeDir is null ? deps.Tree(root) : deps.Tree(probeDir);
             probe = Preflight.Run(probeTree, "", [],
                 new SaclProbe(() => throw new InvalidOperationException("check runs the bypass proof only; the root's SACL is never read here (design 6)"),
@@ -677,6 +680,7 @@ static class Cli
         ProbeResult probe;
         try
         {
+            if (probeDir is not null) deps.RequireProbeOnRootVolume(root, probeDir);
             var probeTree = probeDir is null ? tree : deps.Tree(probeDir);
             if (checker.SaclMode)
             {
@@ -840,8 +844,17 @@ sealed record CheckDeps(Action<string> EnablePrivilege, Func<string, IWritableTr
     Action<string>? Disable = null, CancellationToken Stop = default,
     Func<int, DateTime, bool>? Alive = null, Func<string>? Identity = null, Func<bool>? Elevated = null,
     Func<string, bool, Stream>? OpenRecords = null, Func<Stream>? Stdout = null,
-    Func<Stream, RecordWriter>? Writer = null)
+    Func<Stream, RecordWriter>? Writer = null,
+    Func<string, VolumeFacts?>? Volume = null)
 {
+    // RequireProbeOnRootVolume throws when a --probe-dir is not provably on ROOT's volume (ProbeVolume,
+    // plan 7.8). Without a Volume reader (a test that gives none) only ROOT or under ROOT passes.
+    public void RequireProbeOnRootVolume(string root, string probe)
+    {
+        var d = ProbeVolume.Decide(root, probe, Volume ?? (_ => null));
+        if (!d.Accepted) throw new InvalidOperationException(d.Reason);
+    }
+
     public void DisablePrivilege(string name) => Disable?.Invoke(name);
 
     // MakeRecordWriter builds the run's record writer; tests pass Writer to shrink the queue and
@@ -882,5 +895,5 @@ sealed record CheckDeps(Action<string> EnablePrivilege, Func<string, IWritableTr
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static CheckDeps Windows() => new(Win32Security.EnablePrivilege, root => new Win32Tree(root), Win32Tree.Resolve, Win32Security.DisablePrivilege,
-        Elevated: Win32Security.IsElevated, Stdout: () => new BufferedStream(Console.OpenStandardOutput(), 1 << 20));
+        Elevated: Win32Security.IsElevated, Volume: Win32Volume.Read, Stdout: () => new BufferedStream(Console.OpenStandardOutput(), 1 << 20));
 }
