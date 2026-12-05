@@ -578,6 +578,52 @@ public sealed class ApplyCliTests : IDisposable
         Assert.Contains(lines, l => l.Contains("\"outcome\":\"ok\""));
     }
 
+    static Result RunVolume(FakeTree tree, FakeTree elsewhere, Func<string, VolumeFacts?>? volume, params string[] args)
+    {
+        var deps = new CheckDeps(_ => { }, r => r.Contains("other") ? elsewhere : tree, _ => null, Volume: volume);
+        var o = new StringWriter();
+        var e = new StringWriter();
+        int code = Cli.Run([args[0], "--records", "-", .. args[1..]], o, e, check: deps);
+        return new Result(code, o.ToString(), e.ToString(), [], []);
+    }
+
+    [Fact]
+    public void ApplyRefusesAProbeDirOnAnotherVolumeBeforeAnyWrite()
+    {
+        var tree = Flattened();
+        var elsewhere = new FakeTree([]);
+        var r = RunVolume(tree, elsewhere,
+            p => new VolumeFacts(ArrayKind.FlashArray, "array01", null, p.Contains("other") ? "fs2" : "fs1", 1),
+            "apply", "--probe-dir", @"\array\other\p", PlanFile(Usual), @"\array\share\dept");
+        Assert.Equal(1, r.Code);
+        Assert.Contains("not on ROOT's volume", r.Err);
+        Assert.Contains("nothing in the tree was written", r.Err);
+        Assert.Empty(elsewhere.Objs);
+        Assert.Empty(tree.Writes);
+    }
+
+    [Fact]
+    public void ApplyRefusesAProbeDirItCannotProve()
+    {
+        var tree = Flattened();
+        var elsewhere = new FakeTree([]);
+        var r = RunVolume(tree, elsewhere, null, "apply", "--probe-dir", @"\array\other\p", PlanFile(Usual), @"\array\share\dept");
+        Assert.Equal(1, r.Code);
+        Assert.Contains("cannot prove", r.Err);
+        Assert.Empty(elsewhere.Objs);
+        Assert.Empty(tree.Writes);
+    }
+
+    [Fact]
+    public void ApplyAcceptsAProbeDirUnderRootAndOneOnTheSameVolume()
+    {
+        var under = RunVolume(Flattened(), new FakeTree([]), null, "apply", "--probe-dir", @"\array\share\dept\probe", PlanFile(Usual), @"\array\share\dept");
+        Assert.Equal(0, under.Code);
+        var same = RunVolume(Flattened(), Flattened(), p => new VolumeFacts(ArrayKind.FlashBlade, "fb", null, null, 9),
+            "apply", "--probe-dir", @"\array\share\dept\..\sib", PlanFile(Usual), @"\array\share\dept");
+        Assert.Equal(0, same.Code);
+    }
+
     [Theory]
     [InlineData("apply")]
     [InlineData("check")]
