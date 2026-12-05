@@ -933,6 +933,8 @@ repository, open questions 20 and 24):
   opened. The share-root file index is not a substitute and is not used. A non-admin domain user, on a
   fresh logon, could read levels 0, 1, 2 and 502 and `NetShareEnum`, and level 2 returned the share path,
   so the method does not need an administrator.
+- **What the first component is:** the file system name, without any pod prefix. Verified on one FlashArray
+  (14 of 14 shares); not verified on FlashBlade, where the key is not used (the volume serial is).
 - **The FlashArray array identity (decided, for now):** the **file server's computer name**, read with
   `NetServerGetInfo` level 101. The SMB2 NEGOTIATE **ServerGuid** is the fallback when the computer name
   cannot be read. Both are facts the server reports, not something the operator types.
