@@ -132,7 +132,7 @@ differs from its desired form gets one `SetKernelObjectSecurity` with only the p
 group when the rule names them), and is read back. A directory is finished before its children are
 read, so objects that only inherit are found right once their parent is, and are not written. Before
 anything in the tree is written it runs a **preflight**: a disposable probe directory (under ROOT, or
-under `--probe-dir DIR`, which must exist) with one subdirectory and one file gets the root's DACL and
+under `--probe-dir DIR`, which must exist and be ROOT, under ROOT, or provably on ROOT's volume) with one subdirectory and one file gets the root's DACL and
 an audit ACE; it must read back exactly, keep the audit ACE (SeSecurityPrivilege and, on FlashArray,
 the audit bypass) and pass down exactly what the tool computes. The probe is removed; a refused
 preflight writes nothing in the tree. During the walk two guards stop the run, with no override:
@@ -229,3 +229,23 @@ Update and Microsoft Update never patch it. A release is rebuilt with the patche
 security release that applies to the code paths this tool uses, and published as a new patch
 version. `permissionreset-smb version` prints the runtime it carries, for example
 `permissionreset-smb 0.3.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
+
+### The probe must be on ROOT's volume
+
+The audit bypass is a property of the file server, so a probe elsewhere proves nothing about the target.
+`check` (with a `sacl:` plan) and `apply` refuse a `--probe-dir` that is not on ROOT's volume, before
+any probe object is created (exit 1, nothing written). A probe that is ROOT or under ROOT is accepted
+from the path alone. Otherwise, on a FlashArray the key is (the file server's computer name, the first
+component of the share's own path from `NetShareGetInfo` level 2), compared case-insensitively; the
+SMB2 NEGOTIATE ServerGuid stands in for the name only when the name cannot be read. On a FlashBlade the
+volume serial number is compared, and a failed share-path read there means "unavailable", not an error.
+When the volume cannot be proven (a read failed, or the array is not recognized from the volume's
+maximum component length and label), the probe is refused. Known limit: two FlashArray file systems with
+the same bare name in different pods map to one key. The Win32 reads are checked on hardware only; the
+decision is unit-tested with fakes (`ProbeVolumeTests`).
+
+A share that is not a Pure array is never read as one. The array is recognised from the volume's maximum
+component length and label (1040 and empty: FlashArray; 255 and a label: FlashBlade) and only when the file
+system name is NTFS and the volume reports neither encrypted-file nor USN-journal support, which a real NTFS
+volume (for example a Windows administrative share) does and the arrays are not expected to. Anything else is
+unrecognised, so a `--probe-dir` off ROOT is refused; ROOT or under it is still accepted.

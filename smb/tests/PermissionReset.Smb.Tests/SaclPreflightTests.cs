@@ -332,13 +332,67 @@ public class SaclPreflightTests : IDisposable
         // the tree's SACLs are never read.
         var tree = Tree();
         var nowhere = new FakeTree([]);
-        var deps = new CheckDeps(_ => { }, root => root == "nowhere" ? nowhere : tree, _ => null);
+        var deps = new CheckDeps(_ => { }, root => root == "nowhere" ? nowhere : tree, _ => null, Volume: SameFaVolume);
         var e = new StringWriter();
         var code = Cli.Run(["check", "--records", "-", "--probe-dir", "nowhere", PlanFile(), @"\\array\share\dept"], new StringWriter(), e, check: deps);
         Assert.Equal(1, code);
         Assert.Contains("preflight refused", e.ToString());
         Assert.Empty(nowhere.Objs);                                    // nothing left behind
         Assert.Empty(tree.SaclReads);
+    }
+
+    static readonly Func<string, VolumeFacts?> SameFaVolume = _ => new VolumeFacts(ArrayKind.FlashArray, "array01", null, "fs1", 1);
+    static Func<string, VolumeFacts?> TwoVolumes() =>
+        p => p.Contains("other", StringComparison.OrdinalIgnoreCase)
+            ? new VolumeFacts(ArrayKind.FlashArray, "array01", null, "fs2", 1)
+            : new VolumeFacts(ArrayKind.FlashArray, "array01", null, "fs1", 1);
+
+    [Fact]
+    public void CheckRefusesAProbeDirOnAnotherVolumeBeforeCreatingAnything()
+    {
+        var tree = Tree();
+        var elsewhere = new FakeTree([]);
+        var deps = new CheckDeps(_ => { }, r => r.Contains("other") ? elsewhere : tree, _ => null, Volume: TwoVolumes());
+        var e = new StringWriter();
+        var code = Cli.Run(["check", "--records", "-", "--probe-dir", @"\array\other\p", PlanFile(), @"\array\share\dept"], new StringWriter(), e, check: deps);
+        Assert.Equal(1, code);
+        Assert.Contains("not on ROOT's volume", e.ToString());
+        Assert.Empty(elsewhere.Objs);                                  // no probe object was created
+        Assert.Empty(tree.SaclReads);                                  // and no tree SACL was read
+    }
+
+    [Fact]
+    public void CheckRefusesAProbeDirItCannotProveWhenNoVolumeFactsExist()
+    {
+        var tree = Tree();
+        var elsewhere = new FakeTree([]);
+        var deps = new CheckDeps(_ => { }, r => r.Contains("other") ? elsewhere : tree, _ => null);
+        var e = new StringWriter();
+        var code = Cli.Run(["check", "--records", "-", "--probe-dir", @"\array\other\p", PlanFile(), @"\array\share\dept"], new StringWriter(), e, check: deps);
+        Assert.Equal(1, code);
+        Assert.Contains("cannot prove", e.ToString());
+        Assert.Empty(elsewhere.Objs);
+        Assert.Empty(tree.SaclReads);
+    }
+
+    [Fact]
+    public void CheckAcceptsAProbeDirUnderRootWithoutAnyVolumeFacts()
+    {
+        var tree = Tree();
+        var deps = new CheckDeps(_ => { }, _ => tree, _ => null, Volume: _ => throw new InvalidOperationException("not needed under ROOT"));
+        var e = new StringWriter();
+        var code = Cli.Run(["check", "--records", "-", "--probe-dir", @"\array\share\dept\probe", PlanFile(), @"\array\share\dept"], new StringWriter(), e, check: deps);
+        Assert.Equal(0, code);
+        Assert.DoesNotContain("volume", e.ToString());
+    }
+
+    [Fact]
+    public void CheckAcceptsAProbeDirOnAnotherShareOfTheSameVolume()
+    {
+        var tree = Tree();
+        var deps = new CheckDeps(_ => { }, _ => tree, _ => null, Volume: SameFaVolume);
+        var code = Cli.Run(["check", "--records", "-", "--probe-dir", @"\array\other\p", PlanFile(), @"\array\share\dept"], new StringWriter(), new StringWriter(), check: deps);
+        Assert.Equal(0, code);
     }
 
     public void Dispose()
