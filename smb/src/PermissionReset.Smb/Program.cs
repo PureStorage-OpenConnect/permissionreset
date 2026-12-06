@@ -101,6 +101,9 @@ static class Cli
                                         the record file; --resume appends to it after a torn last
                                         line is cut.
                                         Stops on the first guard failure (G1, G2).
+          privileges                    enable SeBackupPrivilege and SeSecurityPrivilege on this process's token and print one JSON
+                                        line per privilege, {"privilege","held","enabled"}; exit 0 only when
+                                        both are enabled, 1 otherwise. Reads and writes nothing else.
           plan PLAN.json                validate a `build-spec --smb-plan` (or --sacl-plan) file and summarize it.
           version                       print the version.
 
@@ -129,6 +132,7 @@ static class Cli
             return args[0] switch
             {
                 "inspect" => Inspect(args[1..], stdout, stderr, reader),
+                "privileges" => Privileges(args[1..], stdout, stderr, reader),
                 "plan" => PlanCmd(args[1..], stdout, stderr),
                 "check" => Check(args[1..], stdout, stderr, check, consoleStop),
                 "apply" => Apply(args[1..], stdout, stderr, check),
@@ -158,6 +162,29 @@ static class Cli
         var v = typeof(Cli).Assembly.GetName().Version;
         o.WriteLine($"permissionreset-smb {v?.ToString(3) ?? "unknown"} ({System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription})");
         return 0;
+    }
+
+    // Privileges answers the console's privilege chip (plan-smb-gui 7.8, 2): it tries to enable each privilege
+    // on this process's own token and says what happened, one JSON line each. held is true only when the enable
+    // worked or the OS said the privilege is held; a token without it (ERROR_NOT_ALL_ASSIGNED) or any other
+    // failure is held false and enabled false, with the reason in error. Nothing is read or written.
+    static int Privileges(string[] args, TextWriter stdout, TextWriter stderr, IDescriptorReader? reader)
+    {
+        if (args.Length > 0) return Fail(stderr, $"privileges: takes no arguments, got {args[0]}");
+        if (reader is null)
+        {
+            if (!OperatingSystem.IsWindows()) return Fail(stderr, "privileges reads the process token and runs only on Windows", 1);
+            reader = new Win32DescriptorReader();
+        }
+        bool all = true;
+        foreach (var name in new[] { "SeBackupPrivilege", "SeSecurityPrivilege" })
+        {
+            PrivilegeLine line;
+            try { reader.EnablePrivilege(name); line = new PrivilegeLine(name, true, true, null); }
+            catch (Win32Exception e) { all = false; line = new PrivilegeLine(name, false, false, $"{e.Message} (Win32 error {e.NativeErrorCode})"); }
+            stdout.WriteLine(JsonSerializer.Serialize(line, Json));
+        }
+        return all ? 0 : 1;
     }
 
     // Inspect exits 0 when every path was read, 1 when the privileges could not be enabled (nothing
@@ -382,7 +409,7 @@ static class Cli
             // Phase 3 plumbing (design 5 and 6), after the plan checks and before the walk: a plan
             // with a sacl: rule needs SeSecurityPrivilege and the probe's bypass proof before any
             // tree object's SACL is read.
-            if (CheckSaclPreflight(plan, deps, root, probeDir, evidenceDir, acceptUnprovenRead, stdout, err) is { } refusedCheck)
+            if (CheckSaclPreflight(plan, deps, root, probeDir, evidenceDir, acceptUnprovenRead, stdout, err, ctl) is { } refusedCheck)
             {
                 if (ctl is not null) FinishSegment(ctl, hooks!, refusedCheck, canceled: false);
                 return refusedCheck;
@@ -460,13 +487,16 @@ static class Cli
     // the proof with a NOTE. The probe's events go to --evidence-dir as a preflight shard, else to
     // NOTE lines plus a probe JSON line on stdout (decision 18). A plan with no sacl: rule does
     // none of this. Null to proceed with the walk; an exit code otherwise.
-    static int? CheckSaclPreflight(Plan plan, CheckDeps deps, string root, string? probeDir, string? evidenceDir, bool acceptUnprovenRead, TextWriter stdout, TextWriter stderr)
+    static int? CheckSaclPreflight(Plan plan, CheckDeps deps, string root, string? probeDir, string? evidenceDir, bool acceptUnprovenRead, TextWriter stdout, TextWriter stderr, RunControlState? ctl = null)
     {
         if (!plan.Rules.Prepend(plan.Default).Any(r => r.SaclSet)) return null;
+        ReadTarget(deps, root, "check", stderr, ctl);
+        string probeAt = probeDir ?? root;
         try { deps.EnablePrivilege("SeSecurityPrivilege"); }
         catch (Win32Exception e) { return Fail(stderr, $"check: {e.Message} (Win32 error {e.NativeErrorCode}); nothing was read", 1); }
         if (acceptUnprovenRead)
         {
+            ctl?.SetProbe(false, "the audit bypass was not proven: --accept-unproven-read skipped the probe", probeAt);
             stderr.WriteLine("check: NOTE: --accept-unproven-read: the tree's SACLs are read without a proven audit bypass; a read the array mishandles is not caught (design 6, PS-02)");
             return null;
         }
@@ -489,6 +519,7 @@ static class Cli
             probe = new ProbeResult(false, $"the probe location {probeDir ?? root}: {e.Message}", "");
         }
         if (collected is not null) ReportProbe("check", collected, probe, stdout, stderr);
+        ctl?.SetProbe(probe.Passed, probe.Detail, probeAt);
         if (!probe.Passed)
         {
             stderr.WriteLine($"permissionreset-smb: check: preflight refused: probe {probe.Probe}: {probe.Detail}; nothing in the tree was read");
@@ -496,6 +527,18 @@ static class Cli
         }
         stderr.WriteLine($"check: {probe.Detail}");
         return null;
+    }
+
+    // ReadTarget reads what array ROOT is on (plan-smb-gui 7.8, 5) and tells the operator and, in a check
+    // run with a state dir, status.json. It only reads; a failed read is "unknown", never an error.
+    static void ReadTarget(CheckDeps deps, string root, string cmd, TextWriter stderr, RunControlState? ctl)
+    {
+        VolumeFacts? facts = null;
+        try { facts = deps.Volume?.Invoke(root); }
+        catch (Exception e) when (e is not OutOfMemoryException) { }
+        var reading = ProbeVolume.Reading(facts);
+        stderr.WriteLine($"{cmd}: target: {reading.Array} ({reading.Basis})");
+        ctl?.SetTarget(reading);
     }
 
     // ReportProbe is decision 18 without --evidence-dir: the probe's write, read-back and removal
@@ -677,6 +720,7 @@ static class Cli
         // desired SACL only after step 2 (checker.RootSacl runs inside the probe), and the
         // decision-18 preflight shard in the evidence directory. A plan without a sacl: rule runs
         // phase 2's preflight unchanged.
+        if (checker.SaclMode) ReadTarget(deps, root, "apply", stderr, null);
         ProbeResult probe;
         try
         {
@@ -833,6 +877,8 @@ sealed class DurableRecordCheckpoint(ICheckpoint inner, RecordWriter writer) : I
 // On a read, sacl_read records whether the SACL was requested: with --no-sacl an absent SACL means
 // "not read", not "empty". On a failure there is no descriptor and no sacl_read; error says which
 // step failed and why, and win32_error carries the Win32 code when there is one.
+sealed record PrivilegeLine(string Privilege, bool Held, bool Enabled, string? Error);
+
 sealed record InspectLine(string Path, Descriptor? Descriptor, bool? SaclRead, string? Error, int? Win32Error);
 
 // CheckDeps is what check and apply need from the OS. Tests pass fakes so the CLI's records and

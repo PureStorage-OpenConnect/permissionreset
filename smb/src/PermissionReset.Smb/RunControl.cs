@@ -42,6 +42,21 @@ sealed class RunControlState : IDisposable
     readonly object gate = new();
     readonly List<(string Dir, SubtreeCounts Counts)> pendingCompleted = [];
     bool finished;
+
+    // The preflight probe's result and the CLI's array reading, written into status.json once known (plan-smb-gui
+    // 7.8, 3 and 5). Both stay null for a plan with no sacl: rule, so a DACL-only status.json is unchanged.
+    object? probeStatus;
+    TargetReading? target;
+
+    public void SetProbe(bool passed, string detail, string location)
+    {
+        lock (gate) probeStatus = new { passed, detail, location };
+    }
+
+    public void SetTarget(TargetReading reading)
+    {
+        lock (gate) target = reading;
+    }
     readonly System.Diagnostics.Stopwatch segmentClock = System.Diagnostics.Stopwatch.StartNew();
     readonly long seededObjects;
     RunManifest manifest;
@@ -400,6 +415,8 @@ sealed class RunControlState : IDisposable
                 rate_per_sec = elapsed > 0 ? (long)Math.Round((objects - seededObjects) / elapsed) : 0L,
                 current,
                 previous_total = previousTotal,
+                probe = probeStatus,
+                target,
             };
             AtomicWrite(Path.Combine(dir, "status.json"), JsonSerializer.Serialize(status, Cli.Json));
         }
