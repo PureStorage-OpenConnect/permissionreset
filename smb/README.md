@@ -243,3 +243,9 @@ When the volume cannot be proven (a read failed, or the array is not recognized 
 maximum component length and label), the probe is refused. Known limit: two FlashArray file systems with
 the same bare name in different pods map to one key. The Win32 reads are checked on hardware only; the
 decision is unit-tested with fakes (`ProbeVolumeTests`).
+
+A share that is not a Pure array is never read as one. The array is recognised from the volume's maximum
+component length and label (1040 and empty: FlashArray; 255 and a label: FlashBlade) and only when the file
+system name is NTFS and the volume reports neither encrypted-file nor USN-journal support, which a real NTFS
+volume (for example a Windows administrative share) does and the arrays are not expected to. Anything else is
+unrecognised, so a `--probe-dir` off ROOT is refused; ROOT or under it is still accepted.

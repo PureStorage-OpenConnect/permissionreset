@@ -127,6 +127,31 @@ public class ProbeVolumeTests
     }
 
     [Theory]
+    [InlineData(255u, "OS", "NTFS", 0x03E700FFu)]            // a Windows NTFS share (admin share of a local disk)
+    [InlineData(255u, "OS", "NTFS", 0x00020000u)]
+    [InlineData(255u, "OS", "NTFS", 0x02000000u)]
+    [InlineData(255u, "data", "ReFS", 0u)]
+    [InlineData(255u, "data", "FAT32", 0u)]
+    [InlineData(1040u, "", "exFAT", 0u)]
+    public void ANonPureShareIsNeverAnArray(uint max, string label, string fs, uint flags) =>
+        Assert.Equal(ArrayKind.Unknown, ProbeVolume.Classify(max, label, fs, flags));
+
+    [Theory]
+    [InlineData(1040u, "", ArrayKind.FlashArray)]
+    [InlineData(255u, "fs1", ArrayKind.FlashBlade)]
+    public void ArraysStillReadWhenTheyReportNtfsWithoutEfsOrUsn(uint max, string label, ArrayKind want) =>
+        Assert.Equal(want, ProbeVolume.Classify(max, label, "NTFS", 0x0000008Fu));
+
+    [Fact]
+    public void AnNtfsStyleShareIsUnprovenAndRefusedButAcceptedUnderRoot()
+    {
+        var ntfs = new VolumeFacts(ProbeVolume.Classify(255, "OS", "NTFS", 0x03E700FFu), "winhost", null, null, 5);
+        Assert.Equal(ArrayKind.Unknown, ntfs.Kind);
+        Assert.Equal(VolumeVerdict.Unproven, Decide(Other, ntfs, ntfs).Verdict);
+        Assert.True(ProbeVolume.Decide(Root, Root + @"\p", _ => ntfs).Accepted);
+    }
+
+    [Theory]
     [InlineData(1040u, "", ArrayKind.FlashArray)]
     [InlineData(1040u, null, ArrayKind.FlashArray)]
     [InlineData(255u, "fs1", ArrayKind.FlashBlade)]

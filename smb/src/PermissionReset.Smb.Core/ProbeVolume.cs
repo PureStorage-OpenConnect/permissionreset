@@ -35,11 +35,18 @@ public sealed record VolumeDecision(VolumeVerdict Verdict, string Reason)
 
 public static class ProbeVolume
 {
+    const uint FileSupportsEncryption = 0x00020000, FileSupportsUsnJournal = 0x02000000;
+
     // Classify reads the array from what GetVolumeInformation reports for a share: a maximum component
     // length of 1040 with an empty volume label is a FlashArray, 255 with a label a FlashBlade, anything
     // else unknown (plan 7.8, 5; a hint from a small sample, so "unknown" is a real answer).
-    public static ArrayKind Classify(uint maxComponentLength, string? volumeLabel)
+    public static ArrayKind Classify(uint maxComponentLength, string? volumeLabel, string? fileSystemName = null, uint flags = 0)
     {
+        // A non-Pure share must never read as an array: a Windows NTFS admin share also reports 255 and
+        // a label. Both arrays report the file system name NTFS (plan 7.8, 5), so a different name is out; and a
+        // volume that is really NTFS supports EFS and the USN journal, which a NAS emulating NTFS does not.
+        if (fileSystemName is not null && !string.Equals(fileSystemName, "NTFS", StringComparison.OrdinalIgnoreCase)) return ArrayKind.Unknown;
+        if ((flags & (FileSupportsEncryption | FileSupportsUsnJournal)) != 0) return ArrayKind.Unknown;
         bool empty = string.IsNullOrEmpty(volumeLabel);
         if (maxComponentLength == 1040 && empty) return ArrayKind.FlashArray;
         if (maxComponentLength == 255 && !empty) return ArrayKind.FlashBlade;

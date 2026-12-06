@@ -18,7 +18,7 @@ static partial class Win32Volume
     [LibraryImport("kernel32.dll", EntryPoint = "GetVolumeInformationW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetVolumeInformation(string root, [Out, MarshalUsing(CountElementName = nameof(labelLen))] char[] label, uint labelLen,
-        out uint serial, out uint maxComponent, out uint flags, IntPtr fsName, uint fsNameLen);
+        out uint serial, out uint maxComponent, out uint flags, [Out, MarshalUsing(CountElementName = nameof(fsNameLen))] char[] fsName, uint fsNameLen);
 
     [LibraryImport("netapi32.dll", EntryPoint = "NetServerGetInfo", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int NetServerGetInfo(string server, int level, out IntPtr buf);
@@ -52,10 +52,12 @@ static partial class Win32Volume
 
         uint serial, maxComp, flags;
         var buf = new char[261];
-        if (!GetVolumeInformation(shareRoot, buf, (uint)buf.Length, out serial, out maxComp, out flags, IntPtr.Zero, 0))
+        var fsBuf = new char[261];
+        if (!GetVolumeInformation(shareRoot, buf, (uint)buf.Length, out serial, out maxComp, out flags, fsBuf, (uint)fsBuf.Length))
             throw new Win32Exception(Marshal.GetLastPInvokeError(), $"GetVolumeInformation {shareRoot}");
         var label = new string(buf, 0, Array.IndexOf(buf, (char)0) is var z and >= 0 ? z : buf.Length);
-        var kind = ProbeVolume.Classify(maxComp, label);
+        var fsName = new string(fsBuf, 0, Array.IndexOf(fsBuf, (char)0) is var fz and >= 0 ? fz : fsBuf.Length);
+        var kind = ProbeVolume.Classify(maxComp, label, fsName, flags);
 
         var name = ServerName(server);
         string? guid = name is null ? ServerGuid(server) : null;
