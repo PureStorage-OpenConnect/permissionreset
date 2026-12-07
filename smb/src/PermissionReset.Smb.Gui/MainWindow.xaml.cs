@@ -40,6 +40,14 @@ public partial class MainWindow : Window
     }
 
 
+    // The Run page's details panel (Latest changes, Log, Commands) keeps at least this much height.
+    public const double DetailsMinHeight = 300;
+
+    // What sits above the details panel scrolls instead of squeezing it: its height is capped to what the
+    // pane leaves after the details panel's minimum.
+    void RunRight_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        RunTopScroll.MaxHeight = Math.Max(120, RunRight.ActualHeight - DetailsMinHeight - 8);
+
     void TabExplore_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 0;
     void TabRun_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 1;
     void TabResults_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 2;

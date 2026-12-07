@@ -160,16 +160,19 @@
       </Border>
 
       <!-- Right: the run header, the stepper, progress and tiles, and one panel with tabs. -->
-      <Grid Grid.Column="1" Margin="20,12,20,16">
+      <Grid x:Name="RunRight" Grid.Column="1" Margin="20,12,20,16" SizeChanged="RunRight_SizeChanged">
         <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
+        <!-- Everything above the details panel scrolls when it is taller than the window leaves room for
+             (code-behind caps RunTopScroll, so Latest changes, Log and Commands keep a readable height). -->
+        <ScrollViewer x:Name="RunTopScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+
         <!-- Run header: name and target, sources, a state chip, one primary action for the state. -->
-        <Border Grid.Row="0" Style="{StaticResource Card}" Padding="16,12">
+        <Border Style="{StaticResource Card}" Padding="16,12">
           <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
               <Button Content="More" Style="{StaticResource SecondaryButton}" Click="More_Click" x:Name="MoreButton" AutomationProperties.Name="More run actions">
@@ -249,7 +252,7 @@
         </Border>
 
         <!-- Stepper: four steps side by side, each with one line of state. -->
-        <StackPanel Grid.Row="1">
+        <StackPanel>
         <ItemsControl ItemsSource="{Binding Steps}" AutomationProperties.Name="Steps">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
@@ -326,7 +329,7 @@
       </StackPanel>
 
         <!-- Progress and outcome tiles: not shown before the first step. -->
-        <StackPanel Grid.Row="2" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
+        <StackPanel Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
           <DockPanel>
             <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}">
               <Run Text="{Binding Live.Elapsed, Mode=OneWay}"/><Run Text=" elapsed"/>
@@ -398,8 +401,11 @@
           </Border>
         </StackPanel>
 
+        </StackPanel>
+        </ScrollViewer>
+
         <!-- One details panel with tabs, in place of three stacked panes. Hidden before the first step. -->
-        <TabControl Grid.Row="3" Margin="0,8,0,0" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Details">
+        <TabControl Grid.Row="1" MinHeight="{x:Static local:MainWindow.DetailsMinHeight}" Margin="0,8,0,0" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Details">
           <TabItem Header="Latest changes">
             <DockPanel>
               <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,6">
