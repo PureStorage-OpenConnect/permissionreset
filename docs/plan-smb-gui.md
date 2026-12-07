@@ -855,7 +855,8 @@ itself needs one qualification run (below).
   rules for an exemplar that has audit entries and no `sacl:` key for one that has none (`CLAUDE.md`,
   build-spec). The tab offers it as a choice, "Also copy audit entries", off by default, and shows the
   probe chip when it is on. The spec still goes through the Run tab's plan, check and apply; the Explore
-  tab itself writes nothing to the tree. The Explore preview of the spec is a later step, as above.
+  tab itself writes nothing to the tree. The Explore preview shows the audit group when the choice is on
+  (built after G-2; `smb-gui-console.md`, "The plan preview and path rules").
 - **PR #117 (`match.path`), merged at `e13b618`.** A rule's `match.path` travels inside the same schema 2
   and 3 plans, and Core's `Plan`, `RuleSelector` and `PathGlob` own it. The console never reads `match`,
   so nothing in G-2 depends on it. The preview cards (4) name a rule by the plan's own `label`, which

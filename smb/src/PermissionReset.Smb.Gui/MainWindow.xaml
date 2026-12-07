@@ -249,7 +249,8 @@
         </Border>
 
         <!-- Stepper: four steps side by side, each with one line of state. -->
-        <ItemsControl Grid.Row="1" ItemsSource="{Binding Steps}" AutomationProperties.Name="Steps">
+        <StackPanel Grid.Row="1">
+        <ItemsControl ItemsSource="{Binding Steps}" AutomationProperties.Name="Steps">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate>
@@ -275,6 +276,54 @@
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
+
+        <!-- What the built plan will do, one card per rule, from Core's Plan (never the YAML). Before any check. -->
+        <Expander Header="What this plan does" Margin="0,0,0,8" IsExpanded="True" Visibility="{Binding PlanCards, Converter={StaticResource NullToVis}}"
+                  AutomationProperties.Name="What this plan does">
+          <Expander.Resources>
+            <DataTemplate x:Key="PlanAce">
+              <Border Style="{StaticResource Card}" Margin="0,0,0,4" Padding="10,6">
+                <StackPanel>
+                  <DockPanel>
+                    <Border DockPanel.Dock="Left" CornerRadius="4" Padding="7,1" Margin="0,0,8,0"
+                            Background="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=back}">
+                      <TextBlock Text="{Binding Tag, Converter={StaticResource AceTag}}" FontFamily="{StaticResource Font.Semibold}"
+                                 Foreground="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=text}"/>
+                    </Border>
+                    <TextBlock Text="{Binding Principal}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"/>
+                  </DockPanel>
+                  <TextBlock Text="{Binding Sentence}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+            <DataTemplate x:Key="PlanCard">
+              <Border Style="{StaticResource Card}" Margin="0,0,0,6">
+                <StackPanel>
+                  <TextBlock FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap">
+                    <Run Text="{Binding Label, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Scope, Mode=OneWay}"/>
+                  </TextBlock>
+                  <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,4" Text="{Binding DaclHeading}"/>
+                  <ItemsControl ItemsSource="{Binding DaclEntries}" ItemTemplate="{StaticResource PlanAce}"/>
+                  <StackPanel Visibility="{Binding HasAudit, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,4" Text="{Binding AuditHeading}"/>
+                    <ItemsControl ItemsSource="{Binding AuditEntries}" ItemTemplate="{StaticResource PlanAce}"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </Expander.Resources>
+          <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+            <StackPanel DataContext="{Binding PlanCards}">
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6" Text="{Binding Order}"/>
+              <ItemsControl ItemsSource="{Binding Rules}" ItemTemplate="{StaticResource PlanCard}"/>
+              <ContentControl Content="{Binding Default}" ContentTemplate="{StaticResource PlanCard}"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,2,0,6" Text="{Binding Excludes}" Visibility="{Binding HasExcludes, Converter={StaticResource BoolToVis}}"/>
+              <TextBlock Text="Not in this plan" FontFamily="{StaticResource Font.Semibold}"/>
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding NotInPlan}"/>
+            </StackPanel>
+          </ScrollViewer>
+        </Expander>
+      </StackPanel>
 
         <!-- Progress and outcome tiles: not shown before the first step. -->
         <StackPanel Grid.Row="2" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">

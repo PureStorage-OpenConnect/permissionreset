@@ -220,8 +220,32 @@ passes the CLI's own options and shows what the CLI wrote. Implementation done; 
 - **Copy permissions from…** has an opt-in "Also copy audit entries". Off by default. When on, the
   `sacl` key is written only for a source with at least one explicit audit entry, so it never clears
   audit entries by copying none; an unreadable SACL is a problem, not a silent drop.
-- Not in this version: owner or group rules (a plan that sets one is refused, with the rule named), and
-  the path-rules spec preview.
+- Not in this version: owner or group rules (a plan that sets one is refused, with the rule named). The plan
+  preview is below.
+
+
+## The plan preview and path rules
+
+Status: implementation done; qualification pending (a lab check on a real plan and share).
+
+- **Run tab: "What this plan does".** Once Build plan has made a valid plan, the Run tab shows one card per
+  rule, in the plan's order, before any check. The cards are built from Core's `Plan` (the console never
+  reads the YAML) and say, in plain words, which objects the rule reaches (the type, the name pattern and
+  `match.path`, which is root-relative and not case sensitive under this CLI), what access entries it sets
+  and that it keeps what an object inherits, and, on a schema 3 plan, an "Audit entries" group. A rule with
+  `sacl:` and no `acl:` says it keeps each object's own access entries; a rule with `acl:` and no `sacl:`
+  says it keeps each object's own audit entries; an empty `sacl:` says it clears them. The default card
+  follows, then what the plan skips (`exclude`), then "Not in this plan". The first rule that matches an
+  object wins, and the card list says so. The cards describe the plan; which object a rule reaches is still
+  decided by the CLI's own check, and the console does not scan the tree.
+- **A reopened run** shows the cards of its own `plan.json`. A plan Core cannot load shows no cards and no
+  message of its own; `plan`'s message stands.
+- **Copy permissions from…: the preview and the audit opt-in.** With "Also copy audit entries" on, Preview
+  spec shows an audit group in each card (the source's own audit entries, or "keeps its own audit entries"
+  when it has none), and "Not in this spec" stops saying audit entries are left out. A rule with audit
+  entries and no access entries is no longer said to be "left alone". Off, the preview is as before.
+- Not done: a rule editor, and a way to build a `match.path` rule from Explore. Explore still makes one
+  folder rule and one file rule.
 
 ## Claims it makes, and does not make
 

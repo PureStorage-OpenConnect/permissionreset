@@ -220,9 +220,14 @@ public sealed partial class ExploreViewModel : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseInRun)), NotifyPropertyChangedFor(nameof(UseInRunBlockedReason))] string targetRoot = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseInRun)), NotifyPropertyChangedFor(nameof(UseInRunBlockedReason)), NotifyPropertyChangedFor(nameof(HasSpec))] string specPath = "";
     [ObservableProperty] string commandsText = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(PreviewObjectNote))] SpecPreview? preview;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(PreviewObjectNote)), NotifyPropertyChangedFor(nameof(PreviewNotIn))] SpecPreview? preview;
     // Names an object only when the copied folder or file itself blocks inheritance: the rest is the check's to find.
     public string PreviewObjectNote => Preview is null ? "" : string.Join(" ", Preview.Rules.Select(r => r.ObjectNote).Where(n => n.Length > 0));
+
+    // What the spec cannot carry. With "Also copy audit entries" on, audit entries are in it.
+    public string PreviewNotIn => Preview?.IncludesAudit == true
+        ? "Whether an object blocks inheritance, owner and group. Objects keep what they have for these."
+        : "Whether an object blocks inheritance, audit entries, owner and group. Objects keep what they have for these.";
     [ObservableProperty] string status = "";
 
     TreeNode? selected;
