@@ -27,6 +27,24 @@ public sealed record ToolPaths(string Cli, string BuildSpec)
 // CommandBuilder is the only place a command line is made. Every flag is one the CLI documents
 // (smb/README.md); the console adds none of its own. Options go before PLAN.json ROOT, as the CLI's
 // parser requires.
+// SaclOptions are the flags a schema 3 plan adds to check, validate and apply (plan 7.8, 1 and 3): the
+// folder the CLI creates and removes its probe in (null = ROOT), the root SACL protected choice, and the
+// directory the probe's events are kept in. A schema 2 plan passes none of them.
+public sealed record SaclOptions(string? ProbeDir, bool RootSaclProtected, string EvidenceDir)
+{
+    public string[] Args
+    {
+        get
+        {
+            var a = new List<string>();
+            if (!string.IsNullOrWhiteSpace(ProbeDir)) { a.Add("--probe-dir"); a.Add(ProbeDir.Trim()); }
+            if (RootSaclProtected) a.Add("--root-sacl-protected");
+            a.Add("--evidence-dir"); a.Add(EvidenceDir);
+            return [.. a];
+        }
+    }
+}
+
 public sealed class CommandBuilder(ToolPaths tools, int workers)
 {
     string Workers => workers.ToString(CultureInfo.InvariantCulture);
@@ -39,17 +57,17 @@ public sealed class CommandBuilder(ToolPaths tools, int workers)
 
     // check writes nothing. --state-dir gives the console status.json, records.jsonl and a
     // checkpoint to resume from.
-    public CommandLine Check(string plan, string root, string stateDir, bool resume = false) =>
-        new(tools.Cli, ["check", "--state-dir", stateDir, .. Flag(resume, "--resume"), "--workers", Workers, plan, root]);
+    public CommandLine Check(string plan, string root, string stateDir, bool resume = false, SaclOptions? sacl = null) =>
+        new(tools.Cli, ["check", "--state-dir", stateDir, .. Flag(resume, "--resume"), "--workers", Workers, .. sacl?.Args ?? [], plan, root]);
 
     // The fresh check after an apply: --validate makes the exit code 1 unless every object is ok.
-    public CommandLine Validate(string plan, string root, string stateDir, bool resume = false) =>
-        new(tools.Cli, ["check", "--validate", "--state-dir", stateDir, .. Flag(resume, "--resume"), "--workers", Workers, plan, root]);
+    public CommandLine Validate(string plan, string root, string stateDir, bool resume = false, SaclOptions? sacl = null) =>
+        new(tools.Cli, ["check", "--validate", "--state-dir", stateDir, .. Flag(resume, "--resume"), "--workers", Workers, .. sacl?.Args ?? [], plan, root]);
 
     // apply writes. --checkpoint is what --resume continues from; --records names the record file
     // (a non-resume run refuses a record file that already holds records).
-    public CommandLine Apply(string plan, string root, string checkpoint, string records, bool resume = false) =>
-        new(tools.Cli, ["apply", "--checkpoint", checkpoint, "--records", records, .. Flag(resume, "--resume"), "--workers", Workers, plan, root]);
+    public CommandLine Apply(string plan, string root, string checkpoint, string records, bool resume = false, SaclOptions? sacl = null) =>
+        new(tools.Cli, ["apply", "--checkpoint", checkpoint, "--records", records, .. Flag(resume, "--resume"), "--workers", Workers, .. sacl?.Args ?? [], plan, root]);
 
     static string[] Flag(bool on, string flag) => on ? [flag] : [];
 

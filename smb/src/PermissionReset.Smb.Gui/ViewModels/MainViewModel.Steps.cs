@@ -15,13 +15,13 @@ public sealed partial class MainViewModel
         if (folder is null || commands is null) return;
         var check = Step(StepKind.Check);
         if (check.State == StepState.Pending)
-            check.Command = commands.Check(folder.Plan, Root, folder.PeekStep("check").Dir).Display;
+            check.Command = commands.Check(folder.Plan, Root, folder.PeekStep("check").Dir, sacl: SaclPreview(StepKind.Check)).Display;
         var apply = Step(StepKind.Apply);
         if (apply.State == StepState.Pending)
-            apply.Command = commands.Apply(folder.Plan, Root, folder.ApplyCheckpoint, folder.ApplyRecords).Display;
+            apply.Command = commands.Apply(folder.Plan, Root, folder.ApplyCheckpoint, folder.ApplyRecords, sacl: SaclPreview(StepKind.Apply)).Display;
         var validate = Step(StepKind.Validate);
         if (validate.State == StepState.Pending)
-            validate.Command = commands.Validate(folder.Plan, Root, folder.PeekStep("validate").Dir).Display;
+            validate.Command = commands.Validate(folder.Plan, Root, folder.PeekStep("validate").Dir, sacl: SaclPreview(StepKind.Validate)).Display;
     }
 
     // ----- steps -----
@@ -62,7 +62,8 @@ public sealed partial class MainViewModel
         Live.Begin(null, null, folder.PlanLog);
         var exit = await RunProcessAsync(step, build, folder.Plan, folder.PlanLog, final: false);
         if (step.State != StepState.Running) return;      // failed to start, or stopped, or exited non-zero: already settled
-        if (PlanInfo.Read(folder.Plan).Refusal is { } refusal) { Fail(step, exit, refusal); return; }
+        planInfo = PlanInfo.Read(folder.Plan);
+        if (planInfo.Refusal is { } refusal) { planInfo = null; Fail(step, exit, refusal); return; }
         PlanSha256 = RunFolder.Sha256(folder.Plan);
         WriteMeta();
 
@@ -81,16 +82,19 @@ public sealed partial class MainViewModel
     {
         if (!CanCheck || folder is null || commands is null) return;
         var step = Step(StepKind.Check);
+        if (!await PrivilegeAllowsAsync(step)) return;
         checkPaths = folder.NextStep("check");
         CheckResult = null;
         ConfirmText = "";
-        await RunStateDirStepAsync(step, commands.Check(folder.Plan, Root, checkPaths.Dir), checkPaths);
+        ClearProbeAndTarget();
+        await RunStateDirStepAsync(step, commands.Check(folder.Plan, Root, checkPaths.Dir, sacl: SaclFor()), checkPaths);
         await FinishCheckAsync(step);
     }
 
     async Task FinishCheckAsync(StepViewModel step)
     {
         CheckResult = ReadResult(checkPaths!.Dir);
+        ReadProbeAndTarget(checkPaths.Dir, step, checkPaths.Log);
         // Every record of the check goes to the Results view, not a tail.
         await Results.LoadAsync(System.IO.Path.Combine(checkPaths.Dir, "records.jsonl"));
         if (step.State == StepState.Succeeded && CheckResult is { } r) step.Note = r.Text;
@@ -109,13 +113,16 @@ public sealed partial class MainViewModel
     async Task RunApplyAsync(bool resume)
     {
         var step = Step(StepKind.Apply);
-        var cmd = commands!.Apply(folder!.Plan, Root, folder.ApplyCheckpoint, folder.ApplyRecords, resume);
+        await Privilege.RefreshAsync();
+        WriteMeta();
+        var cmd = commands!.Apply(folder!.Plan, Root, folder.ApplyCheckpoint, folder.ApplyRecords, resume, SaclFor());
         var log = resume ? folder.ApplyResumeLog() : folder.ApplyLog;
         Live.Begin(null, folder.ApplyRecords, log);
         await RunProcessAsync(step, cmd, log, log, final: true);
         if (step.State == StepState.Succeeded)
         {
             step.Note = "Apply exited 0. The CLI's summary is in the Log tab. Validate next.";
+            NoteOrderRule(step);
             NotifyCommands();
             if (AutoValidateAfterApply) await ValidateAsync();
         }
@@ -131,9 +138,10 @@ public sealed partial class MainViewModel
     {
         if (!CanValidate || folder is null || commands is null) return;
         var step = Step(StepKind.Validate);
+        if (!await PrivilegeAllowsAsync(step)) return;
         validatePaths = folder.NextStep("validate");
         ValidateVerdict = "";
-        await RunStateDirStepAsync(step, commands.Validate(folder.Plan, Root, validatePaths.Dir), validatePaths);
+        await RunStateDirStepAsync(step, commands.Validate(folder.Plan, Root, validatePaths.Dir, sacl: SaclFor()), validatePaths);
         FinishValidate(step);
     }
 
@@ -159,7 +167,7 @@ public sealed partial class MainViewModel
             case StepKind.Check:
             {
                 var paths = checkPaths!;
-                await RunStateDirStepAsync(step, commands.Check(folder.Plan, Root, paths.Dir, resume: true), paths with { Log = folder.ResumeLog(paths.Dir) });
+                await RunStateDirStepAsync(step, commands.Check(folder.Plan, Root, paths.Dir, resume: true, sacl: SaclFor()), paths with { Log = folder.ResumeLog(paths.Dir) });
                 await FinishCheckAsync(step);
                 break;
             }
@@ -169,7 +177,7 @@ public sealed partial class MainViewModel
             case StepKind.Validate:
             {
                 var paths = validatePaths!;
-                await RunStateDirStepAsync(step, commands.Validate(folder.Plan, Root, paths.Dir, resume: true), paths with { Log = folder.ResumeLog(paths.Dir) });
+                await RunStateDirStepAsync(step, commands.Validate(folder.Plan, Root, paths.Dir, resume: true, sacl: SaclFor()), paths with { Log = folder.ResumeLog(paths.Dir) });
                 FinishValidate(step);
                 break;
             }
@@ -186,7 +194,11 @@ public sealed partial class MainViewModel
     {
         if (folder is null) return;
         _ = new RunMeta(1, Root, int.Parse(WorkersText, CultureInfo.InvariantCulture), SpecSha256, PlanSha256,
-            DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)).Write(folder.MetaFile);
+            DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+            planInfo?.Schema, IsSaclPlan && ProbeFolder.Trim().Length > 0 ? ProbeFolder.Trim() : null, IsSaclPlan && ForceRootSaclProtected,
+            Target?.Array, Target?.Basis, TargetChoice.Length > 0 ? TargetChoice : null,
+            IsSaclPlan && EffectiveTarget == TargetReading.FlashBlade && AcceptNotQualified,
+            IsSaclPlan && OrderAcknowledged ? DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) : null).Write(folder.MetaFile);
     }
 
     static CheckResult? ReadResult(string stateDir) => RunStatus.Read(stateDir) is { } s ? CheckResult.From(s) : null;
@@ -328,6 +340,10 @@ public sealed partial class MainViewModel
         checkPaths = validatePaths = null;
         foreach (var s in Steps) { s.State = StepState.Pending; s.ExitCode = null; s.Note = ""; s.Command = ""; }
         PlanReady = false;
+        planInfo = null;
+        ProbeFolder = "";
+        ForceRootSaclProtected = false;
+        ClearProbeAndTarget();
         CheckResult = null;
         Results.Clear();
         ConfirmText = "";

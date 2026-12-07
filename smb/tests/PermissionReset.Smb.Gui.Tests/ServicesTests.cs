@@ -222,12 +222,13 @@ public sealed class RunFilesTests : TempDirTests
 
     [Theory]
     [InlineData("{\"schema\":2}", null)]
-    [InlineData("{\"schema\":3}", "schema 3")]
+    [InlineData("{\"schema\":3}", null)]
     [InlineData("{\"schema\":1}", "schema 1")]
+    [InlineData("{\"schema\":4}", "schema 4")]
     [InlineData("{}", "no schema")]
     [InlineData("nonsense", "no schema")]
     [InlineData("", "no schema")]
-    public void PlanInfo_AcceptsOnlyTheDaclOnlySchema(string json, string? refusalContains)
+    public void PlanInfo_AcceptsSchemaTwoAndThree(string json, string? refusalContains)
     {
         var f = Path.Combine(Temp, "plan.json");
         File.WriteAllText(f, json);

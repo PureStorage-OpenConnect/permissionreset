@@ -7,7 +7,13 @@ namespace PermissionReset.Smb.Gui.Services;
 
 // RunMeta is gui-run.json: what the console knew when it made a run folder. The root is here
 // because an apply keeps no run.json of its own; the hashes are what the console showed.
-public sealed record RunMeta(int Schema, string Root, int Workers, string SpecSha256, string PlanSha256, string Created)
+// The fields after Created are the G-2 choices of a schema 3 plan (plan 7.8): they are absent in a run folder an
+// earlier console made, and read as their defaults. The order acknowledgement carries the plan's hash by sitting
+// beside PlanSha256, and its time.
+public sealed record RunMeta(int Schema, string Root, int Workers, string SpecSha256, string PlanSha256, string Created,
+    int? PlanSchema = null, string? ProbeDir = null, bool RootSaclProtected = false,
+    string? TargetArray = null, string? TargetBasis = null, string? OperatorTarget = null,
+    bool FlashBladeAccepted = false, string? OrderAcknowledgedAt = null)
 {
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, WriteIndented = true };
 

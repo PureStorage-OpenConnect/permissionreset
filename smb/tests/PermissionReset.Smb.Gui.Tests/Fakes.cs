@@ -84,6 +84,14 @@ public sealed class FakeCli(string schema = "2")
     public bool ApplyStaysRunning { get; set; }
     public bool CheckStaysRunning { get; set; }
 
+    // What a schema 3 check writes into status.json (plan 7.8, 3 and 5): the probe result and the CLI's reading of
+    // the target. A schema 2 check writes neither.
+    public bool ProbePassed { get; set; } = true;
+    public bool WriteProbe { get; set; } = true;
+    public string ProbeLocation { get; set; } = @"C:\data\eng";
+    public string TargetArray { get; set; } = "flasharray";
+    public bool WriteTarget { get; set; } = true;
+
     public int? Run(Started s)
     {
         var args = s.Command.Args;
@@ -103,11 +111,22 @@ public sealed class FakeCli(string schema = "2")
                 if (!validate && CheckStaysRunning) { File.WriteAllText(s.Stdout, "check: started"); return null; }
                 var write = validate ? 0 : Write;
                 var ok = validate ? Ok + Write : Ok;
+                var g2 = schema == "3" && !validate
+                    ? (WriteProbe ? $",\"probe\":{{\"passed\":{(ProbePassed ? "true" : "false")},\"detail\":\"{(ProbePassed ? "wrote, read back and removed the probe" : "the probe could not be removed")}\",\"location\":\"{ProbeLocation.Replace("\\", "\\\\")}\"}}" : "")
+                      + (WriteTarget ? $",\"target\":{{\"array\":\"{TargetArray}\",\"basis\":\"maximum name length 1040, volume label empty, file system NTFS\"}}" : "")
+                    : "";
                 File.WriteAllText(Path.Combine(dir, "status.json"),
-                    $"{{\"state\":\"completed\",\"objects\":{write + ok + Error},\"rate_per_sec\":10,\"outcomes\":{{\"ok\":{ok},\"write\":{write},\"follows\":0,\"keep\":0,\"excluded\":0,\"reparse\":0,\"error\":{Error}}},\"not_processed\":0,\"dirs_queued\":1,\"dirs_done\":1,\"current\":[]}}");
+                    $"{{\"state\":\"completed\",\"objects\":{write + ok + Error},\"rate_per_sec\":10,\"outcomes\":{{\"ok\":{ok},\"write\":{write},\"follows\":0,\"keep\":0,\"excluded\":0,\"reparse\":0,\"error\":{Error}}},\"not_processed\":0,\"dirs_queued\":1,\"dirs_done\":1,\"current\":[]{g2}}}");
                 File.WriteAllText(Path.Combine(dir, "records.jsonl"),
-                    "{\"path\":\"C:\\\\data\\\\a\",\"is_dir\":true,\"rule\":\"default\",\"form\":\"inherits\",\"outcome\":\"" + (write > 0 ? "write" : "ok") + "\",\"detail\":\"stored ACL has 3 ACE(s), want 1\"}\n");
+                    "{\"path\":\"C:\\\\data\\\\a\",\"is_dir\":true,\"rule\":\"default\",\"form\":\"inherits\",\"outcome\":\"" + (write > 0 ? "write" : "ok") + "\",\"detail\":\"stored ACL has 3 ACE(s), want 1\""
+                    + (schema == "3"
+                        ? ",\"dacl_outcome\":\"" + (write > 0 ? "write" : "ok") + "\",\"sacl_outcome\":\"write\",\"sacl_change\":{\"protected\":{\"from\":false,\"to\":true},\"entries\":["
+                          + "{\"op\":\"add\",\"index\":0,\"ace\":\"AU;OICISAFA;0x1f01ff;;;S-1-1-0\",\"inherited\":false},"
+                          + "{\"op\":\"remove\",\"index\":0,\"ace\":\"AU;IDSA;0x1;;;S-1-5-32-545\",\"inherited\":true}]}"
+                        : "")
+                    + "}\n");
                 File.WriteAllText(s.Stdout, "check: done");
+                if (schema == "3" && !validate && WriteProbe && !ProbePassed) return 1;      // the CLI exits 1 when the probe did not pass
                 return validate ? ValidateExit : CheckExit;
             }
             case "permissionreset-smb apply":
@@ -133,7 +152,7 @@ public sealed class Rig : TempDirTests
     public string DataRoot => Path.Combine(Temp, "data", "eng");
     public string GuiVersion => "0.3.0";
 
-    public Rig(string planSchema = "2", bool elevated = true, string cliVersionLine = "permissionreset-smb 0.3.0 (.NET 10.0.15)", bool toolsPresent = true, ExploreViewModel? explore = null)
+    public Rig(string planSchema = "2", bool elevated = true, string cliVersionLine = "permissionreset-smb 0.3.0 (.NET 10.0.15)", bool toolsPresent = true, ExploreViewModel? explore = null, PrivilegeStatus? privilege = null)
     {
         Cli = new FakeCli(planSchema);
         Host.Script = Cli.Run;
@@ -146,7 +165,7 @@ public sealed class Rig : TempDirTests
         Spec = Path.Combine(Temp, "spec.yaml");
         File.WriteAllText(Spec, "protocol: nfsv4\ndefault:\n  acl: [\"A:fd:EVERYONE@:rxtncy\"]\n");
         Vm = new MainViewModel(Host, ToolPaths.In(bin), () => RunFolder.Create(RunRoot, DateTime.UtcNow), elevated,
-            "EXAMPLE\\alice", GuiVersion, _ => Task.FromResult<string?>(cliVersionLine), explore)
+            "EXAMPLE\\alice", GuiVersion, _ => Task.FromResult<string?>(cliVersionLine), explore, privilege)
         {
             PollInterval = TimeSpan.FromMilliseconds(5),
             RunsRoot = RunRoot,

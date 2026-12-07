@@ -102,6 +102,18 @@
               <TextBox Style="{StaticResource Field}" Width="64" Text="{Binding WorkersText, UpdateSourceTrigger=PropertyChanged}"
                        IsEnabled="{Binding CanEditInputs}" AutomationProperties.Name="Workers"/>
             </StackPanel>
+            <!-- Audit (SACL) options: only for a schema 3 plan, and open until the first check. -->
+            <StackPanel Visibility="{Binding IsSaclPlan, Converter={StaticResource BoolToVis}}" Margin="0,10,0,0">
+              <TextBlock Style="{StaticResource SectionLabel}" Text="Probe folder"/>
+              <TextBox Style="{StaticResource Field}" Text="{Binding ProbeFolder, UpdateSourceTrigger=PropertyChanged}"
+                       IsEnabled="{Binding CanEditSaclOptions}" AutomationProperties.Name="Probe folder"/>
+              <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                         Text="Empty means the root. The check creates and removes one temporary object here to prove the audit bypass. The folder must exist and be on the same volume as the root."/>
+              <CheckBox Content="Force the root's audit entries to protected" IsChecked="{Binding ForceRootSaclProtected}" Margin="0,10,0,0"
+                        IsEnabled="{Binding CanEditSaclOptions}" AutomationProperties.Name="Force the root's audit entries to protected"/>
+              <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
+                         Text="Off by default: the plan's own rule decides. Fixed after the first check."/>
+            </StackPanel>
             <TextBlock Text="{Binding InputError}" Foreground="{StaticResource Error.Text}" TextWrapping="Wrap" Margin="0,8,0,0"
                        Visibility="{Binding InputError, Converter={StaticResource NonEmptyToVis}}"/>
             <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0"
@@ -183,6 +195,53 @@
                   <TextBlock Text="{Binding RunState}" Foreground="{Binding RunState, Converter={StaticResource RunStateBrush}}" FontFamily="{StaticResource Font.Semibold}"/>
                 </Border>
               </StackPanel>
+              <!-- The privilege chip is always shown; the probe chip only for a plan with audit (sacl:) rules. -->
+              <WrapPanel Margin="0,4,0,0">
+                <Border CornerRadius="10" Padding="9,2" Margin="0,0,8,0" ToolTip="{Binding Privilege.Tooltip}">
+                  <Border.Style>
+                    <Style TargetType="Border">
+                      <Setter Property="Background" Value="{StaticResource Stop.Back}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Privilege.IsEnabled}" Value="True"><Setter Property="Background" Value="{StaticResource Ok.Back}"/></DataTrigger>
+                        <DataTrigger Binding="{Binding Privilege.IsKnown}" Value="False"><Setter Property="Background" Value="{StaticResource Muted.Back}"/></DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Border.Style>
+                  <TextBlock Text="{Binding Privilege.Text}" FontFamily="{StaticResource Font.Semibold}" AutomationProperties.Name="Privilege chip">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{StaticResource Stop.Text}"/>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding Privilege.IsEnabled}" Value="True"><Setter Property="Foreground" Value="{StaticResource Ok.Text}"/></DataTrigger>
+                          <DataTrigger Binding="{Binding Privilege.IsKnown}" Value="False"><Setter Property="Foreground" Value="{StaticResource Muted.Text}"/></DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </Border>
+                <Border CornerRadius="10" Padding="9,2" Visibility="{Binding IsSaclPlan, Converter={StaticResource BoolToVis}}" ToolTip="{Binding ProbeTooltip}">
+                  <Border.Style>
+                    <Style TargetType="Border">
+                      <Setter Property="Background" Value="{StaticResource Muted.Back}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding ProbeKind}" Value="Proven"><Setter Property="Background" Value="{StaticResource Ok.Back}"/></DataTrigger>
+                        <DataTrigger Binding="{Binding ProbeKind}" Value="Failed"><Setter Property="Background" Value="{StaticResource Stop.Back}"/></DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Border.Style>
+                  <TextBlock Text="{Binding ProbeText}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap" AutomationProperties.Name="Audit bypass chip">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{StaticResource Muted.Text}"/>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding ProbeKind}" Value="Proven"><Setter Property="Foreground" Value="{StaticResource Ok.Text}"/></DataTrigger>
+                          <DataTrigger Binding="{Binding ProbeKind}" Value="Failed"><Setter Property="Foreground" Value="{StaticResource Stop.Text}"/></DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </Border>
+              </WrapPanel>
               <TextBlock Style="{StaticResource Mono}" Text="{Binding RunTarget}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
               <TextBlock Style="{StaticResource Caption}" Text="{Binding RunSources}" Visibility="{Binding RunSources, Converter={StaticResource NonEmptyToVis}}"/>
             </StackPanel>
@@ -253,6 +312,35 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding Live.TallySource}"/>
+          <!-- The audit gate of a schema 3 plan once its check has finished: what the CLI read the target as, the
+               two acknowledgements, and the order rule. Each is read by the apply bar's gate. -->
+          <Border Style="{StaticResource Card}" Margin="0,8,0,0" Visibility="{Binding HasSaclGate, Converter={StaticResource BoolToVis}}">
+            <StackPanel>
+              <TextBlock Text="Audit entries" FontFamily="{StaticResource Font.Semibold}"/>
+              <TextBlock TextWrapping="Wrap" Text="{Binding TargetReadingText}" Margin="0,4,0,0" AutomationProperties.Name="The CLI's reading of the target"/>
+              <StackPanel Visibility="{Binding TargetNeedsChoice, Converter={StaticResource BoolToVis}}" Margin="0,6,0,0">
+                <TextBlock Foreground="{StaticResource Stop.Text}" TextWrapping="Wrap" Text="Choose what this target is. The apply stays closed until you do."/>
+              </StackPanel>
+              <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="This target is a:"/>
+              <StackPanel Orientation="Horizontal">
+                <RadioButton Content="FlashArray" GroupName="targetKind" IsChecked="{Binding TargetIsFlashArray}" Margin="0,2,16,2" AutomationProperties.Name="This target is a FlashArray"/>
+                <RadioButton Content="FlashBlade" GroupName="targetKind" IsChecked="{Binding TargetIsFlashBlade}" Margin="0,2,0,2" AutomationProperties.Name="This target is a FlashBlade"/>
+              </StackPanel>
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding TargetChoiceNote}" Visibility="{Binding TargetChoiceNote, Converter={StaticResource NonEmptyToVis}}"/>
+              <Border Background="{StaticResource Warn.Back}" CornerRadius="6" Padding="10,8" Margin="0,8,0,0" Visibility="{Binding ShowFlashBladeWarning, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                  <TextBlock Foreground="{StaticResource Warn.Text}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"
+                             Text="SACL writes on FlashBlade SMB are not qualified. Do not run this on data you cannot restore."/>
+                  <CheckBox Content="I accept that this is not qualified" IsChecked="{Binding AcceptNotQualified}" Margin="0,6,0,0"
+                            AutomationProperties.Name="I accept that this is not qualified"/>
+                </StackPanel>
+              </Border>
+              <CheckBox Content="Every NFS acl: run on this tree is finished" IsChecked="{Binding OrderAcknowledged}" Margin="0,10,0,0"
+                        AutomationProperties.Name="Every NFS acl run on this tree is finished"/>
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                         Text="An NFS acl: run rewrites the attribute that holds audit entries, so the audit pass comes after every one of them."/>
+            </StackPanel>
+          </Border>
           <Border Style="{StaticResource Card}" Margin="0,8,0,0" Visibility="{Binding ValidateVerdict, Converter={StaticResource NonEmptyToVis}}">
             <StackPanel>
               <TextBlock Text="Validation" FontFamily="{StaticResource Font.Semibold}"/>
@@ -316,7 +404,7 @@
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="260"/>
         <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="380"/>
+        <ColumnDefinition Width="540"/>
       </Grid.ColumnDefinitions>
 
       <!-- Filters. -->
@@ -333,6 +421,11 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+            <StackPanel Visibility="{Binding IsSaclRun, Converter={StaticResource BoolToVis}}">
+              <TextBlock Style="{StaticResource SectionLabel}" Text="Part"/>
+              <ComboBox ItemsSource="{Binding PartChoices}" DisplayMemberPath="Label" SelectedValuePath="Key" SelectedValue="{Binding PartFilter}"
+                        AutomationProperties.Name="Which part would change"/>
+            </StackPanel>
             <CheckBox Content="Group by folder" IsChecked="{Binding GroupByFolder}" Margin="0,12,0,0"/>
             <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0" Text="{Binding Summary}"/>
             <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="{Binding Status}" Visibility="{Binding Status, Converter={StaticResource NonEmptyToVis}}"/>
@@ -371,6 +464,13 @@
             <TextBlock Style="{StaticResource Caption}" Text="{Binding Detail.DifferenceLine}" Visibility="{Binding Detail.DifferenceLine, Converter={StaticResource NonEmptyToVis}}"/>
             <TextBlock Style="{StaticResource Caption}" Text="{Binding Detail.ProtectedLine}" Visibility="{Binding Detail.ProtectedLine, Converter={StaticResource NonEmptyToVis}}"/>
 
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="0,0,0,0">
+            <TextBlock Text="Access (DACL)" FontFamily="{StaticResource Font.Semibold}" FontSize="16" Margin="0,10,0,0" Visibility="{Binding Detail.HasAudit, Converter={StaticResource BoolToVis}}"/>
             <StackPanel Visibility="{Binding Detail.HasChange, Converter={StaticResource BoolToVis}}">
               <TextBlock Text="Apply would remove" FontFamily="{StaticResource Font.Semibold}" Margin="0,10,0,4"/>
               <ItemsControl ItemsSource="{Binding Detail.Remove}">
@@ -393,6 +493,39 @@
             </StackPanel>
             <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0" Text="This record has no entry list: only the form and the first difference above."
                        Visibility="{Binding Detail.HasChange, Converter={StaticResource InvBoolToVis}}"/>
+              </StackPanel>
+
+              <!-- The audit column of a schema 3 record: the CLI's sacl_change, in the inspector's words. -->
+              <StackPanel Grid.Column="1" Width="230" Margin="16,0,0,0" Visibility="{Binding Detail.HasAudit, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="Audit (SACL)" FontFamily="{StaticResource Font.Semibold}" FontSize="16" Margin="0,10,0,0"/>
+                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding Detail.Audit.OutcomeLine}"/>
+                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding Detail.Audit.ProtectedLine}"
+                           Visibility="{Binding Detail.Audit.ProtectedLine, Converter={StaticResource NonEmptyToVis}}"/>
+                <StackPanel Visibility="{Binding Detail.Audit.HasChange, Converter={StaticResource BoolToVis}}">
+                  <TextBlock Text="Apply would remove" FontFamily="{StaticResource Font.Semibold}" Margin="0,10,0,4"/>
+                  <ItemsControl ItemsSource="{Binding Detail.Audit.Remove}">
+                    <ItemsControl.ItemTemplate><DataTemplate>
+                      <Border Background="{StaticResource Stop.Back}" CornerRadius="4" Padding="8,3" Margin="0,0,0,3"><TextBlock Text="{Binding}" Foreground="{StaticResource Stop.Text}" TextWrapping="Wrap"/></Border>
+                    </DataTemplate></ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <TextBlock Text="Apply would keep" FontFamily="{StaticResource Font.Semibold}" Margin="0,10,0,4"/>
+                  <ItemsControl ItemsSource="{Binding Detail.Audit.Keep}">
+                    <ItemsControl.ItemTemplate><DataTemplate>
+                      <Border Background="{StaticResource Muted.Back}" CornerRadius="4" Padding="8,3" Margin="0,0,0,3"><TextBlock Text="{Binding}" Foreground="{StaticResource Muted.Text}" TextWrapping="Wrap"/></Border>
+                    </DataTemplate></ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <TextBlock Text="Apply would add" FontFamily="{StaticResource Font.Semibold}" Margin="0,10,0,4"/>
+                  <ItemsControl ItemsSource="{Binding Detail.Audit.Add}">
+                    <ItemsControl.ItemTemplate><DataTemplate>
+                      <Border Background="{StaticResource Ok.Back}" CornerRadius="4" Padding="8,3" Margin="0,0,0,3"><TextBlock Text="{Binding}" Foreground="{StaticResource Ok.Text}" TextWrapping="Wrap"/></Border>
+                    </DataTemplate></ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+                <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"
+                           Text="This record has no audit entry list: only the outcome above."
+                           Visibility="{Binding Detail.Audit.HasChange, Converter={StaticResource InvBoolToVis}}"/>
+              </StackPanel>
+            </Grid>
 
             <Button Content="Open in Explore" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0"
                     Command="{Binding DataContext.OpenInExploreCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding Selected}"
@@ -418,6 +551,7 @@
         </StackPanel>
         <StackPanel VerticalAlignment="Center">
           <TextBlock Text="{Binding ApplyBarText}" FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Style="{StaticResource Caption}" Text="{Binding ApplyBarNotes}" Visibility="{Binding ApplyBarNotes, Converter={StaticResource NonEmptyToVis}}"/>
           <StackPanel Orientation="Horizontal">
             <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Stop.Text}" VerticalAlignment="Center"
                        Text="{Binding ApplyBlockedReason}" Visibility="{Binding ApplyBlockedReason, Converter={StaticResource NonEmptyToVis}}"/>

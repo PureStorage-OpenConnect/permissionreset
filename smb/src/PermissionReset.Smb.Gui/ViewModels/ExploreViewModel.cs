@@ -119,6 +119,17 @@ public sealed partial class ExploreViewModel : ObservableObject
 
     public void SetHandoff(Func<string, string, bool, Task> h) => handoff = h;
 
+    // "Also copy audit entries" (plan 7.8, 1): off by default. When it is on the spec carries the sources'
+    // explicit audit entries, the sources are read with their SACLs, and the privilege chip shows here too.
+    // No probe chip: `inspect` runs no probe. The probe is proven by the check of the plan the spec makes.
+    [ObservableProperty] bool copyAuditEntries;
+
+    public PrivilegeStatus Privilege { get; private set; } = new();
+
+    public void UsePrivilege(PrivilegeStatus p) => Privilege = p;
+
+    partial void OnCopyAuditEntriesChanged(bool value) => ClearSpec();
+
     // ----- lazy badges (open question 13) -----
 
     public BadgeLoader Badges { get; }
@@ -392,7 +403,7 @@ public sealed partial class ExploreViewModel : ObservableObject
             SpecPath = "";
             Problems.Clear(); Warnings.Clear(); Unresolved.Clear(); Preview = null;
             Status = "Making the spec…";
-            var r = await specMaker().MakeAsync(new CopySource(FolderSource, true), new CopySource(FileSource, false));
+            var r = await specMaker().MakeAsync(new CopySource(FolderSource, true), new CopySource(FileSource, false), CopyAuditEntries);
             CommandsText = string.Join(Environment.NewLine, r.Commands);
             foreach (var p in r.Problems) Problems.Add(p);
             foreach (var w in r.Warnings) Warnings.Add(w);
