@@ -56,14 +56,19 @@ public sealed record SpecResult(string? SpecPath, string? Folder, IReadOnlyList<
 //   (compose)                             -> spec.json
 //   build-spec --from-spec-json           -> spec.yaml
 //
-// The console stays DACL-only: audit entries are described in Explore but not carried (the inspect
-// call is --no-sacl and the spec has no sacl key), and schema 3 is never produced.
+// By default the spec is DACL-only: audit entries are described in Explore but not carried (the inspect
+// call is --no-sacl and the spec has no sacl key). With the opt-in "Also copy audit entries" the sources are
+// read with their SACLs and each rule's explicit audit entries become its sacl key; build-spec then
+// writes a schema 3 plan from it. The Explore tab itself still writes nothing to the tree.
 public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids, Func<DateTime> utcNow, string root)
 {
     public static string DefaultRoot() => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "permissionreset-smb", "gui-specs");
 
-    public async Task<SpecResult> MakeAsync(CopySource dir, CopySource file, CancellationToken ct = default)
+    // includeAudit is the opt-in "Also copy audit entries" (plan 7.8, 1): the sources are read with their SACLs,
+    // which needs SeSecurityPrivilege, and their explicit audit entries go into the spec as a sacl key. Off by
+    // default, the spec is DACL-only and keeps each object's own audit entries.
+    public async Task<SpecResult> MakeAsync(CopySource dir, CopySource file, bool includeAudit = false, CancellationToken ct = default)
     {
         var commands = new List<string>();
         var warnings = new List<string>();
@@ -77,7 +82,7 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
 
         // 1. one inspect call for both sources, DACL only.
         var inspect = new Inspector(runner, tools);
-        var inspectCmd = inspect.Command([dir.Path, file.Path], sacl: false);
+        var inspectCmd = inspect.Command([dir.Path, file.Path], sacl: includeAudit);
         commands.Add(inspectCmd.Display);
         ToolResult ir;
         try { ir = await runner.RunAsync(inspectCmd, ct); }
@@ -91,12 +96,16 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
         var readProblems = new List<string>();
         foreach (var (e, r) in new[] { (dir, dirRead), (file, fileRead) })
             if (r?.Descriptor is null) readProblems.Add($"{e.Path}: {r?.Error ?? (ir.Stderr.Trim().Length > 0 ? ir.Stderr.Trim() : "inspect returned nothing for it")}");
+        if (includeAudit)
+            foreach (var (e, r) in new[] { (dir, dirRead), (file, fileRead) })
+                if (r?.Descriptor is not null && !r.SaclRead)
+                    readProblems.Add($"{e.Path}: its audit entries could not be read, so they cannot be copied.");
         if (readProblems.Count > 0) return Stop(folder, readProblems);
 
         // 2. SID map for every SID an explicit entry names.
         var allSids = new List<string>();
         foreach (var r in new[] { dirRead!, fileRead! })
-            foreach (var a in r.Descriptor!.Dacl?.Aces ?? [])
+            foreach (var a in (r.Descriptor!.Dacl?.Aces ?? []).Concat(includeAudit ? r.Descriptor.Sacl?.Aces ?? [] : []))
                 if (!a.Inherited && a.Sid is { } s && !allSids.Contains(s, StringComparer.OrdinalIgnoreCase)) allSids.Add(s);
         var map = sids.Map(allSids);
         var mapPath = System.IO.Path.Combine(folder, "sidmap.json");
@@ -137,10 +146,19 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
             warnings.Add("The file you copy from has no entries of its own (typical for a file that inherits): the spec makes no change to files.");
         if (dirFrag.DaclForm == "protected" || fileFrag.DaclForm == "protected")
             warnings.Add("The folder or file you copy from blocks inheritance from its parent. The spec carries entries only: it does not set or clear that protection.");
-        warnings.Add("Audit (SACL) entries are not carried: this console writes the DACL only, and keeps each object's audit entries.");
+        var dirSacl = includeAudit ? dirFrag.Sacl : null;
+        var fileSacl = includeAudit ? fileFrag.Sacl : null;
+        if (!includeAudit)
+            warnings.Add("Audit (SACL) entries are not carried: this spec changes access entries only, and keeps each object's audit entries. Tick Also copy audit entries to carry them.");
+        else
+        {
+            warnings.Add("Audit entries are copied into the spec. The preview shows access entries only. A plan with audit entries needs SeSecurityPrivilege, and its check proves the audit bypass first.");
+            if (dirSacl is null && fileSacl is null)
+                warnings.Add("Neither source has an audit entry of its own, so the spec carries none and keeps each object's own.");
+        }
 
         // 5. compose schema-1 spec-JSON and have build-spec write the YAML.
-        var spec = Compose(dirAcl, fileAcl);
+        var spec = Compose(dirAcl, fileAcl, dirSacl, fileSacl);
         var specJson = System.IO.Path.Combine(folder, "spec.json");
         await File.WriteAllTextAsync(specJson, spec.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false), ct);
         var yamlCmd = new CommandLine(tools.BuildSpec, ["--from-spec-json", specJson]);
@@ -172,8 +190,10 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
     static InspectResult? Find(IReadOnlyList<InspectResult> r, string path) =>
         r.FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
 
+    // Sacl is the fragment's explicit audit entries when it has any, else null: a spec then has no sacl key
+    // for that rule, so apply keeps each object's own audit entries (it never clears them by copying nothing).
     sealed record Fragment(bool Complete, string? DaclForm, IReadOnlyList<string> Acl,
-        IReadOnlyList<string> Unresolved, IReadOnlyList<string> Unrepresentable, string? Error);
+        IReadOnlyList<string> Unresolved, IReadOnlyList<string> Unrepresentable, string? Error, IReadOnlyList<string>? Sacl = null);
 
     async Task<Fragment> FragmentAsync(string jsonl, string path, string mapPath, string folder, string tag,
         List<string> commands, CancellationToken ct)
@@ -208,7 +228,11 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
                     string Get(string k) => e.TryGetProperty(k, out var v) ? v.ToString() : "";
                     unrep.Add($"{Get("list")} entry {Get("index")} ({Get("sid")}) cannot be put in a spec: {Get("reason")}");
                 }
-            return new Fragment(complete, form, acl, unres, unrep, null);
+            List<string>? sacl = null;
+            if (o.TryGetProperty("perms", out var pm) && pm.ValueKind == JsonValueKind.Object
+                && pm.TryGetProperty("sacl", out var sa) && sa.ValueKind == JsonValueKind.Array && sa.GetArrayLength() > 0)
+                sacl = sa.EnumerateArray().Select(e => e.GetString() ?? "").ToList();
+            return new Fragment(complete, form, acl, unres, unrep, null, sacl);
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException)
         {
@@ -218,9 +242,10 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
 
     // Compose is the schema-1 spec-JSON: two rules, one per type, no excludes, no defaults, no
     // sacl key (null), so a DACL reset keeps each object's audit entries.
-    public static JsonNode Compose(IReadOnlyList<string> dirAcl, IReadOnlyList<string> fileAcl)
+    public static JsonNode Compose(IReadOnlyList<string> dirAcl, IReadOnlyList<string> fileAcl,
+        IReadOnlyList<string>? dirSacl = null, IReadOnlyList<string>? fileSacl = null)
     {
-        static JsonObject Rule(string type, IReadOnlyList<string> acl) => new()
+        static JsonObject Rule(string type, IReadOnlyList<string> acl, IReadOnlyList<string>? sacl) => new()
         {
             ["match"] = new JsonObject { ["type"] = type, ["pattern"] = "" },
             ["mode"] = "",
@@ -228,7 +253,7 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
             ["dacl"] = new JsonArray(),
             ["owner"] = "",
             ["group"] = "",
-            ["sacl"] = null,
+            ["sacl"] = sacl is null ? null : new JsonArray(sacl.Select(a => (JsonNode?)JsonValue.Create(a)).ToArray()),
         };
         return new JsonObject
         {
@@ -239,7 +264,7 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
             {
                 ["mode"] = "", ["acl"] = new JsonArray(), ["dacl"] = new JsonArray(), ["owner"] = "", ["group"] = "", ["sacl"] = null,
             },
-            ["rules"] = new JsonArray(Rule("directory", dirAcl), Rule("file", fileAcl)),
+            ["rules"] = new JsonArray(Rule("directory", dirAcl, dirSacl), Rule("file", fileAcl, fileSacl)),
         };
     }
 }

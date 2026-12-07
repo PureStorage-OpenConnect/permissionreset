@@ -149,7 +149,7 @@
           </Grid>
 
           <TextBlock Style="{StaticResource SectionLabel}" Text="What is audited"/>
-          <TextBlock Style="{StaticResource Caption}" Text="Described here only. The spec made here carries no audit entries, and the run console keeps each object's own."/>
+          <TextBlock Style="{StaticResource Caption}" Text="Described here. The spec made here carries them only if you tick Also copy audit entries; otherwise the run console keeps each object's own."/>
           <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="{Binding Detail.Sacl.State}" Visibility="{Binding Detail.Sacl.State, Converter={StaticResource NonEmptyToVis}}"/>
           <ItemsControl ItemsSource="{Binding AuditAces}" ItemTemplate="{StaticResource AceTemplate}"/>
 
@@ -176,6 +176,16 @@
           <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="{Binding FileSourceSummary}" Visibility="{Binding FileSourceSummary, Converter={StaticResource NonEmptyToVis}}"/>
           <Button Content="Clear" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
                   Command="{Binding ClearFileSourceCommand}" AutomationProperties.Name="Clear the file to copy permissions from"/>
+
+          <CheckBox Content="Also copy audit entries" IsChecked="{Binding CopyAuditEntries}" Margin="0,14,0,0"
+                    AutomationProperties.Name="Also copy the audit entries of the folder and the file"/>
+          <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
+                     Text="Off by default: the spec then changes access entries only and keeps each object's audit entries. On, it reads them too, which needs SeSecurityPrivilege."/>
+          <Border CornerRadius="10" Padding="9,2" Margin="0,6,0,0" HorizontalAlignment="Left" Background="{StaticResource Muted.Back}"
+                  Visibility="{Binding CopyAuditEntries, Converter={StaticResource BoolToVis}}" ToolTip="{Binding Privilege.Tooltip}">
+            <TextBlock Text="{Binding Privilege.Text}" Foreground="{StaticResource Muted.Text}" FontFamily="{StaticResource Font.Semibold}"
+                       AutomationProperties.Name="Privilege chip"/>
+          </Border>
 
           <Button Content="Preview spec" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,14,0,0"
                   Command="{Binding MakeSpecCommand}" AutomationProperties.Name="Preview the spec made from the copied permissions"/>

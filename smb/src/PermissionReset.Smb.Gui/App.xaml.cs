@@ -28,9 +28,12 @@ public partial class App : Application
         var explore = new ExploreViewModel(new FileSystemLister(), new Inspector(runner, tools), sids,
             () => new SpecMaker(runner, tools, sids, () => DateTime.UtcNow, SpecMaker.DefaultRoot()));
 
+        // The privilege chip asks the CLI (`permissionreset-smb privileges`); the console reads no token itself.
+        var privilege = new PrivilegeStatus(() => PrivilegeReader.ReadAsync(runner, tools));
+
         var vm = new MainViewModel(new CmdProcessHost(), tools,
             () => RunFolder.Create(RunFolder.DefaultRoot(), DateTime.UtcNow),
-            elevated, id.Name, guiVersion, ToolVersion.ReadAsync, explore);
+            elevated, id.Name, guiVersion, ToolVersion.ReadAsync, explore, privilege);
         var window = new MainWindow(vm);
         MainWindow = window;
         window.Show();

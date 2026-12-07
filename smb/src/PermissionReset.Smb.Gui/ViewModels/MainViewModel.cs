@@ -75,8 +75,10 @@ public sealed partial class MainViewModel : ObservableObject
     StepPaths? checkPaths, validatePaths;
 
     public MainViewModel(IProcessHost host, ToolPaths tools, Func<RunFolder> newRunFolder, bool isElevated, string identity,
-        string guiVersion, Func<ToolPaths, Task<string?>> cliVersion, ExploreViewModel? explore = null)
+        string guiVersion, Func<ToolPaths, Task<string?>> cliVersion, ExploreViewModel? explore = null, PrivilegeStatus? privilege = null)
     {
+        Privilege = privilege ?? new PrivilegeStatus();
+        explore?.UsePrivilege(Privilege);
         this.host = host;
         this.tools = tools;
         this.newRunFolder = newRunFolder;
@@ -184,6 +186,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         if (!isElevated)
             Banners.Add("This console is not elevated. The CLI needs SeBackupPrivilege and SeSecurityPrivilege, which a standard token does not hold; runs will fail until it is restarted as administrator.");
+        if (ToolsOk) await Privilege.RefreshAsync();
         toolsChecked = true;
         RefreshRuns();
         NotifyCommands();
@@ -216,6 +219,7 @@ public sealed partial class MainViewModel : ObservableObject
             if (CheckResult.Write == 0) return "Nothing to write: every object is already right or follows a parent's write.";
             if (apply.State is StepState.Succeeded) return "The apply finished. Run the validation, or start a new run.";
             if (apply.State is StepState.Failed or StepState.Stopped) return "The apply did not finish. Resume it, or start a new run.";
+            if (SaclBlockedReason() is { Length: > 0 } saclReason) return saclReason;
             var phrase = ConfirmationPhrase;
             if (!string.Equals(ConfirmText.Trim(), phrase, StringComparison.OrdinalIgnoreCase))
                 return $"Type \"{phrase}\" to confirm that you are writing to it.";
@@ -236,6 +240,7 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ApplyBlockedReason));
         OnPropertyChanged(nameof(HasRunningProcess));
         NotifyRunView();
+        NotifySacl();
         BuildPlanCommand.NotifyCanExecuteChanged();
         CheckCommand.NotifyCanExecuteChanged();
         ApplyCommand.NotifyCanExecuteChanged();

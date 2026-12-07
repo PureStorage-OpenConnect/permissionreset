@@ -48,7 +48,7 @@ public sealed class RunFolder
                 folder.resumes[key] = Math.Max(folder.resumes.GetValueOrDefault(key), int.Parse(m.Groups["n"].Value, CultureInfo.InvariantCulture));
                 continue;
             }
-            m = System.Text.RegularExpressions.Regex.Match(name, @"^(?<kind>check|validate)-(?<n>\d+)$");
+            m = System.Text.RegularExpressions.Regex.Match(name, @"^(?<kind>check|validate|evidence)-(?<n>\d+)$");
             if (m.Success && Directory.Exists(entry))
             {
                 var kind = m.Groups["kind"].Value;
@@ -92,6 +92,17 @@ public sealed class RunFolder
     {
         var p = PeekStep(kind);
         counters[kind] = counters.GetValueOrDefault(kind) + 1;
+        return p;
+    }
+
+    // The CLI wants a new or empty --evidence-dir for every process that writes evidence, so each start of a
+    // check, a validate or an apply on a schema 3 plan gets the next numbered one (evidence-1, evidence-2, ...).
+    public string PeekEvidence() => Combine($"evidence-{counters.GetValueOrDefault("evidence") + 1}");
+
+    public string NextEvidence()
+    {
+        var p = PeekEvidence();
+        counters["evidence"] = counters.GetValueOrDefault("evidence") + 1;
         return p;
     }
 

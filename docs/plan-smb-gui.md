@@ -785,7 +785,7 @@ Shown after **Preview Spec**, before any run:
 
 ### 7.8 The SACL console (G-2)
 
-Status: **design only, nothing built.** Robert approved this scope on 2026-12-03, and answered the open
+Status: **built on branch `smb/g2-gui` (implementation done, qualification pending; see `smb-gui-console.md`, "The audit-entries console").** Robert approved this scope on 2026-12-03, and answered the open
 questions the same day (16 to 23 below, rebased on `main` at `e13b618`, which has #117). It is the next
 console version after G-1.1 (7.7); "G-2" here is a console version like G-1 and G-1.1, not the phase `G2`
 of section 16 (open question 16: the hyphenated names stay).

@@ -136,6 +136,11 @@ public sealed partial class MainViewModel
         SpecSha256 = SpecPath.Length > 0 ? RunFolder.Sha256(SpecPath) : "";
         PlanSha256 = RunFolder.Sha256(folder.Plan);
         PlanSummary = File.Exists(folder.PlanSummaryLog) ? File.ReadAllText(folder.PlanSummaryLog).Trim() : "";
+        // The G-2 choices the run recorded. The ticks are never restored: each session confirms them again.
+        planInfo = PlanInfo.Read(folder.Plan);
+        var meta = RunMeta.Read(path);
+        ProbeFolder = meta?.ProbeDir ?? "";
+        ForceRootSaclProtected = meta?.RootSaclProtected ?? false;
         PlanReady = true;
         RunsOpen = false;
         await ShowSummaryAsync(summary);
@@ -168,6 +173,11 @@ public sealed partial class MainViewModel
         if (validate.Dir is not null) Step(StepKind.Validate).Command = commands!.Validate(folder!.Plan, Root, validate.Dir).Display;
 
         CheckResult = check.State == StepState.Succeeded && check.Dir is not null ? ReadResult(check.Dir) : null;
+        if (check.Dir is not null && check.State != StepState.Pending)
+        {
+            ReadProbeAndTarget(check.Dir, Step(StepKind.Check), check.Dir + ".log");
+            if (RunMeta.Read(folder!.Path)?.OperatorTarget is { Length: > 0 } chosen) TargetChoice = chosen;
+        }
         if (CheckResult is { } r) Step(StepKind.Check).Note = r.Text;
         // An earlier run's check records go to Results too, so a run opened later can be reviewed and applied.
         if (check.Dir is not null) await Results.LoadAsync(Path.Combine(check.Dir, "records.jsonl")); else Results.Clear();

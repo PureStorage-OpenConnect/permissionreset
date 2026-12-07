@@ -142,15 +142,14 @@ public sealed class MainViewModelTests
     }
 
     [Fact]
-    public async Task Schema3Plan_IsRefused_BecauseTheConsoleIsDaclOnly()
+    public async Task SchemaThatIsNeitherTwoNorThree_IsRefused()
     {
-        using var rig = await new Rig(planSchema: "3").ReadyAsync();
+        using var rig = await new Rig(planSchema: "1").ReadyAsync();
         await rig.Vm.BuildPlanAsync();
         Assert.False(rig.Vm.PlanReady);
         var step = rig.Vm.Step(StepKind.Plan);
         Assert.Equal(StepState.Failed, step.State);
-        Assert.Contains("schema 3", step.Note);
-        Assert.Contains("DACL-only", step.Note);
+        Assert.Contains("schema 1", step.Note);
         Assert.Equal(["build-spec --smb-plan"], rig.Host.Names);    // the plan was never handed on
         Assert.True(rig.Vm.CanEditInputs);
         Assert.False(rig.Vm.IsBusy);

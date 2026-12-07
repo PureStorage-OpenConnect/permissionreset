@@ -120,7 +120,7 @@ public class RunViewTests : IDisposable
     [Fact]
     public async Task CheckTarget_WithABadPlan_StopsBeforeTheCheck()
     {
-        var bad = new Rig(planSchema: "3");
+        var bad = new Rig(planSchema: "1");
         await bad.ReadyAsync();
         await bad.Vm.UseSpecFromExploreAsync(bad.Spec, bad.DataRoot, checkNow: true);
         Assert.DoesNotContain("permissionreset-smb check", bad.Host.Names);

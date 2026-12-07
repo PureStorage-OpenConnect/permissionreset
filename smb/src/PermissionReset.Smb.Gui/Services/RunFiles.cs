@@ -88,7 +88,8 @@ public sealed record RecordRow(string Outcome, string Path, bool IsDir, string R
 
 // RunStatus is status.json (docs/plan-smb-run-control.md 4.2), as far as the console reads it.
 public sealed record RunStatus(string State, long Objects, long RatePerSec, IReadOnlyDictionary<string, long> Outcomes,
-    long NotProcessed, long DirsQueued, long DirsDone, IReadOnlyList<string> Current, long? PreviousTotal)
+    long NotProcessed, long DirsQueued, long DirsDone, IReadOnlyList<string> Current, long? PreviousTotal,
+    ProbeResult? Probe = null, TargetReading? Target = null)
 {
     public long Count(string outcome) => Outcomes.GetValueOrDefault(outcome);
 
@@ -126,36 +127,83 @@ public sealed record RunStatus(string State, long Objects, long RatePerSec, IRea
             r.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString()! : "",
             Prop(r, "objects"), Prop(r, "rate_per_sec"), outcomes, Prop(r, "not_processed"),
             Prop(r, "dirs_queued"), Prop(r, "dirs_done"), current,
-            r.TryGetProperty("previous_total", out var pt) && pt.ValueKind == JsonValueKind.Number ? pt.GetInt64() : null);
+            r.TryGetProperty("previous_total", out var pt) && pt.ValueKind == JsonValueKind.Number ? pt.GetInt64() : null,
+            ProbeResult.From(r), TargetReading.From(r));
     }
 
     static long Prop(JsonElement r, string name) => r.TryGetProperty(name, out var v) ? Long(v) : 0;
     static long Long(JsonElement v) => v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : 0;
 }
 
-// PlanInfo is the one fact the console takes from plan.json: its schema. build-spec writes schema 2
-// for a DACL-only spec and schema 3 when any rule sets sacl:. This console is DACL-only, so a
-// schema 3 plan is refused here rather than handed to a run that would write audit entries.
-public sealed record PlanInfo(int? Schema)
+// PlanInfo is what the console takes from plan.json: its schema, and (for the one refusal that is
+// about the plan's own fields) the first rule that sets an owner or a group. build-spec writes schema 2
+// for a DACL-only spec and schema 3 when any rule sets sacl:; both run here (plan 7.8, 1). The owner
+// and group check loads the plan with Core's Plan, which the console already references; if the plan
+// cannot be loaded that way the console says nothing of its own and `plan`'s message stands.
+public sealed record PlanInfo(int? Schema, string? OwnerGroupRule = null)
 {
-    public const int DaclOnlySchema = 2;
+    public const int DaclOnlySchema = 2, SaclSchema = 3;
+
+    public bool HasSacl => Schema == SaclSchema;
 
     public static PlanInfo Read(string planFile)
     {
+        int? schema;
         try
         {
             using var fs = File.OpenRead(planFile);
             using var doc = JsonDocument.Parse(fs);
-            return new PlanInfo(doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("schema", out var s) && s.TryGetInt32(out var n) ? n : null);
+            schema = doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("schema", out var s) && s.TryGetInt32(out var n) ? n : null;
         }
         catch (Exception e) when (e is IOException or JsonException) { return new PlanInfo((int?)null); }
+        return new PlanInfo(schema, schema is DaclOnlySchema or SaclSchema ? FirstOwnerGroupRule(planFile) : null);
+    }
+
+    static string? FirstOwnerGroupRule(string planFile)
+    {
+        try
+        {
+            var plan = PermissionReset.Smb.Core.Plan.Load(planFile);
+            return plan.Rules.Prepend(plan.Default)
+                .FirstOrDefault(r => !string.IsNullOrEmpty(r.Owner) || !string.IsNullOrEmpty(r.Group))?.Label;
+        }
+        catch (PermissionReset.Smb.Core.PlanException) { return null; }
     }
 
     public string? Refusal => Schema switch
     {
-        DaclOnlySchema => null,
+        DaclOnlySchema or SaclSchema when OwnerGroupRule is { } rule =>
+            $"Rule {rule} sets an owner or a group. This console changes access and audit entries only: remove owner and group from the spec, or use the command line.",
+        DaclOnlySchema or SaclSchema => null,
         null => "build-spec wrote something that is not a plan (no schema).",
-        var n => $"The plan has schema {n}, which carries audit (SACL) rules. This console is DACL-only: remove sacl: from the spec, or use the command line.",
+        var n => $"The plan has schema {n}, which this console does not run: use a spec that build-spec --smb-plan turns into a schema 2 or 3 plan, or use the command line.",
     };
+}
+
+// The CLI's probe result for the latest check of a schema 3 plan: status.json "probe". The console
+// never says "proven" except from one of these (plan 7.8, 3).
+public sealed record ProbeResult(bool Passed, string Detail, string Location)
+{
+    public static ProbeResult? From(JsonElement status)
+    {
+        if (!status.TryGetProperty("probe", out var p) || p.ValueKind != JsonValueKind.Object) return null;
+        string Str(string n) => p.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        return new ProbeResult(p.TryGetProperty("passed", out var ok) && ok.ValueKind == JsonValueKind.True, Str("detail"), Str("location"));
+    }
+}
+
+// The CLI's reading of what the target is: status.json "target" (flasharray, flashblade or unknown, with
+// the basis in plain words). It is a hint, never a proof, and the console shows it that way.
+public sealed record TargetReading(string Array, string Basis)
+{
+    public const string FlashArray = "flasharray", FlashBlade = "flashblade", Unknown = "unknown";
+
+    public static TargetReading? From(JsonElement status)
+    {
+        if (!status.TryGetProperty("target", out var t) || t.ValueKind != JsonValueKind.Object) return null;
+        string Str(string n) => t.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        var a = Str("array");
+        return new TargetReading(a is FlashArray or FlashBlade ? a : Unknown, Str("basis"));
+    }
 }

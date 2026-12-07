@@ -19,9 +19,21 @@ public sealed record DaclChange(bool ProtectedFrom, bool ProtectedTo, IReadOnlyL
 
 // A record in the results table: only what the table needs, plus the byte offset of its line so the
 // raw record and its dacl_change are read from the file when a row is selected, not kept for every row.
-public sealed record ResultRecord(string Path, bool IsDir, string Rule, string Form, string Outcome, string Detail, long Offset)
+// DaclOutcome and SaclOutcome are the CLI's own per-part verdicts of a schema 3 record (empty on a DACL-only
+// record, which has one outcome). The Part filter reads them; the console decides nothing from them.
+public sealed record ResultRecord(string Path, bool IsDir, string Rule, string Form, string Outcome, string Detail, long Offset,
+    string DaclOutcome = "", string SaclOutcome = "")
 {
     public string Kind => IsDir ? "folder" : "file";
+
+    public bool IsSacl => SaclOutcome.Length > 0;
+
+    static bool Changes(string outcome) => outcome is "write" or "written" or "stopped" or "error";
+
+    // Which part the CLI says would change (or was written, or stopped, or failed). A DACL-only record's one
+    // outcome is its DACL's.
+    public bool DaclChanges => Changes(IsSacl ? DaclOutcome : Outcome);
+    public bool SaclChanges => IsSacl && Changes(SaclOutcome);
 
     public string Folder
     {
@@ -84,7 +96,8 @@ public static class ResultsFile
             var r = doc.RootElement;
             if (r.ValueKind != JsonValueKind.Object || !r.TryGetProperty("outcome", out _)) return null;
             return new ResultRecord(Str(r, "path"), r.TryGetProperty("is_dir", out var d) && d.ValueKind == JsonValueKind.True,
-                Str(r, "rule"), Str(r, "form"), Str(r, "outcome"), Str(r, "detail"), offset);
+                Str(r, "rule"), Str(r, "form"), Str(r, "outcome"), Str(r, "detail"), offset,
+                Str(r, "dacl_outcome"), Str(r, "sacl_outcome"));
         }
         catch (JsonException) { return null; }
     }
@@ -104,13 +117,14 @@ public static class ResultsFile
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    public static DaclChange? ParseChange(string? line)
+    // `dacl_change` and `sacl_change` have one shape (plan 7.8, 4); field names which one to read.
+    public static DaclChange? ParseChange(string? line, string field = "dacl_change")
     {
         if (string.IsNullOrEmpty(line)) return null;
         try
         {
             using var doc = JsonDocument.Parse(line);
-            if (!doc.RootElement.TryGetProperty("dacl_change", out var c) || c.ValueKind != JsonValueKind.Object) return null;
+            if (!doc.RootElement.TryGetProperty(field, out var c) || c.ValueKind != JsonValueKind.Object) return null;
             var from = false; var to = false;
             if (c.TryGetProperty("protected", out var p) && p.ValueKind == JsonValueKind.Object)
             {

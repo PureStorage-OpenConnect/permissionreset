@@ -160,8 +160,8 @@ public sealed partial class MainViewModel
             },
             StepKind.Check => Step(kind).State switch
             {
-                StepState.Pending => "Writes nothing",
-                StepState.Running => "Running · writes nothing",
+                StepState.Pending => IsSaclPlan ? $"Writes only a temporary probe in {ProbeLocation}" : "Writes nothing",
+                StepState.Running => IsSaclPlan ? $"Running · writes only a temporary probe in {ProbeLocation}" : "Running · writes nothing",
                 StepState.Succeeded => CheckResult is { } c
                     ? string.Create(CultureInfo.InvariantCulture, $"{c.Write:N0} would write · {c.Error:N0} errors") : "Done",
                 StepState.Stopped => "Paused",
@@ -170,7 +170,7 @@ public sealed partial class MainViewModel
             StepKind.Apply => Step(kind).State switch
             {
                 StepState.Pending => Step(StepKind.Check).State == StepState.Succeeded ? "Ready to review" : "After a clean check",
-                StepState.Running => "Writing DACLs",
+                StepState.Running => IsSaclPlan ? "Writing DACLs and audit entries" : "Writing DACLs",
                 StepState.Succeeded => "Applied",
                 StepState.Stopped => "Stopped",
                 _ => "Failed",
@@ -178,7 +178,7 @@ public sealed partial class MainViewModel
             _ => Step(kind).State switch
             {
                 StepState.Pending => Step(StepKind.Apply).State == StepState.Succeeded ? "Next" : "Starts after apply",
-                StepState.Running => "Reading only",
+                StepState.Running => IsSaclPlan ? $"Reading, and a temporary probe in {ProbeLocation}" : "Reading only",
                 StepState.Succeeded => "Agrees with the plan",
                 StepState.Stopped => "Paused",
                 _ => "Differs",

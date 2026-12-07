@@ -193,6 +193,36 @@ Tests are offline (fake runner, lister and account lookup). `SpecMakerLiveTests`
 `PERMISSIONRESET_GUI_LIVE_TOOLS` and needs only `build-spec.exe` there: it runs the real tool on canned
 inspect output.
 
+
+## The audit-entries console (G-2)
+
+The console runs `schema 3` plans (DACL plus `sacl:`) as well as `schema 2`. It adds no write path: it
+passes the CLI's own options and shows what the CLI wrote. Implementation done; qualification pending
+(needs a lab check on a real share, see the PR for the list).
+
+- **Privilege chip.** Always shown in the Run header, read from `permissionreset-smb privileges`. A `schema 3`
+  plan is refused just before Check and Validate when `SeSecurityPrivilege` is not enabled, with the
+  CLI's reading as the reason. A plan with no `sacl:` rule is never refused by it. Build plan is never
+  refused. If the console cannot read the answer, it counts as not enabled for a `schema 3` plan.
+- **Probe folder** (`--probe-dir`) and **Force the root's audit entries to protected**
+  (`--root-sacl-protected`): shown for a `schema 3` plan, editable from plan-ready until the first check.
+  `--evidence-dir` is always passed, a new directory per started process.
+- **Probe chip.** Not proven yet, Proven by this check, or Failed, read only from the latest check's
+  `status.json`. Apply is closed until it is proven. Apply's own probe result stays in the Log and the
+  evidence.
+- **Target.** The CLI's `target.array` reading is shown with its basis. FlashBlade needs a tick that SACL
+  writes there are not qualified. An unknown reading needs the operator to choose FlashArray or
+  FlashBlade. A correction of the reading is recorded beside the CLI's reading in the run meta.
+- **Order rule.** A tick that every NFS `acl:` run on the tree is finished, and a sentence after Apply.
+  The ticks are never restored when a run is reopened.
+- **Results.** A Part filter (any, DACL, audit, both), a two-column DACL | Audit detail from `sacl_change`
+  in the inspector's words, and the CSV columns `sacl outcome` and `sacl change` on a `schema 3` run.
+- **Copy permissions from…** has an opt-in "Also copy audit entries". Off by default. When on, the
+  `sacl` key is written only for a source with at least one explicit audit entry, so it never clears
+  audit entries by copying none; an unreadable SACL is a problem, not a silent drop.
+- Not in this version: owner or group rules (a plan that sets one is refused, with the rule named), and
+  the path-rules spec preview.
+
 ## Claims it makes, and does not make
 
 A passing validation means: the CLI's `check --validate` exited 0, so every object it read has the
