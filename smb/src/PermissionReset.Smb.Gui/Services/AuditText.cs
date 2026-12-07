@@ -3,8 +3,9 @@ using PermissionReset.Smb.Core;
 
 namespace PermissionReset.Smb.Gui.Services;
 
-// AuditText says an entry of the CLI's `sacl_change` in the words of the inspector ("Log successful and
-// failed any access on this folder and everything inside it"), never as a bare SDDL; the raw fragment
+// AuditText says an entry of the CLI's `sacl_change` or `dacl_change` in the words of the inspector
+// ("Log successful and failed any access on this folder and everything inside it", "Everyone: Can modify
+// (read, write, delete) on this folder and subfolders"), never as a bare SDDL; the raw fragment
 // stays in the closed Raw record block. The CLI prints an entry as `type;flags;0xmask;;;sid`
 // (AceDescriber.Sddl), so that string is read back into the Core ACE view and described by Core's own
 // describer. Display only: nothing here decides what changes.
@@ -26,7 +27,9 @@ public static class AuditText
     static AceView? Parse(string sddl)
     {
         var p = sddl.Split(';');
-        if (p.Length != 6 || p[0] != "AU" || !p[2].StartsWith("0x", StringComparison.Ordinal)) return null;
+        if (p.Length != 6 || !p[2].StartsWith("0x", StringComparison.Ordinal)) return null;
+        var (typeName, typeCode) = p[0] switch { "A" => ("Allow", 0), "D" => ("Deny", 1), "AU" => ("Audit", 2), "AL" => ("Audit", 3), _ => ("", -1) };
+        if (typeCode < 0) return null;
         if (!uint.TryParse(p[2].AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var mask)) return null;
         byte flags = 0;
         for (var i = 0; i < p[1].Length; i += 2)
@@ -37,6 +40,6 @@ public static class AuditText
             if (f.Name is null) return null;
             flags |= f.Bit;
         }
-        return new AceView("Audit", 2, flags, AceView.DescribeFlags(flags), mask, p[5], null);
+        return new AceView(typeName, (byte)typeCode, flags,AceView.DescribeFlags(flags), mask, p[5], null);
     }
 }

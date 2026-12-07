@@ -59,8 +59,8 @@
     <!-- Tab strip. All tabs stay alive; only the shown one is visible. -->
     <Border Grid.Row="2" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,0,0,1" Padding="20,6,20,0">
       <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="TabExplore" Content="Copy permissions from…" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabExplore_Click" AutomationProperties.Name="Copy permissions from tab"/>
-        <RadioButton x:Name="TabRun" Content="Run" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabRun_Click" AutomationProperties.Name="Run tab"/>
+        <RadioButton x:Name="TabExplore" Content="Explore" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabExplore_Click" AutomationProperties.Name="Explore tab"/>
+        <RadioButton x:Name="TabRun" Content="Preview/Run" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabRun_Click" AutomationProperties.Name="Preview and Run tab"/>
         <RadioButton x:Name="TabResults" Content="Results" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabResults_Click" AutomationProperties.Name="Results tab"/>
       </StackPanel>
     </Border>
@@ -578,7 +578,7 @@
 
             <Button Content="Open in Explore" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0"
                     Command="{Binding DataContext.OpenInExploreCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding Selected}"
-                    AutomationProperties.Name="Open the folder of this record in the first tab"/>
+                    AutomationProperties.Name="Open the folder of this record in the Explore tab"/>
             <Expander Header="Raw record" Margin="0,12,0,0" IsExpanded="False">
               <TextBox Style="{StaticResource CodePane}" Text="{Binding Detail.Raw, Mode=OneWay}" MinHeight="60" MaxHeight="200" Margin="0,6,0,0" AutomationProperties.Name="Raw record"/>
             </Expander>

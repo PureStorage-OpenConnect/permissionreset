@@ -3,7 +3,7 @@
 Status: **implementation done; hardware qualification accepted for DACL runs on FlashArray over SMB (see
 [Qualification](#qualification)); ships in the `smb-v0.3.0` release zip once that tag is cut.** This is the thin first piece of
 [plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
-The window has three tabs: "Copy permissions from…" (Explore and the copy-permissions flow, section below), **Run**
+The window has three tabs: **Explore** (the copy-permissions flow, section below), **Preview/Run**
 (this console) and **Results** (G-1.1: every record of the check, filters, the CLI's `dacl_change`). The apply bar sits under all three tabs once a check has finished.
 It is not the full Explore / Target ACL / Results GUI of that plan, and the look is the Everpure brand theme with Pure Sans
 embedded (plan-smb-gui.md, section 12). G-1.1 is implementation done, qualification pending. Until `smb-v0.3.0` is tagged and published, no release
