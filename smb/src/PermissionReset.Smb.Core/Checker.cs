@@ -626,6 +626,12 @@ public sealed class Checker
             else
                 preRunSacl = storedSaclAces;
         }
+        // For sacl_change only: the same pre-run reconstruction for a file, which has no checkpoint line.
+        List<Ace>? changeBase = preRunSacl;
+        if (changeBase is null && SaclMode && !isDir && opt.Apply && parent is not null && storedSacl is not null
+            && !storedSaclProtected && storedSaclAces.Where(a => a.Inherited).SequenceEqual(parentSaclNow)
+            && !parentSaclNow.SequenceEqual(parentSaclCompare))
+            changeBase = storedSaclAces.Where(a => !a.Inherited).Concat(parentSaclCompare).ToList();
         bool ancestorWrites = parent?.AncestorWrites ?? false;
         bool saclAncestorWrites = parent?.SaclAncestorWrites ?? false;
 
@@ -732,8 +738,13 @@ public sealed class Checker
         // sacl_change is the same shape for the audit part (plan-smb-gui 7.8, 4): on a record whose
         // SACL part is a write, written, stopped or an error after the descriptor was read, and only when
         // the desired SACL is known and differs. Omitted otherwise; a DACL-only run never has it.
-        DaclChange? saclChange = sp is not null && saclDesired is not null
-            ? saclDesired.Change(storedSacl, storedSaclProtected) : null;
+        // It is the change from the SACL the object held before this run: a directory that followed a
+        // parent's write earlier in the same run already stores the propagated ACEs, and the planned
+        // change must not read them as kept. Files, and a directory with an opaque ACE, use the stored one.
+        DaclChange? saclChange = sp is null || saclDesired is null ? null
+            : changeBase is not null && storedSacl is not null && SaclModel.OpaqueReason(storedSacl) is null
+                ? saclDesired.ChangeFromPreRun(changeBase, storedSaclProtected)
+                : saclDesired.Change(storedSacl, storedSaclProtected);
         DaclChange? SaclChangeFor(Outcome sac) =>
             sac is Outcome.Write or Outcome.Written or Outcome.Stopped or Outcome.Error ? saclChange : null;
 

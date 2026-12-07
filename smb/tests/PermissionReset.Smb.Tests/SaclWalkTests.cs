@@ -1101,6 +1101,31 @@ public class SaclWalkTests
     }
 
     [Fact]
+    public void AWrittenRecordCarriesTheChangeCheckPlannedEvenAfterAParentWritePropagated()
+    {
+        // A directory under a root written earlier in the same run may already hold the propagated
+        // audit ACEs when it is read. Its record must still say what was planned (add), as check does.
+        var plan = MakeSaclPlan(
+            SaclRule("rule[0]", "directory", "a", DirWant, [AU(OI | CI | SA | FA, Other), AuditDir]),
+            SaclRule("rule[1]", "directory", "", DirWant, [AuditDir]),
+            SaclRule("rule[2]", "file", "", FileWant, [AuditFile]));
+        var (planned, _) = Check(plan, NeverAudited());
+        var (applied, _) = Apply(plan, NeverAudited());
+        int compared = 0;
+        foreach (var p in applied.Where(r => r.SaclOutcome == Outcome.Written))
+        {
+            var before = At(planned, p.Path);
+            if (before.SaclOutcome != Outcome.Write) continue;
+            compared++;
+            var x = System.Text.Json.JsonSerializer.Serialize(before.SaclChange, Cli.Json);
+            var y = System.Text.Json.JsonSerializer.Serialize(p.SaclChange, Cli.Json);
+            Assert.True(x == y, $"{p.Path}: planned {x} / written {y}");
+        }
+        Assert.Contains(applied, r => r.Path == "a" && r.SaclOutcome == Outcome.Written);
+        Assert.True(compared > 0);
+    }
+
+    [Fact]
     public void ARecordWithBothPartsDifferingCarriesBothChanges()
     {
         var (recs, _) = Check(AuditedPlan(), TwoPartTree());

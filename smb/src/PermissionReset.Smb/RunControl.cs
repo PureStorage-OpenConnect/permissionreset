@@ -414,7 +414,9 @@ sealed class RunControlState : IDisposable
                 dirs_done = Interlocked.Read(ref hooks.DirsDone),
                 rate_per_sec = elapsed > 0 ? (long)Math.Round((objects - seededObjects) / elapsed) : 0L,
                 current,
-                previous_total = previousTotal,
+                // previous_total is the denominator of a run's progress. A run that ended failed
+                // before it read one object (a refusal) has no progress to measure, so it carries none.
+                previous_total = state == "failed" && objects == 0 ? null : previousTotal,
                 probe = probeStatus,
                 target,
             };

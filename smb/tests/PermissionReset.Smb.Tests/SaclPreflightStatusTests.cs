@@ -80,6 +80,28 @@ public partial class SaclPreflightTests
     }
 
     [Fact]
+    public void ARefusedRunCarriesNoPreviousTotalEvenWithACompletedSibling()
+    {
+        var (c1, e1, first) = RunWithState(Tree(), SameFaVolume);
+        Assert.True(c1 == 0, e1);
+        Assert.True(Status(first).GetProperty("objects").GetInt64() > 0);
+        // A second state dir beside the first, same plan and root, refused at the preflight.
+        var second = Path.Combine(Path.GetDirectoryName(first)!, "refused-" + Guid.NewGuid().ToString("N")[..6]);
+        var deps = new CheckDeps(_ => { }, _ => Tree(), _ => null, Volume: TwoVolumes());
+        var code = Cli.Run(["check", "--state-dir", second, "--probe-dir", @"\array\other\x", PlanFile(null), @"\array\share\dept"],
+            new StringWriter(), new StringWriter(), check: deps);
+        Assert.Equal(1, code);
+        var s = Status(second);
+        Assert.Equal("failed", s.GetProperty("state").GetString());
+        Assert.False(s.TryGetProperty("previous_total", out _), "a refused run has no progress to measure");
+        // A run that did read objects keeps it.
+        var third = Path.Combine(Path.GetDirectoryName(first)!, "third-" + Guid.NewGuid().ToString("N")[..6]);
+        Assert.Equal(0, Cli.Run(["check", "--state-dir", third, PlanFile(null), @"\array\share\dept"],
+            new StringWriter(), new StringWriter(), check: new CheckDeps(_ => { }, _ => Tree(), _ => null, Volume: SameFaVolume)));
+        Assert.True(Status(third).TryGetProperty("previous_total", out _));
+    }
+
+    [Fact]
     public void ADaclOnlyPlanStatusHasNeitherProbeNorTarget()
     {
         var (_, _, dir) = RunWithState(Tree(), SameFaVolume, Usual);
