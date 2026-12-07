@@ -24,7 +24,13 @@ public enum ArrayKind { Unknown, FlashArray, FlashBlade }
 // VolumeFacts is what the CLI could read about one location. A null field means "could not be read".
 // ServerName is NetServerGetInfo level 101's name; ServerGuid is read only when the name is not.
 // ShareFirstComponent is the first component of NetShareGetInfo level 2's path.
-public sealed record VolumeFacts(ArrayKind Kind, string? ServerName, string? ServerGuid, string? ShareFirstComponent, uint? VolumeSerial);
+public sealed record VolumeFacts(ArrayKind Kind, string? ServerName, string? ServerGuid, string? ShareFirstComponent, uint? VolumeSerial,
+    uint? MaxComponentLength = null, string? VolumeLabel = null, string? FileSystemName = null);
+
+// TargetReading is the CLI's reading of what array a target is on, for the console (plan 7.8, 5). Array is
+// "flasharray", "flashblade" or "unknown"; Basis says why, in plain words, and is never a claim of
+// certainty: the reading is a hint from a small sample. Fields the read did not give are omitted.
+public sealed record TargetReading(string Array, string Basis, uint? MaxComponentLength = null, string? VolumeLabel = null, string? FileSystemName = null);
 
 public enum VolumeVerdict { SameLocation, SameVolume, DifferentVolume, Unproven }
 
@@ -51,6 +57,23 @@ public static class ProbeVolume
         if (maxComponentLength == 1040 && empty) return ArrayKind.FlashArray;
         if (maxComponentLength == 255 && !empty) return ArrayKind.FlashBlade;
         return ArrayKind.Unknown;
+    }
+
+    // Reading turns what was read for ROOT into the reading the console shows. Null (the read failed) and
+    // an unrecognized volume are both "unknown", so the console falls back to the operator's choice.
+    public static TargetReading Reading(VolumeFacts? f)
+    {
+        if (f is null) return new("unknown", "the target's volume could not be read");
+        string fs = f.FileSystemName is null ? "" : $", file system {f.FileSystemName}";
+        string basis = f.MaxComponentLength is { } m
+            ? $"maximum name length {m}, volume label {(string.IsNullOrEmpty(f.VolumeLabel) ? "empty" : "set")}{fs}"
+            : "the volume's name length and label were not read";
+        return f.Kind switch
+        {
+            ArrayKind.FlashArray => new("flasharray", basis, f.MaxComponentLength, f.VolumeLabel, f.FileSystemName),
+            ArrayKind.FlashBlade => new("flashblade", basis, f.MaxComponentLength, f.VolumeLabel, f.FileSystemName),
+            _ => new("unknown", "not recognized as a FlashArray or FlashBlade: " + basis, f.MaxComponentLength, f.VolumeLabel, f.FileSystemName),
+        };
     }
 
     // FirstComponent returns the first non-empty component of a share path, ignoring a drive prefix

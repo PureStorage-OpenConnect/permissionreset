@@ -9,7 +9,7 @@ namespace PermissionReset.Smb.Tests;
 // FlashArray was measured to do (K9/K10/K11/K13 in section 1), so a wrong SACL model fails here
 // first. The CLI's check-probe plumbing is covered at the bottom: the probe runs before the
 // schema 3 walk, its events recorded and no tree SACL read before the proof.
-public class SaclPreflightTests : IDisposable
+public partial class SaclPreflightTests : IDisposable
 {
     const byte OI = AceFlags.ObjectInherit, CI = AceFlags.ContainerInherit, ID = AceFlags.Inherited;
     const byte SA = AceFlags.SuccessfulAccess, FA = AceFlags.FailedAccess;
@@ -383,7 +383,7 @@ public class SaclPreflightTests : IDisposable
         var e = new StringWriter();
         var code = Cli.Run(["check", "--records", "-", "--probe-dir", @"\array\share\dept\probe", PlanFile(), @"\array\share\dept"], new StringWriter(), e, check: deps);
         Assert.Equal(0, code);
-        Assert.DoesNotContain("volume", e.ToString());
+        Assert.DoesNotContain("cannot prove", e.ToString());
     }
 
     [Fact]

@@ -1069,4 +1069,79 @@ public class SaclWalkTests
         Assert.Equal(Admins, tree.Objs["x.txt"].Owner);
         Assert.Equal([AU(ID | SA | FA, Users)], (IEnumerable<Ace>?)tree.Objs["x.txt"].Sacl);   // the Inherits form's ID part
     }
+
+    // ---- sacl_change (plan-smb-gui 7.8, 4): the DACL's dacl_change shape, for the audit part -------------
+
+    [Fact]
+    public void ASaclWriteRecordCarriesSaclChangeAndNoDaclChange()
+    {
+        var (recs, _) = Check(AuditedPlan(), NeverAudited());
+        var root = At(recs, "");
+        Assert.Equal(Outcome.Write, root.SaclOutcome);
+        Assert.Null(root.DaclChange);
+        var c = Assert.IsType<DaclChange>(root.SaclChange);
+        Assert.Contains(c.Entries, e => e.Op == DaclChangeEntry.Add && e.Ace.StartsWith("AU;", StringComparison.Ordinal));
+        Assert.DoesNotContain(c.Entries, e => e.Op == DaclChangeEntry.Remove);
+    }
+
+    [Fact]
+    public void AnOkOrFollowsSaclRecordCarriesNoSaclChange()
+    {
+        var (recs, _) = Check(AuditedPlan(), NeverAudited());
+        foreach (var p in new[] { "a", "a/f.txt" }) Assert.Null(At(recs, p).SaclChange);
+    }
+
+    [Fact]
+    public void AWrittenSaclRecordKeepsThePlannedChange()
+    {
+        var (recs, _) = Apply(AuditedPlan(), NeverAudited());
+        var root = At(recs, "");
+        Assert.Equal(Outcome.Written, root.SaclOutcome);
+        Assert.NotNull(root.SaclChange);
+    }
+
+    [Fact]
+    public void AWrittenRecordCarriesTheChangeCheckPlannedEvenAfterAParentWritePropagated()
+    {
+        // A directory under a root written earlier in the same run may already hold the propagated
+        // audit ACEs when it is read. Its record must still say what was planned (add), as check does.
+        var plan = MakeSaclPlan(
+            SaclRule("rule[0]", "directory", "a", DirWant, [AU(OI | CI | SA | FA, Other), AuditDir]),
+            SaclRule("rule[1]", "directory", "", DirWant, [AuditDir]),
+            SaclRule("rule[2]", "file", "", FileWant, [AuditFile]));
+        var (planned, _) = Check(plan, NeverAudited());
+        var (applied, _) = Apply(plan, NeverAudited());
+        int compared = 0;
+        foreach (var p in applied.Where(r => r.SaclOutcome == Outcome.Written))
+        {
+            var before = At(planned, p.Path);
+            if (before.SaclOutcome != Outcome.Write) continue;
+            compared++;
+            var x = System.Text.Json.JsonSerializer.Serialize(before.SaclChange, Cli.Json);
+            var y = System.Text.Json.JsonSerializer.Serialize(p.SaclChange, Cli.Json);
+            Assert.True(x == y, $"{p.Path}: planned {x} / written {y}");
+        }
+        Assert.Contains(applied, r => r.Path == "a" && r.SaclOutcome == Outcome.Written);
+        Assert.True(compared > 0);
+    }
+
+    [Fact]
+    public void ARecordWithBothPartsDifferingCarriesBothChanges()
+    {
+        var (recs, _) = Check(AuditedPlan(), TwoPartTree());
+        var x = At(recs, "x.txt");
+        Assert.Equal(Outcome.Write, x.SaclOutcome);
+        Assert.NotNull(x.SaclChange);
+        Assert.NotNull(x.DaclChange);
+        Assert.Contains(x.SaclChange!.Entries, e => e.Op == DaclChangeEntry.Remove);   // the audit ACE the rule does not name
+    }
+
+    [Fact]
+    public void ADaclOnlyRunsRecordsHaveNoSaclChangeField()
+    {
+        var line = System.Text.Json.JsonSerializer.Serialize(new CheckRecord("a", false, "r", Form.Inherits, Outcome.Write, "d"), Cli.Json);
+        Assert.DoesNotContain("sacl_change", line);
+        var (recs, _) = Check(AuditedPlan(), TwoPartTree());
+        Assert.Contains("\"sacl_change\":{\"protected\":", System.Text.Json.JsonSerializer.Serialize(At(recs, "x.txt"), Cli.Json));
+    }
 }

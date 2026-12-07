@@ -71,7 +71,7 @@ public enum Outcome { Ok, Write, Follows, Written, Stopped, Keep, Excluded, Repa
 public sealed record CheckRecord(string Path, bool IsDir, string? Rule, Form? Form, Outcome Outcome, string? Detail,
     string? Parts = null, string? Before = null, string? After = null,
     Form? SaclForm = null, Outcome? DaclOutcome = null, Outcome? SaclOutcome = null,
-    DaclChange? DaclChange = null);
+    DaclChange? DaclChange = null, DaclChange? SaclChange = null);
 
 public sealed class CheckSummary
 {
@@ -626,6 +626,12 @@ public sealed class Checker
             else
                 preRunSacl = storedSaclAces;
         }
+        // For sacl_change only: the same pre-run reconstruction for a file, which has no checkpoint line.
+        List<Ace>? changeBase = preRunSacl;
+        if (changeBase is null && SaclMode && !isDir && opt.Apply && parent is not null && storedSacl is not null
+            && !storedSaclProtected && storedSaclAces.Where(a => a.Inherited).SequenceEqual(parentSaclNow)
+            && !parentSaclNow.SequenceEqual(parentSaclCompare))
+            changeBase = storedSaclAces.Where(a => !a.Inherited).Concat(parentSaclCompare).ToList();
         bool ancestorWrites = parent?.AncestorWrites ?? false;
         bool saclAncestorWrites = parent?.SaclAncestorWrites ?? false;
 
@@ -729,6 +735,19 @@ public sealed class Checker
             return null;
         }
 
+        // sacl_change is the same shape for the audit part (plan-smb-gui 7.8, 4): on a record whose
+        // SACL part is a write, written, stopped or an error after the descriptor was read, and only when
+        // the desired SACL is known and differs. Omitted otherwise; a DACL-only run never has it.
+        // It is the change from the SACL the object held before this run: a directory that followed a
+        // parent's write earlier in the same run already stores the propagated ACEs, and the planned
+        // change must not read them as kept. Files, and a directory with an opaque ACE, use the stored one.
+        DaclChange? saclChange = sp is null || saclDesired is null ? null
+            : changeBase is not null && storedSacl is not null && SaclModel.OpaqueReason(storedSacl) is null
+                ? saclDesired.ChangeFromPreRun(changeBase, storedSaclProtected)
+                : saclDesired.Change(storedSacl, storedSaclProtected);
+        DaclChange? SaclChangeFor(Outcome sac) =>
+            sac is Outcome.Write or Outcome.Written or Outcome.Stopped or Outcome.Error ? saclChange : null;
+
         // The record carries the two part verdicts in saclMode, and is byte-identical to phase 2
         // otherwise.
         CheckRecord Rec(Outcome outcome, string? detail, string? parts = null, string? before = null, string? after = null,
@@ -737,7 +756,8 @@ public sealed class Checker
                 ? new CheckRecord(rel, isDir, rule.Label, dacForm, outcome, detail, parts, before, after,
                     DaclChange: ChangeFor(outcome))
                 : new CheckRecord(rel, isDir, rule.Label, dacForm, outcome, detail, parts, before, after,
-                    sp.Form, dacOut ?? dacOutcome, sacOut ?? sp.Outcome, ChangeFor(dacOut ?? dacOutcome));
+                    sp.Form, dacOut ?? dacOutcome, sacOut ?? sp.Outcome, ChangeFor(dacOut ?? dacOutcome),
+                    SaclChangeFor(sacOut ?? sp.Outcome));
 
         static string? Both(string? d, string? s) => (d, s) switch
         {

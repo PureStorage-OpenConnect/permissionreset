@@ -64,7 +64,7 @@ static partial class Win32Volume
         // The share path is read only where it is used (FlashArray); on FlashBlade a failed read is
         // "unavailable", not an error, so a failure here is never raised.
         string? first = kind == ArrayKind.FlashArray ? FirstComponent(server, share) : null;
-        return new VolumeFacts(kind, name, guid, first, serial);
+        return new VolumeFacts(kind, name, guid, first, serial, maxComp, label, fsName);
     }
 
     static string? ServerName(string server)

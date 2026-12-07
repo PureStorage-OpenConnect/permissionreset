@@ -147,6 +147,28 @@ public sealed record Desired(Form Form, IReadOnlyList<Ace> Aces, bool Protected)
     // stored ACE this code does not model never matches, so it always ends up `remove`. `ace` is
     // the SDDL string AceDescriber.Sddl prints, so the field and the GUI describe the same entry;
     // `inherited` is the ACE's ID flag.
+    // ChangeFromPreRun is the same for an object whose compare-time ACEs are known as modeled ACEs
+    // (the pre-run SACL the walk reconstructs, so a directory that followed a parent's write this run
+    // still reads as it was before the run). It is only for lists without an opaque ACE.
+    public DaclChange? ChangeFromPreRun(IReadOnlyList<Ace> pre, bool preProtected)
+    {
+        if (preProtected == Protected && pre.SequenceEqual(Aces)) return null;
+        var used = new bool[pre.Count];
+        var entries = new List<DaclChangeEntry>();
+        for (int i = 0; i < Aces.Count; i++)
+        {
+            int match = -1;
+            for (int j = 0; j < pre.Count; j++)
+                if (!used[j] && pre[j] == Aces[i]) { match = j; break; }
+            entries.Add(new DaclChangeEntry(match >= 0 ? DaclChangeEntry.Keep : DaclChangeEntry.Add, i, AceDescriber.Sddl(Aces[i]), Aces[i].Inherited));
+            if (match >= 0) used[match] = true;
+        }
+        for (int j = 0; j < pre.Count; j++)
+            if (!used[j])
+                entries.Add(new DaclChangeEntry(DaclChangeEntry.Remove, j, AceDescriber.Sddl(pre[j]), pre[j].Inherited));
+        return new DaclChange(new DaclProtection(preProtected, Protected), entries);
+    }
+
     public DaclChange? Change(AclView? stored, bool storedProtected)
     {
         if (Matches(stored, storedProtected) is null) return null;

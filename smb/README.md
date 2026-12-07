@@ -249,3 +249,24 @@ component length and label (1040 and empty: FlashArray; 255 and a label: FlashBl
 system name is NTFS and the volume reports neither encrypted-file nor USN-journal support, which a real NTFS
 volume (for example a Windows administrative share) does and the arrays are not expected to. Anything else is
 unrecognised, so a `--probe-dir` off ROOT is refused; ROOT or under it is still accepted.
+
+## What the console reads from a schema 3 run
+
+These are read-only facts the CLI writes; the console computes none of them.
+
+- **`permissionreset-smb privileges`** tries to enable `SeBackupPrivilege` and `SeSecurityPrivilege` on its
+  own token and prints one JSON line per privilege, `{"privilege", "held", "enabled"}` (and `error` when it
+  failed). It exits 0 only when both are enabled, 1 otherwise, 2 on an argument. `held` is true only when the
+  enable worked: a token that lacks the privilege, and any other failure, read as not held and not enabled.
+  It reads and writes nothing else.
+- **`probe` in `status.json`**: `{"passed", "detail", "location"}` for a plan with a `sacl:` rule, written by
+  `check --state-dir` once the preflight probe has run or been refused (including a refused `--probe-dir`).
+  `location` is `--probe-dir` or ROOT. With `--accept-unproven-read` the probe is skipped and `passed` is
+  false. A DACL-only plan has no `probe`. `apply` has no `status.json`, so its probe result stays in its output.
+- **`target` in `status.json`**: `{"array", "basis", "max_component_length", "volume_label",
+  "file_system_name"}` where `array` is `flasharray`, `flashblade` or `unknown`. It is a hint from the volume's
+  name length, label and file system name, never a proof, and `unknown` (not recognized, or not readable)
+  is a real answer. `check` and `apply` also print it as `target: ...` on stderr for a schema 3 plan.
+- **`sacl_change`** on a schema 3 record has the shape of `dacl_change`, for the audit entries: on a record
+  whose `sacl_outcome` is `write`, `written`, `stopped` or `error` and whose desired SACL differs from the
+  stored one. It is omitted otherwise, and a DACL-only run has none.
