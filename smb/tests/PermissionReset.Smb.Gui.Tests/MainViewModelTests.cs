@@ -350,7 +350,8 @@ public sealed class MainViewModelTests
 
         Assert.All(rig.Vm.Steps, s => Assert.Equal(StepState.Succeeded, s.State));
         Assert.Contains("Every object checked reads right", rig.Vm.ValidateVerdict);
-        Assert.Contains("does not prove effective access", rig.Vm.ValidateVerdict);   // the claim stays narrow
+        Assert.DoesNotContain(Environment.NewLine, rig.Vm.ValidateVerdict);                       // one line (7.9.3)
+        Assert.Contains("does not prove effective access", rig.Vm.ValidateLimit);     // the claim stays narrow, in the tooltip
         Assert.False(rig.Vm.CanApply);          // an apply is not offered twice
     }
 

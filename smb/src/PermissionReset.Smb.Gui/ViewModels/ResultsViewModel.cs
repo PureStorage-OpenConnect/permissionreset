@@ -229,7 +229,7 @@ public sealed partial class ResultsViewModel : ObservableObject
         var sb = new StringBuilder();
         // A schema 3 run gains the audit part's outcome and its planned change; a DACL-only run is unchanged.
         var sacl = IsSaclRun;
-        sb.AppendLine(sacl ? "result,path,kind,rule,wanted form,detail,sacl outcome,sacl change" : "result,path,kind,rule,wanted form,detail");
+        sb.AppendLine(sacl ? "result,path,kind,rule,expected state,detail,sacl outcome,sacl change" : "result,path,kind,rule,expected state,detail");
         foreach (var r in Rows)
         {
             var cells = new List<string> { Label(r.Outcome), r.Path, r.Kind, r.Rule, r.Form, r.Detail };

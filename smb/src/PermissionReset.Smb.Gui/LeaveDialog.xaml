@@ -1,0 +1,13 @@
+<Window x:Class="PermissionReset.Smb.Gui.LeaveDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="This run is not finished" Width="520" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{StaticResource Surface.App}" FontFamily="{StaticResource Font.Body}" FontSize="14" Foreground="{StaticResource Text.Primary}">
+  <StackPanel Margin="20,16">
+    <TextBlock Text="{Binding LeaveWarning}" TextWrapping="Wrap" FontFamily="{StaticResource Font.Semibold}" AutomationProperties.Name="Unfinished run warning"/>
+    <WrapPanel Margin="0,14,0,0" HorizontalAlignment="Right">
+      <Button Content="Leave this run" Style="{StaticResource SecondaryButton}" Click="Leave_Click"/>
+      <Button Content="Stay here" Style="{StaticResource PrimaryButton}" IsDefault="True" IsCancel="True" Click="Stay_Click"/>
+    </WrapPanel>
+  </StackPanel>
+</Window>

@@ -28,25 +28,53 @@ public partial class MainWindow : Window
         LogBox.TextChanged += (_, _) => LogBox.ScrollToEnd();
         SyncTabs();
 
-        // The list of earlier runs and the leave warning appear at the bottom of the left rail. When
-        // what appears does not fit, the window grows to show it, as far as the screen allows; past
-        // that the rail scrolls, and what was revealed is scrolled into view.
         vm.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(MainViewModel.SelectedTab)) SyncTabs();
-            if (e.PropertyName is nameof(MainViewModel.RunsOpen) or nameof(MainViewModel.LeaveWarning))
-                Dispatcher.BeginInvoke(FitRail, System.Windows.Threading.DispatcherPriority.Loaded);
+            if (e.PropertyName == nameof(MainViewModel.RunsOpen)) Dispatcher.BeginInvoke(SyncRunsDialog);
+            if (e.PropertyName == nameof(MainViewModel.LeaveWarning)) Dispatcher.BeginInvoke(SyncLeaveDialog);
+            if (e.PropertyName == nameof(MainViewModel.HasStarted)) Dispatcher.BeginInvoke(PickDetailsTab);
+            if (e.PropertyName == nameof(MainViewModel.ShowDetails)) Dispatcher.BeginInvoke(PickDetailsTab);
         };
+        PickDetailsTab();
     }
 
 
-    // The Run page's details panel (Latest changes, Log, Commands) keeps at least this much height.
-    public const double DetailsMinHeight = 300;
+    // Before the first step the details panel shows the Plan; from the first step it shows Latest changes.
+    bool detailsWereStarted;
+    void PickDetailsTab()
+    {
+        if (vm.HasStarted && !detailsWereStarted) DetailsTabs.SelectedItem = TabLatest;
+        else if (!vm.HasStarted && vm.ShowDetails) DetailsTabs.SelectedItem = TabPlan;
+        detailsWereStarted = vm.HasStarted;
+    }
 
-    // What sits above the details panel scrolls instead of squeezing it: its height is capped to what the
-    // pane leaves after the details panel's minimum.
-    void RunRight_SizeChanged(object sender, SizeChangedEventArgs e) =>
-        RunTopScroll.MaxHeight = Math.Max(120, RunRight.ActualHeight - DetailsMinHeight - 8);
+    void ViewPlan_Click(object sender, RoutedEventArgs e) => DetailsTabs.SelectedItem = TabPlan;
+
+    // 7.9.1: All runs and the leave warning are dialogs; the window never resizes itself.
+    RunsDialog? runsDialog;
+    void SyncRunsDialog()
+    {
+        if (vm.RunsOpen && runsDialog is null)
+        {
+            runsDialog = new RunsDialog { Owner = this, DataContext = vm };
+            runsDialog.Closed += (_, _) => { runsDialog = null; if (vm.RunsOpen) vm.ToggleRuns(); };
+            runsDialog.Show();
+        }
+        else if (!vm.RunsOpen) runsDialog?.Close();
+    }
+
+    bool leaveShown;
+    void SyncLeaveDialog()
+    {
+        if (vm.LeaveWarning.Length == 0 || leaveShown) return;
+        leaveShown = true;
+        var d = new LeaveDialog { Owner = this, DataContext = vm };
+        d.ShowDialog();
+        leaveShown = false;
+        if (vm.LeaveWarning.Length == 0) return;
+        if (d.Leave) _ = vm.ConfirmLeaveAsync(); else vm.StayCommand.Execute(null);
+    }
 
     void TabExplore_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 0;
     void TabRun_Click(object sender, RoutedEventArgs e) => vm.SelectedTab = 1;
@@ -84,39 +112,6 @@ public partial class MainWindow : Window
         TabRun.IsChecked = vm.SelectedTab == 1;
         TabResults.IsChecked = vm.SelectedTab == 2;
     }
-    double? heightBeforeGrowing;
-    double grownHeight;
-
-    void FitRail()
-    {
-        RailScroll.UpdateLayout();
-        var revealed = vm.RunsOpen || vm.LeaveWarning.Length > 0;
-        if (!revealed)
-        {
-            // Give back the height that was taken, unless the operator has resized the window since.
-            if (heightBeforeGrowing is { } before && Math.Abs(Height - grownHeight) < 1) Height = before;
-            heightBeforeGrowing = null;
-            return;
-        }
-        if (WindowState == WindowState.Normal)
-        {
-            var work = SystemParameters.WorkArea;
-            var deficit = RailScroll.ExtentHeight - RailScroll.ViewportHeight;
-            var (top, height) = Services.WindowFit.Grow(Top, Height, deficit, work.Top, work.Bottom);
-            if (height > Height)
-            {
-                heightBeforeGrowing ??= Height;
-                Top = top;
-                Height = height;
-                grownHeight = height;
-                RailScroll.UpdateLayout();
-            }
-        }
-        // Whatever still does not fit is reached by scrolling: bring the new part into view.
-        if (vm.LeaveWarning.Length > 0) LeavePanel.BringIntoView();
-        else RunsPanel.BringIntoView();
-    }
-
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);

@@ -49,9 +49,9 @@ public sealed partial class MainViewModel
 
     public string ProbeText => ProbeKind switch
     {
-        ProbeKind.Proven => "Audit bypass: proven by this check",
-        ProbeKind.Failed => $"Audit bypass: failed. {(probe is { Detail.Length: > 0 } ? probe.Detail : probeFailure)}".TrimEnd(),
-        _ => "Audit bypass: not proven yet",
+        ProbeKind.Proven => "Audit-safe write: proven",
+        ProbeKind.Failed => $"Audit-safe write: failed. {(probe is { Detail.Length: > 0 } ? probe.Detail : probeFailure)}".TrimEnd(),
+        _ => "Audit-safe write: not proven",
     };
 
     public string ProbeTooltip => ProbeKind switch
@@ -142,17 +142,8 @@ public sealed partial class MainViewModel
 
     // ----- the gate (3, 5, 6) -----
 
-    // The reason an apply of a schema 3 plan stays closed, or empty. It reads the CLI's probe record, the target and the two ticks.
-    string SaclBlockedReason()
-    {
-        if (!IsSaclPlan) return "";
-        if (ProbeKind != ProbeKind.Proven) return "The audit bypass was not proven on this target. Fix the cause and run the check again.";
-        if (EffectiveTarget is null) return "Choose what this target is: FlashArray or FlashBlade.";
-        if (EffectiveTarget == TargetReading.FlashBlade && !AcceptNotQualified)
-            return "Tick that you accept SACL writes on FlashBlade are not qualified.";
-        if (!OrderAcknowledged) return "Confirm that every NFS acl: run on this tree is finished.";
-        return "";
-    }
+    // The audit gates of a schema 3 apply (the probe record, the target, the order tick) are rows of the
+    // checklist in MainViewModel.Gates.cs, which ApplyBlockedReason reads.
 
     public const string OrderRuleDone = "A later NFS acl: run on this tree removes these audit entries; run this pass again afterwards.";
 
@@ -201,7 +192,7 @@ public sealed partial class MainViewModel
     {
         foreach (var n in new[] { nameof(IsSaclPlan), nameof(CanEditSaclOptions), nameof(ProbeLocation), nameof(ProbeKind), nameof(ProbeText), nameof(ProbeTooltip),
                      nameof(EffectiveTarget), nameof(HasSaclGate), nameof(TargetNeedsChoice), nameof(ShowFlashBladeWarning), nameof(TargetReadingText),
-                     nameof(TargetChoiceNote), nameof(ApplyBarNotes), nameof(PlanCards) })
+                     nameof(TargetChoiceNote), nameof(ApplyBarNotes), nameof(PlanCards), nameof(InputsLine), nameof(PlanOneLine), nameof(ShowDetails) })
             OnPropertyChanged(n);
     }
 }

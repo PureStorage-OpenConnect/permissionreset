@@ -134,7 +134,7 @@ public class ResultsTests : TempDirTests
         var vm = new ResultsViewModel();
         await vm.LoadAsync(Write(Rec("\\\\s\\=cmd,evil", "write", detail: "has \"quotes\""), Rec("\\\\s\\ok", "ok")));
         var csv = vm.ToCsv().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal("result,path,kind,rule,wanted form,detail", csv[0]);
+        Assert.Equal("result,path,kind,rule,expected state,detail", csv[0]);
         Assert.Equal(2, csv.Length);                                        // only the shown row
         Assert.Equal("Would write,\"\\\\s\\=cmd,evil\",file,default,inherits,\"has \"\"quotes\"\"\"", csv[1]);
         Assert.Equal("'=1+1", ResultsViewModel.Cell("=1+1"));

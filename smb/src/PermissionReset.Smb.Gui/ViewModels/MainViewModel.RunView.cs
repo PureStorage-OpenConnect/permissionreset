@@ -51,7 +51,7 @@ public sealed partial class MainViewModel
             var validate = Step(StepKind.Validate);
             if (validate.State is StepState.Succeeded or StepState.Failed) return PrimaryActionKind.NewRun;
             if (apply.State != StepState.Pending) return CanValidate ? PrimaryActionKind.Validate : PrimaryActionKind.NewRun;
-            if (check.State == StepState.Succeeded) return PrimaryActionKind.Review;
+            if (check.State == StepState.Succeeded) return PrimaryActionKind.None;     // after a clean check the apply bar is the next action (7.9.1)
             return CanCheck ? PrimaryActionKind.Check : PrimaryActionKind.None;
         }
     }
@@ -71,6 +71,7 @@ public sealed partial class MainViewModel
     };
 
     public bool CanRunPrimary => PrimaryKind is not (PrimaryActionKind.None or PrimaryActionKind.Pausing);
+    public bool HasPrimary => PrimaryKind != PrimaryActionKind.None;
 
     async Task RunPrimaryAsync()
     {
@@ -81,7 +82,7 @@ public sealed partial class MainViewModel
             case PrimaryActionKind.Pause: Pause(); break;
             case PrimaryActionKind.ForceStop: ForceStop(); break;
             case PrimaryActionKind.Resume: await ResumeAsync(); break;
-            case PrimaryActionKind.Review: SelectedTab = 2; break;
+            case PrimaryActionKind.Review: break;
             case PrimaryActionKind.Validate: await ValidateAsync(); break;
             case PrimaryActionKind.NewRun: NewRun(); break;
         }
@@ -107,7 +108,7 @@ public sealed partial class MainViewModel
 
     // The bar shows under every tab as soon as a check has finished, so the confirmation is where the
     // operator is, not only on Results.
-    public bool HasApplyBar => CheckResult is not null;
+    public bool HasApplyBar => CheckResult is not null && !ApplyStarted;
 
     public bool HasCheckErrors => CheckResult is { Error: > 0 };
     public string ShowErrorsText => CheckResult is { Error: > 0 } c ? string.Create(CultureInfo.InvariantCulture, $"Show the {c.Error:N0} error{(c.Error == 1 ? "" : "s")}") : "";
@@ -147,6 +148,14 @@ public sealed partial class MainViewModel
     }
 
     // One line of state per step, in plain words (Next 3).
+    // "3 rules · valid": how many rules the plan has, from Core's Plan; plain "Valid" when the cards are not built.
+    string PlanLine()
+    {
+        if (PlanCards is not { } cards) return "Valid";
+        var n = cards.Rules.Count;
+        return string.Create(CultureInfo.InvariantCulture, $"{n} {(n == 1 ? "rule" : "rules")} · valid");
+    }
+
     void RefreshStepper()
     {
         string Line(StepKind kind) => kind switch
@@ -155,7 +164,7 @@ public sealed partial class MainViewModel
             {
                 StepState.Pending => "Not built",
                 StepState.Running => "Building…",
-                StepState.Succeeded => "Valid",
+                StepState.Succeeded => PlanLine(),
                 _ => "Refused",
             },
             StepKind.Check => Step(kind).State switch
@@ -181,7 +190,7 @@ public sealed partial class MainViewModel
                 StepState.Running => IsSaclPlan ? $"Reading, and a temporary probe in {ProbeLocation}" : "Reading only",
                 StepState.Succeeded => "Agrees with the plan",
                 StepState.Stopped => "Paused",
-                _ => "Differs",
+                _ => validateDiffer > 0 ? string.Create(CultureInfo.InvariantCulture, $"{validateDiffer:N0} {(validateDiffer == 1 ? "object differs" : "objects differ")}") : "Differs",
             },
         };
         foreach (var s in Steps) s.Line = Line(s.Kind);
@@ -191,9 +200,47 @@ public sealed partial class MainViewModel
     {
         RefreshStepper();
         foreach (var n in new[] { nameof(RunningStep), nameof(HasStarted), nameof(CanPause), nameof(PrimaryKind), nameof(PrimaryLabel),
-                     nameof(CanRunPrimary), nameof(RunName), nameof(RunTarget), nameof(RunSources), nameof(RunState), nameof(ApplyBarText), nameof(HasApplyBar), nameof(HasCheckErrors), nameof(ShowErrorsText) })
+                     nameof(CanRunPrimary), nameof(HasPrimary), nameof(RunName), nameof(RunTarget), nameof(RunSources), nameof(RunState), nameof(ApplyBarText), nameof(HasApplyBar), nameof(HasCheckErrors), nameof(ShowErrorsText), nameof(InputsLine), nameof(PlanOneLine), nameof(ShowDetails) })
             OnPropertyChanged(n);
         PrimaryCommand?.NotifyCanExecuteChanged();
         PauseCommand?.NotifyCanExecuteChanged();
     }
+}
+
+// 7.9.1: the inputs as one line once the plan exists, the plan as one line with a link to the Plan tab, and when
+// the details panel (Plan, Latest changes, Log, Commands) is shown.
+public sealed partial class MainViewModel
+{
+    // Before the plan the inputs are a form; after it they are fixed and are this one line.
+    public string InputsLine
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (Root.Trim().Length > 0) parts.Add($"Root {Root.Trim()}");
+            if (SpecPath.Trim().Length > 0) parts.Add($"Spec {Path.GetFileName(SpecPath.Trim())}");
+            parts.Add($"{WorkersText.Trim()} workers");
+            if (IsSaclPlan)
+            {
+                if (ProbeFolder.Trim().Length > 0) parts.Add($"Probe folder {ProbeFolder.Trim()}");
+                if (ForceRootSaclProtected) parts.Add("Root: block inherited audit entries");
+            }
+            return string.Join(" · ", parts);
+        }
+    }
+
+    // "3 rules, a default, 2 excludes · access and audit entries"
+    public string PlanOneLine
+    {
+        get
+        {
+            if (PlanCards is not { } c) return "";
+            string N(int n, string one, string many) => string.Create(CultureInfo.InvariantCulture, $"{n} {(n == 1 ? one : many)}");
+            var parts = new List<string> { N(c.Rules.Count, "rule", "rules"), "a default" };
+            if (c.ExcludeCount > 0) parts.Add(N(c.ExcludeCount, "exclude", "excludes"));
+            return string.Join(", ", parts) + (c.HasAuditRules ? " · access and audit entries" : " · access entries");
+        }
+    }
+
+    public bool ShowDetails => HasStarted || PlanCards is not null;
 }

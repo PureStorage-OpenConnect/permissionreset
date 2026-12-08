@@ -19,7 +19,9 @@ public sealed record AceDescription(
     bool Inherited,
     string? Source,        // "Copied from ..." line for an inherited entry, or null
     string Sddl,           // the raw entry, e.g. A;OICIID;0x1f01ff;;;S-1-5-32-544
-    bool RawOnly);         // a type this engine does not model
+    bool RawOnly,          // a type this engine does not model
+    string Rights = "",    // the rights alone, for a table cell: "Modify (read, write, delete)"
+    string AppliesText = "");   // where it applies, for a table cell: "This folder, subfolders and files"
 
 public sealed record AclDescription(IReadOnlyList<AceDescription> Aces, string? State);
 
@@ -192,12 +194,12 @@ public static class AceDescriber
         if (ace.Mask is not { } mask || ace.Sid is not { } sid || ace.TypeCode > 3)
         {
             return new AceDescription(ace.Type.ToUpperInvariant(), "", "", false,
-                "This entry type is shown raw only.", ace.Inherited, source, sddl, true);
+                "This entry type is shown raw only.", ace.Inherited, source, sddl, true, "This entry type is shown raw only.", "");
         }
         var name = Name(sid, names);
         var rights = RightsPhrase(mask, isDir);
         var applies = Lower(AppliesTo(ace.Flags, isDir));
-        string tag, sentence;
+        string tag, sentence, auditCell = "";
         switch (ace.TypeCode)
         {
             case 0: tag = "ALLOW"; sentence = $"Can {rights} on {applies}."; break;
@@ -211,9 +213,12 @@ public static class AceDescriber
                 sentence = kind.Length == 0
                     ? $"Audit entry with neither success nor failure set: {what} on {applies}."
                     : $"Log {kind} {what} on {applies}.";
+                auditCell = kind.Length == 0 ? what : $"{kind}: {what}";
                 break;
         }
-        return new AceDescription(tag, name ?? sid, sid, name is null, sentence, ace.Inherited, source, sddl, false);
+        string Up(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+        var cellRights = ace.TypeCode <= 1 ? Up(rights) : Up(auditCell);
+        return new AceDescription(tag, name ?? sid, sid, name is null, sentence, ace.Inherited, source, sddl, false, cellRights, Up(applies));
     }
 
     // ----- where an inherited entry came from (5.4) -----

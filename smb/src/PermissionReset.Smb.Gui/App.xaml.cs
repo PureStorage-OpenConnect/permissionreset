@@ -11,6 +11,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        WheelChaining.Register();
 
         // The tools are found next to the console (they ship in one zip). --tools DIR points at
         // another directory, for development and for the tests of a build tree.

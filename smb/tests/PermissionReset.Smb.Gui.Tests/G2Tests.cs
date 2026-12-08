@@ -76,12 +76,12 @@ public class PrivilegeTests
         var s = G2.Status(G2.Both());
         Assert.Contains("not read yet", s.Text);
         await s.RefreshAsync();
-        Assert.Equal("SeSecurityPrivilege: available", s.Text);
+        Assert.Equal("Audit privilege: on", s.Text);
         Assert.False(s.ShouldRefuse);
 
         var no = G2.Status(G2.Both(security: false, error: "token lacks it"));
         await no.RefreshAsync();
-        Assert.Equal("SeSecurityPrivilege: not available", no.Text);
+        Assert.Equal("Audit privilege: off", no.Text);
         Assert.Contains("token lacks it", no.Tooltip);
         Assert.True(no.ShouldRefuse);
 
@@ -173,14 +173,14 @@ public class SaclRunTests
     public async Task TheChipIsReadAtStart_AndShowsOnADaclOnlyConsoleToo()
     {
         using var rig = await new Rig(privilege: G2.Status(G2.Both())).ReadyAsync();
-        Assert.Equal("SeSecurityPrivilege: available", rig.Vm.Privilege.Text);
+        Assert.Equal("Audit privilege: on", rig.Vm.Privilege.Text);
     }
 
     [Fact]
     public async Task BuildPlan_IsNeverBlockedByThePrivilege_ButCheckOnASchemaThreePlanIs()
     {
         using var rig = await Sacl(G2.Both(security: false));
-        Assert.Contains("not available", rig.Vm.Privilege.Text);
+        Assert.Contains("off", rig.Vm.Privilege.Text);
         await rig.Vm.BuildPlanAsync();
         Assert.True(rig.Vm.PlanReady);                                   // building touches nothing
         await rig.Vm.CheckAsync();
@@ -305,10 +305,10 @@ public class SaclRunTests
         using var rig = await Sacl();
         await rig.Vm.BuildPlanAsync();
         Assert.Equal(ProbeKind.NotProven, rig.Vm.ProbeKind);
-        Assert.Contains("not proven yet", rig.Vm.ProbeText);
+        Assert.Contains("not proven", rig.Vm.ProbeText);
         await rig.Vm.CheckAsync();
         Assert.Equal(ProbeKind.Proven, rig.Vm.ProbeKind);
-        Assert.Contains("proven by this check", rig.Vm.ProbeText);
+        Assert.Equal("Audit-safe write: proven", rig.Vm.ProbeText);
         Assert.Contains("wrote, read back and removed the probe", rig.Vm.ProbeTooltip);
         Assert.Contains("C:\\data\\eng", rig.Vm.ProbeTooltip);
     }
@@ -359,12 +359,50 @@ public class SaclRunTests
     public async Task TheGateAsksForEachThingInOrder_AndTheConfirmationComesLast()
     {
         using var rig = await Checked();
-        Assert.Contains("Confirm that every NFS acl: run on this tree is finished", rig.Vm.ApplyBlockedReason);
+        Assert.Contains("Confirm that no NFS permission reset runs on this tree after this", rig.Vm.ApplyBlockedReason);
         rig.Vm.OrderAcknowledged = true;
         Assert.Contains("Type \"eng\" to confirm", rig.Vm.ApplyBlockedReason);
         Assert.False(rig.Vm.CanApply);
         rig.Vm.ConfirmText = "eng";
         Assert.True(rig.Vm.CanApply);
+    }
+
+    // 7.9.2: the checklist shows every gate at once, and agrees with ApplyBlockedReason at each state.
+    [Fact]
+    public async Task TheChecklist_ShowsEveryGate_AndAgreesWithTheBlockedReasonAtEachState()
+    {
+        using var rig = await Checked();
+        void Agree()
+        {
+            var rows = rig.Vm.ApplyGates;
+            Assert.Equal(rows.FirstOrDefault(g => !g.Done)?.Reason ?? "", rig.Vm.ApplyBlockedReason);
+            Assert.Equal(rig.Vm.CanApply, rows.All(g => g.Done));
+            Assert.Equal(rows.Count(g => !g.Done), rig.Vm.GatesLeft);
+        }
+        Assert.Equal(["Check", "Errors", "Writes found", "Audit-safe write", "Target type", "NFS order", "Root name"], rig.Vm.ApplyGates.Select(g => g.Key).ToArray());
+        Assert.Equal(["NFS order", "Root name"], rig.Vm.ApplyGates.Where(g => !g.Done).Select(g => g.Key).ToArray());   // a later gate is not hidden by an earlier one
+        Assert.Equal("Apply (2 left)", rig.Vm.ApplyButtonText);
+        Assert.Equal("Before apply · 5 of 7 done", rig.Vm.ChecklistTitle);
+        Agree();
+        rig.Vm.OrderAcknowledged = true; Agree();
+        Assert.Equal("Apply (1 left)", rig.Vm.ApplyButtonText);
+        rig.Vm.ConfirmText = "eng"; Agree();
+        Assert.Equal("Apply…", rig.Vm.ApplyButtonText);
+        Assert.True(rig.Vm.CanApply);
+        rig.Vm.OrderAcknowledged = false; Agree();         // taking a tick back closes it again
+        Assert.False(rig.Vm.CanApply);
+    }
+
+    [Fact]
+    public async Task TheChecklistOfAFlashBladeTarget_HoldsTheTickInTheTargetRow()
+    {
+        using var rig = await Checked(tune: c => c.TargetArray = "flashblade");
+        var target = rig.Vm.ApplyGates.Single(g => g.Key == "Target type");
+        Assert.False(target.Done);
+        Assert.True(target.HasTarget);
+        Assert.Contains("accept SACL writes on FlashBlade are not qualified", target.Reason);
+        rig.Vm.AcceptNotQualified = true;
+        Assert.True(rig.Vm.ApplyGates.Single(g => g.Key == "Target type").Done);
     }
 
     [Fact]
@@ -597,7 +635,7 @@ public class SaclResultsTests : TempDirTests
     {
         var vm = await Load(Rec("\\\\s\\a", true, "ok", "write", Change));
         var lines = vm.ToCsv().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal("result,path,kind,rule,wanted form,detail,sacl outcome,sacl change", lines[0]);
+        Assert.Equal("result,path,kind,rule,expected state,detail,sacl outcome,sacl change", lines[0]);
         Assert.Contains("Would write", lines[1]);
         Assert.Contains("add AU;OICISAFA;0x1f01ff;;;S-1-1-0", lines[1]);
         Assert.Contains("remove AU;IDFA;0x1;;;S-1-5-32-545", lines[1]);
@@ -605,7 +643,7 @@ public class SaclResultsTests : TempDirTests
         Assert.Contains("protected no to yes", lines[1]);
 
         var dacl = await Load("{\"path\":\"\\\\\\\\s\\\\a\",\"is_dir\":true,\"rule\":\"r\",\"form\":\"inherits\",\"outcome\":\"write\",\"detail\":\"d\"}");
-        Assert.Equal("result,path,kind,rule,wanted form,detail", dacl.ToCsv().Split(Environment.NewLine)[0]);
+        Assert.Equal("result,path,kind,rule,expected state,detail", dacl.ToCsv().Split(Environment.NewLine)[0]);
     }
 
     [Theory]

@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:PermissionReset.Smb.Gui"
-        Title="permissionreset-smb console" Width="1360" Height="840" MinWidth="1100" MinHeight="640"
+        Title="permissionreset-smb console" Width="1360" Height="840" MinWidth="1100" MinHeight="720"
         Background="{StaticResource Surface.App}" FontFamily="{StaticResource Font.Body}" FontSize="14"
         Foreground="{StaticResource Text.Primary}">
   <Grid>
@@ -11,6 +11,7 @@
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
@@ -67,113 +68,19 @@
 
     <local:ExploreView Grid.Row="3" DataContext="{Binding Explore}" Visibility="{Binding DataContext.SelectedTab, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource TabVis}, ConverterParameter=0}"/>
 
-    <!-- ===== Run ===== -->
-    <Grid Grid.Row="3" Visibility="{Binding SelectedTab, Converter={StaticResource TabVis}, ConverterParameter=1}">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="380"/>
-        <ColumnDefinition Width="*"/>
-      </Grid.ColumnDefinitions>
+    <!-- ===== Run ===== One page, no left rail. Header and inputs, stepper, progress band: fixed. Only the details
+         panel's own table or text scrolls, and it takes all the height that is left (7.9.1). -->
+    <Grid x:Name="RunRight" Grid.Row="3" Margin="20,12,20,16" Visibility="{Binding SelectedTab, Converter={StaticResource TabVis}, ConverterParameter=1}">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
 
-      <!-- Left: the inputs of the run, earlier runs, the leave warning. -->
-      <Border Grid.Column="0" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,0,1,0">
-        <ScrollViewer x:Name="RailScroll" VerticalScrollBarVisibility="Auto">
-          <StackPanel Margin="20,6,20,20">
-            <TextBlock Style="{StaticResource SectionLabel}" Text="Approved spec"/>
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="14,0"
-                      Click="BrowseSpec_Click" IsEnabled="{Binding CanEditInputs}" AutomationProperties.Name="Browse for the spec file"/>
-              <TextBox Style="{StaticResource Field}" Text="{Binding SpecPath, UpdateSourceTrigger=PropertyChanged}"
-                       IsEnabled="{Binding CanEditInputs}" AutomationProperties.Name="Spec file path"/>
-            </DockPanel>
-            <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Visibility="{Binding SpecSha256, Converter={StaticResource NonEmptyToVis}}">
-              <Run Text="SHA-256 of the run's copy: "/><Run Text="{Binding SpecSha256, Mode=OneWay}" FontFamily="{StaticResource Font.Mono}"/>
-            </TextBlock>
-
-            <TextBlock Style="{StaticResource SectionLabel}" Text="Root to reset"/>
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="14,0"
-                      Click="BrowseRoot_Click" IsEnabled="{Binding CanEditInputs}" AutomationProperties.Name="Browse for the root folder"/>
-              <TextBox Style="{StaticResource Field}" Text="{Binding Root, UpdateSourceTrigger=PropertyChanged}"
-                       IsEnabled="{Binding CanEditInputs}" AutomationProperties.Name="Root path"/>
-            </DockPanel>
-
-            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-              <TextBlock Text="Workers" VerticalAlignment="Center" Margin="0,0,8,0"/>
-              <TextBox Style="{StaticResource Field}" Width="64" Text="{Binding WorkersText, UpdateSourceTrigger=PropertyChanged}"
-                       IsEnabled="{Binding CanEditInputs}" AutomationProperties.Name="Workers"/>
-            </StackPanel>
-            <!-- Audit (SACL) options: only for a schema 3 plan, and open until the first check. -->
-            <StackPanel Visibility="{Binding IsSaclPlan, Converter={StaticResource BoolToVis}}" Margin="0,10,0,0">
-              <TextBlock Style="{StaticResource SectionLabel}" Text="Probe folder"/>
-              <TextBox Style="{StaticResource Field}" Text="{Binding ProbeFolder, UpdateSourceTrigger=PropertyChanged}"
-                       IsEnabled="{Binding CanEditSaclOptions}" AutomationProperties.Name="Probe folder"/>
-              <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
-                         Text="Empty means the root. The check creates and removes one temporary object here to prove the audit bypass. The folder must exist and be on the same volume as the root."/>
-              <CheckBox Content="Force the root's audit entries to protected" IsChecked="{Binding ForceRootSaclProtected}" Margin="0,10,0,0"
-                        IsEnabled="{Binding CanEditSaclOptions}" AutomationProperties.Name="Force the root's audit entries to protected"/>
-              <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
-                         Text="Off by default: the plan's own rule decides. Fixed after the first check."/>
-            </StackPanel>
-            <TextBlock Text="{Binding InputError}" Foreground="{StaticResource Error.Text}" TextWrapping="Wrap" Margin="0,8,0,0"
-                       Visibility="{Binding InputError, Converter={StaticResource NonEmptyToVis}}"/>
-            <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0"
-                       Text="The inputs are fixed once the plan exists, so the check, the confirmation and the apply are all about what you saw. New run starts over."/>
-
-            <!-- Asked before a new run or another run replaces one that is not finished. -->
-            <Border x:Name="LeavePanel" Background="{StaticResource Warn.Back}" BorderBrush="{StaticResource Border.Default}" BorderThickness="1" CornerRadius="6"
-                    Padding="12,10" Margin="0,10,0,0" Visibility="{Binding LeaveWarning, Converter={StaticResource NonEmptyToVis}}">
-              <StackPanel>
-                <TextBlock Text="{Binding LeaveWarning}" Foreground="{StaticResource Warn.Text}" TextWrapping="Wrap" FontFamily="{StaticResource Font.Semibold}"
-                           AutomationProperties.Name="Unfinished run warning"/>
-                <WrapPanel Margin="0,8,0,0">
-                  <Button Content="Leave this run" Style="{StaticResource SecondaryButton}" Command="{Binding ConfirmLeaveCommand}"/>
-                  <Button Content="Stay here" Style="{StaticResource PrimaryButton}" Command="{Binding StayCommand}"/>
-                </WrapPanel>
-              </StackPanel>
-            </Border>
-
-            <!-- Earlier runs: shown only on request, because opening one is the exception, not the flow. -->
-            <StackPanel x:Name="RunsPanel" Margin="0,10,0,0" Visibility="{Binding RunsOpen, Converter={StaticResource BoolToVis}}">
-              <TextBlock Style="{StaticResource SectionLabel}" Text="Earlier runs"/>
-              <ListBox ItemsSource="{Binding Runs}" SelectedItem="{Binding SelectedRun}" MaxHeight="260" BorderThickness="1"
-                       BorderBrush="{StaticResource Border.Default}" AutomationProperties.Name="Earlier runs">
-                <ListBox.ItemTemplate>
-                  <DataTemplate>
-                    <StackPanel Margin="2,3">
-                      <TextBlock Text="{Binding Display}" FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"/>
-                      <TextBlock Style="{StaticResource Caption}" Text="{Binding Root}" TextTrimming="CharacterEllipsis"/>
-                      <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Error.Text}" Text="{Binding Problem}" TextWrapping="Wrap"
-                                 Visibility="{Binding Problem, Converter={StaticResource NonEmptyToVis}}"/>
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="No earlier runs." Visibility="{Binding HasNoRuns, Converter={StaticResource BoolToVis}}"/>
-              <WrapPanel Margin="0,6,0,0">
-                <Button Content="Open run" Style="{StaticResource PrimaryButton}" Command="{Binding OpenRunCommand}"
-                        ToolTip="Opens the selected run folder, shows where each step stands, and follows or resumes it."/>
-                <Button Content="Refresh" Style="{StaticResource SecondaryButton}" Command="{Binding RefreshRunsCommand}"/>
-              </WrapPanel>
-            </StackPanel>
-          </StackPanel>
-        </ScrollViewer>
-      </Border>
-
-      <!-- Right: the run header, the stepper, progress and tiles, and one panel with tabs. -->
-      <Grid x:Name="RunRight" Grid.Column="1" Margin="20,12,20,16" SizeChanged="RunRight_SizeChanged">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="*"/>
-        </Grid.RowDefinitions>
-
-        <!-- Everything above the details panel scrolls when it is taller than the window leaves room for
-             (code-behind caps RunTopScroll, so Latest changes, Log and Commands keep a readable height). -->
-        <ScrollViewer x:Name="RunTopScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto">
-        <StackPanel>
-
-        <!-- Run header: name and target, sources, a state chip, one primary action for the state. -->
+      <StackPanel Grid.Row="0">
         <Border Style="{StaticResource Card}" Padding="16,12">
-          <DockPanel>
+          <StackPanel><DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
               <Button Content="More" Style="{StaticResource SecondaryButton}" Click="More_Click" x:Name="MoreButton" AutomationProperties.Name="More run actions">
                 <Button.ContextMenu>
@@ -187,20 +94,18 @@
                   </ContextMenu>
                 </Button.ContextMenu>
               </Button>
-              <Button Content="{Binding PrimaryLabel}" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinWidth="130" Command="{Binding PrimaryCommand}"
+              <Button Content="{Binding PrimaryLabel}" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinWidth="130" Command="{Binding PrimaryCommand}" Visibility="{Binding HasPrimary, Converter={StaticResource BoolToVis}}"
                       AutomationProperties.Name="Primary action of the run"/>
             </StackPanel>
             <StackPanel>
-              <StackPanel Orientation="Horizontal">
+              <WrapPanel>
                 <TextBlock Text="{Binding RunName}" FontFamily="{StaticResource Font.Semibold}" FontSize="18" VerticalAlignment="Center"/>
                 <Border CornerRadius="10" Padding="9,2" Margin="10,0,0,0" VerticalAlignment="Center"
                         Background="{Binding RunState, Converter={StaticResource RunStateBrush}, ConverterParameter=back}">
                   <TextBlock Text="{Binding RunState}" Foreground="{Binding RunState, Converter={StaticResource RunStateBrush}}" FontFamily="{StaticResource Font.Semibold}"/>
                 </Border>
-              </StackPanel>
-              <!-- The privilege chip is always shown; the probe chip only for a plan with audit (sacl:) rules. -->
-              <WrapPanel Margin="0,4,0,0">
-                <Border CornerRadius="10" Padding="9,2" Margin="0,0,8,0" ToolTip="{Binding Privilege.Tooltip}">
+                <!-- The privilege chip is always shown; the probe chip only for a plan with audit (sacl:) rules. -->
+                <Border CornerRadius="10" Padding="9,2" Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="{Binding Privilege.Tooltip}">
                   <Border.Style>
                     <Style TargetType="Border">
                       <Setter Property="Background" Value="{StaticResource Stop.Back}"/>
@@ -222,7 +127,7 @@
                     </TextBlock.Style>
                   </TextBlock>
                 </Border>
-                <Border CornerRadius="10" Padding="9,2" Visibility="{Binding IsSaclPlan, Converter={StaticResource BoolToVis}}" ToolTip="{Binding ProbeTooltip}">
+                <Border CornerRadius="10" Padding="9,2" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="{Binding IsSaclPlan, Converter={StaticResource BoolToVis}}" ToolTip="{Binding ProbeTooltip}">
                   <Border.Style>
                     <Style TargetType="Border">
                       <Setter Property="Background" Value="{StaticResource Muted.Back}"/>
@@ -245,24 +150,73 @@
                   </TextBlock>
                 </Border>
               </WrapPanel>
-              <TextBlock Style="{StaticResource Mono}" Text="{Binding RunTarget}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
-              <TextBlock Style="{StaticResource Caption}" Text="{Binding RunSources}" Visibility="{Binding RunSources, Converter={StaticResource NonEmptyToVis}}"/>
+
+
             </StackPanel>
           </DockPanel>
-        </Border>
+            <!-- The inputs: a form before the plan, one line after it. -->
+            <StackPanel Margin="0,10,0,0" Visibility="{Binding CanEditInputs, Converter={StaticResource BoolToVis}}">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                  <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="Approved spec"/>
+                  <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="14,0"
+                            Click="BrowseSpec_Click" AutomationProperties.Name="Browse for the spec file"/>
+                    <TextBox Style="{StaticResource Field}" Text="{Binding SpecPath, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Spec file path"/>
+                  </DockPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                  <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="Root to reset"/>
+                  <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="14,0"
+                            Click="BrowseRoot_Click" AutomationProperties.Name="Browse for the root folder"/>
+                    <TextBox Style="{StaticResource Field}" Text="{Binding Root, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Root path"/>
+                  </DockPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="Workers"/>
+                  <TextBox Style="{StaticResource Field}" Width="64" Text="{Binding WorkersText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Workers"/>
+                </StackPanel>
+              </Grid>
+              <TextBlock Text="{Binding InputError}" Foreground="{StaticResource Error.Text}" TextWrapping="Wrap" Margin="0,8,0,0"
+                         Visibility="{Binding InputError, Converter={StaticResource NonEmptyToVis}}"/>
+            </StackPanel>
+            <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" TextTrimming="CharacterEllipsis" Text="{Binding InputsLine}" ToolTip="{Binding InputsLine}"
+                       AutomationProperties.Name="Inputs of this run"
+                       Visibility="{Binding CanEditInputs, Converter={StaticResource InvBoolToVis}}"/>
+            <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" Visibility="{Binding SpecSha256, Converter={StaticResource NonEmptyToVis}}">
+              <Run Text="SHA-256 of the run's copy of the spec: "/><Run Text="{Binding SpecSha256, Mode=OneWay}" FontFamily="{StaticResource Font.Mono}"/>
+            </TextBlock>
+            <!-- Audit (SACL) options: only for a schema 3 plan, and open until the first check. -->
+            <Grid Margin="0,8,0,0" Visibility="{Binding CanEditSaclOptions, Converter={StaticResource BoolToVis}}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,16,0">
+                <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="Probe folder"/>
+                <TextBox Style="{StaticResource Field}" Text="{Binding ProbeFolder, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Probe folder"
+                         ToolTip="Empty means the root. The check makes and removes one temporary object here to prove the audit bypass. The folder must exist, on the same volume as the root."/>
+              </StackPanel>
+              <CheckBox Grid.Column="1" Content="Root: block inherited audit entries" IsChecked="{Binding ForceRootSaclProtected}" VerticalAlignment="Bottom" Margin="0,0,0,10"
+                        AutomationProperties.Name="Root: block inherited audit entries" ToolTip="Off by default: the plan's own rule decides. Fixed after the first check."/>
+            </Grid>
+        </StackPanel>
+      </Border>
 
-        <!-- Stepper: four steps side by side, each with one line of state. -->
-        <StackPanel>
+      <!-- Stepper: the steps side by side, and the plan as one line with a link to the Plan tab. -->
+      </StackPanel>
+      <StackPanel Grid.Row="1">
         <ItemsControl ItemsSource="{Binding Steps}" AutomationProperties.Name="Steps">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate>
               <Border Style="{StaticResource Card}" Margin="0,0,8,8" Padding="12,8">
                 <StackPanel>
-                  <TextBlock FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"><Run Text="{Binding Number, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Title, Mode=OneWay}"/></TextBlock>
-                  <Border CornerRadius="10" Padding="8,1" Margin="0,4,0,0" HorizontalAlignment="Left" Background="{Binding StateLabel, Converter={StaticResource StateBrush}, ConverterParameter=back}">
-                    <TextBlock Text="{Binding StateLabel}" FontFamily="{StaticResource Font.Semibold}" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
-                  </Border>
+                  <DockPanel>
+                    <Border DockPanel.Dock="Right" CornerRadius="10" Padding="8,1" Margin="6,0,0,0" VerticalAlignment="Center" Background="{Binding StateLabel, Converter={StaticResource StateBrush}, ConverterParameter=back}">
+                      <TextBlock Text="{Binding StateLabel}" FontFamily="{StaticResource Font.Semibold}" Foreground="{Binding StateLabel, Converter={StaticResource StateBrush}}"/>
+                    </Border>
+                    <TextBlock FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"><Run Text="{Binding Number, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Title, Mode=OneWay}"/></TextBlock>
+                  </DockPanel>
                   <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="{Binding Line}"/>
                   <!-- The note is for a step that failed, paused or is still running; a clean step is already
                        in its line and in the tiles. -->
@@ -279,57 +233,14 @@
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
-
-        <!-- What the built plan will do, one card per rule, from Core's Plan (never the YAML). Before any check. -->
-        <Expander Header="What this plan does" Margin="0,0,0,8" IsExpanded="True" Visibility="{Binding PlanCards, Converter={StaticResource NullToVis}}"
-                  AutomationProperties.Name="What this plan does">
-          <Expander.Resources>
-            <DataTemplate x:Key="PlanAce">
-              <Border Style="{StaticResource Card}" Margin="0,0,0,4" Padding="10,6">
-                <StackPanel>
-                  <DockPanel>
-                    <Border DockPanel.Dock="Left" CornerRadius="4" Padding="7,1" Margin="0,0,8,0"
-                            Background="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=back}">
-                      <TextBlock Text="{Binding Tag, Converter={StaticResource AceTag}}" FontFamily="{StaticResource Font.Semibold}"
-                                 Foreground="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=text}"/>
-                    </Border>
-                    <TextBlock Text="{Binding Principal}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"/>
-                  </DockPanel>
-                  <TextBlock Text="{Binding Sentence}" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                </StackPanel>
-              </Border>
-            </DataTemplate>
-            <DataTemplate x:Key="PlanCard">
-              <Border Style="{StaticResource Card}" Margin="0,0,0,6">
-                <StackPanel>
-                  <TextBlock FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap">
-                    <Run Text="{Binding Label, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Scope, Mode=OneWay}"/>
-                  </TextBlock>
-                  <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,4" Text="{Binding DaclHeading}"/>
-                  <ItemsControl ItemsSource="{Binding DaclEntries}" ItemTemplate="{StaticResource PlanAce}"/>
-                  <StackPanel Visibility="{Binding HasAudit, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,4" Text="{Binding AuditHeading}"/>
-                    <ItemsControl ItemsSource="{Binding AuditEntries}" ItemTemplate="{StaticResource PlanAce}"/>
-                  </StackPanel>
-                </StackPanel>
-              </Border>
-            </DataTemplate>
-          </Expander.Resources>
-          <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
-            <StackPanel DataContext="{Binding PlanCards}">
-              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6" Text="{Binding Order}"/>
-              <ItemsControl ItemsSource="{Binding Rules}" ItemTemplate="{StaticResource PlanCard}"/>
-              <ContentControl Content="{Binding Default}" ContentTemplate="{StaticResource PlanCard}"/>
-              <TextBlock TextWrapping="Wrap" Margin="0,2,0,6" Text="{Binding Excludes}" Visibility="{Binding HasExcludes, Converter={StaticResource BoolToVis}}"/>
-              <TextBlock Text="Not in this plan" FontFamily="{StaticResource Font.Semibold}"/>
-              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding NotInPlan}"/>
-            </StackPanel>
-          </ScrollViewer>
-        </Expander>
+        <DockPanel Margin="0,0,0,8" Visibility="{Binding PlanCards, Converter={StaticResource NullToVis}}">
+          <Button DockPanel.Dock="Right" Content="View plan" Style="{StaticResource LinkButton}" Click="ViewPlan_Click" AutomationProperties.Name="Show the plan"/>
+          <TextBlock Text="{Binding PlanOneLine}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.Name="What this plan does"/>
+        </DockPanel>
       </StackPanel>
 
-        <!-- Progress and outcome tiles: not shown before the first step. -->
-        <StackPanel Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
+      <!-- Progress, counts and outcome tiles: a fixed band, not shown before the first step. -->
+      <StackPanel Grid.Row="2" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
           <DockPanel>
             <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}">
               <Run Text="{Binding Live.Elapsed, Mode=OneWay}"/><Run Text=" elapsed"/>
@@ -344,14 +255,16 @@
                        Value="{Binding Live.Progress, Mode=OneWay, Converter={StaticResource NullToZero}}"
                        IsIndeterminate="{Binding Live.Progress, Mode=OneWay, Converter={StaticResource NullToTrue}}"
                        Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
-          <TextBlock Style="{StaticResource Caption}" Text="{Binding Live.ProgressText}"/>
-          <TextBlock Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" Text="{Binding Live.NowIn, StringFormat=Now in {0}}"
-                     Visibility="{Binding Live.NowIn, Converter={StaticResource NonEmptyToVis}}"/>
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" MaxWidth="520" Margin="12,0,0,0" Text="{Binding Live.NowIn, StringFormat=Now in {0}}"
+                       Visibility="{Binding Live.NowIn, Converter={StaticResource NonEmptyToVis}}"/>
+            <TextBlock Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" Text="{Binding Live.ProgressText}"/>
+          </DockPanel>
           <ItemsControl ItemsSource="{Binding Live.Tiles}" Margin="0,8,0,0">
             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate>
-                <Button Style="{StaticResource TileButton}" Margin="0,0,8,6" MinWidth="110"
+                <Button Style="{StaticResource TileButton}" Margin="0,0,8,6" MinWidth="96"
                         Visibility="{Binding Visible, Converter={StaticResource BoolToVis}}"
                         Command="{Binding DataContext.ShowResultsCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding Name}"
                         AutomationProperties.Name="{Binding Label}">
@@ -364,49 +277,86 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding Live.TallySource}"/>
-          <!-- The audit gate of a schema 3 plan once its check has finished: what the CLI read the target as, the
-               two acknowledgements, and the order rule. Each is read by the apply bar's gate. -->
-          <Border Style="{StaticResource Card}" Margin="0,8,0,0" Visibility="{Binding HasSaclGate, Converter={StaticResource BoolToVis}}">
-            <StackPanel>
-              <TextBlock Text="Audit entries" FontFamily="{StaticResource Font.Semibold}"/>
-              <TextBlock TextWrapping="Wrap" Text="{Binding TargetReadingText}" Margin="0,4,0,0" AutomationProperties.Name="The CLI's reading of the target"/>
-              <StackPanel Visibility="{Binding TargetNeedsChoice, Converter={StaticResource BoolToVis}}" Margin="0,6,0,0">
-                <TextBlock Foreground="{StaticResource Stop.Text}" TextWrapping="Wrap" Text="Choose what this target is. The apply stays closed until you do."/>
-              </StackPanel>
-              <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="This target is a:"/>
-              <StackPanel Orientation="Horizontal">
-                <RadioButton Content="FlashArray" GroupName="targetKind" IsChecked="{Binding TargetIsFlashArray}" Margin="0,2,16,2" AutomationProperties.Name="This target is a FlashArray"/>
-                <RadioButton Content="FlashBlade" GroupName="targetKind" IsChecked="{Binding TargetIsFlashBlade}" Margin="0,2,0,2" AutomationProperties.Name="This target is a FlashBlade"/>
-              </StackPanel>
-              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding TargetChoiceNote}" Visibility="{Binding TargetChoiceNote, Converter={StaticResource NonEmptyToVis}}"/>
-              <Border Background="{StaticResource Warn.Back}" CornerRadius="6" Padding="10,8" Margin="0,8,0,0" Visibility="{Binding ShowFlashBladeWarning, Converter={StaticResource BoolToVis}}">
-                <StackPanel>
-                  <TextBlock Foreground="{StaticResource Warn.Text}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"
-                             Text="SACL writes on FlashBlade SMB are not qualified. Do not run this on data you cannot restore."/>
-                  <CheckBox Content="I accept that this is not qualified" IsChecked="{Binding AcceptNotQualified}" Margin="0,6,0,0"
-                            AutomationProperties.Name="I accept that this is not qualified"/>
+          <TextBlock TextTrimming="CharacterEllipsis" Margin="0,2,0,0" Visibility="{Binding ValidateVerdict, Converter={StaticResource NonEmptyToVis}}" AutomationProperties.Name="Validation" ToolTip="{Binding ValidateLimit}">
+            <Run Text="Validation: " FontFamily="{StaticResource Font.Semibold}"/><Run Text="{Binding ValidateVerdict, Mode=OneWay}"/>
+          </TextBlock>
+      </StackPanel>
+
+      <!-- One details panel with tabs: it takes all the height that is left, and only its own table or text scrolls. -->
+      <TabControl x:Name="DetailsTabs" Grid.Row="3" Margin="0,8,0,0" Visibility="{Binding ShowDetails, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Details">
+        <TabControl.Resources>
+          <!-- The entries of a rule as a table: Type, Who, Rights, Applies to (7.9.3). The columns share their widths. -->
+          <DataTemplate x:Key="PlanAceTable">
+            <StackPanel Grid.IsSharedSizeScope="True" Margin="0,4,0,0">
+              <Grid Margin="8,0,0,2">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition SharedSizeGroup="aceType" Width="Auto"/>
+                  <ColumnDefinition SharedSizeGroup="aceWho" Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition SharedSizeGroup="aceApplies" Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Type"/>
+                <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Who"/>
+                <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Rights"/>
+                <TextBlock Grid.Column="3" Style="{StaticResource Caption}" Text="Applies to"/>
+              </Grid>
+              <ItemsControl ItemsSource="{Binding}" AutomationProperties.Name="Entries">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="8,4">
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition SharedSizeGroup="aceType" Width="Auto"/>
+                          <ColumnDefinition SharedSizeGroup="aceWho" Width="Auto"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition SharedSizeGroup="aceApplies" Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" CornerRadius="4" Padding="7,1" Margin="0,0,16,0" VerticalAlignment="Top" HorizontalAlignment="Left"
+                                Background="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=back}">
+                          <TextBlock Text="{Binding Tag, Converter={StaticResource AceTag}}" FontFamily="{StaticResource Font.Semibold}"
+                                     Foreground="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=text}"/>
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="{Binding Principal}" FontFamily="{StaticResource Font.Semibold}" Margin="0,0,16,0" MaxWidth="300" TextWrapping="Wrap"/>
+                        <TextBlock Grid.Column="2" Text="{Binding Rights}" TextWrapping="Wrap" Margin="0,0,16,0"/>
+                        <TextBlock Grid.Column="3" Text="{Binding AppliesText}" MaxWidth="260" TextWrapping="Wrap"/>
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </DataTemplate>
+          <DataTemplate x:Key="PlanCard">
+            <Border Style="{StaticResource Card}" Margin="0,0,0,8">
+              <StackPanel>
+                <TextBlock Text="{Binding Title}" FontFamily="{StaticResource Font.Semibold}" FontSize="16" TextWrapping="Wrap"/>
+                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding Scope}"/>
+                <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" Text="{Binding DaclHeading}"/>
+                <ContentControl Content="{Binding DaclEntries}" ContentTemplate="{StaticResource PlanAceTable}"
+                                Visibility="{Binding HasDaclEntries, Converter={StaticResource BoolToVis}}"/>
+                <StackPanel Visibility="{Binding HasAudit, Converter={StaticResource BoolToVis}}" Margin="0,8,0,0">
+                  <TextBlock TextWrapping="Wrap" Text="{Binding AuditHeading}"/>
+                  <ContentControl Content="{Binding AuditEntries}" ContentTemplate="{StaticResource PlanAceTable}"
+                                  Visibility="{Binding HasAuditEntries, Converter={StaticResource BoolToVis}}"/>
                 </StackPanel>
-              </Border>
-              <CheckBox Content="Every NFS acl: run on this tree is finished" IsChecked="{Binding OrderAcknowledged}" Margin="0,10,0,0"
-                        AutomationProperties.Name="Every NFS acl run on this tree is finished"/>
-              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                         Text="An NFS acl: run rewrites the attribute that holds audit entries, so the audit pass comes after every one of them."/>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </TabControl.Resources>
+        <!-- What the built plan will do, one card per rule, from Core's Plan (never the YAML). Before any check. -->
+        <TabItem x:Name="TabPlan" Header="Plan" Visibility="{Binding PlanCards, Converter={StaticResource NullToVis}}" AutomationProperties.Name="Plan">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+            <StackPanel DataContext="{Binding PlanCards}">
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6" Text="{Binding Order}"/>
+              <ItemsControl ItemsSource="{Binding Rules}" ItemTemplate="{StaticResource PlanCard}"/>
+              <ContentControl Content="{Binding Default}" ContentTemplate="{StaticResource PlanCard}"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,2,0,6" Text="{Binding Excludes}" Visibility="{Binding HasExcludes, Converter={StaticResource BoolToVis}}"/>
+              <TextBlock Text="Not in this plan" FontFamily="{StaticResource Font.Semibold}"/>
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding NotInPlan}"/>
             </StackPanel>
-          </Border>
-          <Border Style="{StaticResource Card}" Margin="0,8,0,0" Visibility="{Binding ValidateVerdict, Converter={StaticResource NonEmptyToVis}}">
-            <StackPanel>
-              <TextBlock Text="Validation" FontFamily="{StaticResource Font.Semibold}"/>
-              <TextBlock TextWrapping="Wrap" Text="{Binding ValidateVerdict}"/>
-            </StackPanel>
-          </Border>
-        </StackPanel>
-
-        </StackPanel>
-        </ScrollViewer>
-
-        <!-- One details panel with tabs, in place of three stacked panes. Hidden before the first step. -->
-        <TabControl Grid.Row="1" MinHeight="{x:Static local:MainWindow.DetailsMinHeight}" Margin="0,8,0,0" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Details">
-          <TabItem Header="Latest changes">
+          </ScrollViewer>
+        </TabItem>
+          <TabItem x:Name="TabLatest" Header="Latest changes" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
             <DockPanel>
               <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,6">
                 <CheckBox Content="Only writes and errors" IsChecked="{Binding Live.OnlyWriteAndError}" VerticalAlignment="Center"/>
@@ -415,23 +365,25 @@
               </StackPanel>
               <DataGrid x:Name="Records" ItemsSource="{Binding Live.Rows}" AutoGenerateColumns="False" IsReadOnly="True"
                         HeadersVisibility="Column" GridLinesVisibility="Horizontal" CanUserAddRows="False" SelectionMode="Single"
-                        EnableRowVirtualization="True" FontFamily="{StaticResource Font.Mono}" FontSize="14"
+                        EnableRowVirtualization="True" FontSize="14"
                         BorderBrush="{StaticResource Border.Default}" Background="{StaticResource Surface.Content}"
                         AutomationProperties.Name="Latest changes">
                 <DataGrid.Columns>
                   <DataGridTextColumn Header="Result" Binding="{Binding Outcome}" Width="90"/>
-                  <DataGridTextColumn Header="Path" Binding="{Binding Path}" Width="*"/>
-                  <DataGridTextColumn Header="Wanted form" Binding="{Binding Form}" Width="170"/>
+                  <DataGridTextColumn Header="Path" Binding="{Binding Path}" Width="*">
+                    <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/></Style></DataGridTextColumn.ElementStyle>
+                  </DataGridTextColumn>
+                  <DataGridTextColumn Header="Expected state" Binding="{Binding Form}" Width="170"/>
                   <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*"/>
                 </DataGrid.Columns>
               </DataGrid>
             </DockPanel>
           </TabItem>
-          <TabItem Header="Log">
+          <TabItem Header="Log" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
             <TextBox x:Name="LogBox" Style="{StaticResource CodePane}" Text="{Binding Live.LogText, Mode=OneWay}" TextWrapping="NoWrap"
                      HorizontalScrollBarVisibility="Auto" Margin="0,6,0,0" AutomationProperties.Name="CLI output"/>
           </TabItem>
-          <TabItem Header="Commands">
+          <TabItem Header="Commands" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
               <StackPanel Margin="0,6,0,0">
                 <TextBlock Style="{StaticResource Caption}" Text="The exact lines this console runs. Their output goes to files in the run folder."/>
@@ -450,8 +402,7 @@
               </StackPanel>
             </ScrollViewer>
           </TabItem>
-        </TabControl>
-      </Grid>
+      </TabControl>
     </Grid>
 
     <!-- ===== Results ===== -->
@@ -502,7 +453,7 @@
         <DataGrid.Columns>
           <DataGridTextColumn Header="Result" Binding="{Binding Outcome}" Width="100" SortMemberPath="result"/>
           <DataGridTextColumn Header="Path" Binding="{Binding Path}" Width="*" SortMemberPath="path"/>
-          <DataGridTextColumn Header="Wanted form" Binding="{Binding Form}" Width="170" CanUserSort="False"/>
+          <DataGridTextColumn Header="Expected state" Binding="{Binding Form}" Width="170" CanUserSort="False"/>
         </DataGrid.Columns>
       </DataGrid>
 
@@ -593,23 +544,100 @@
       </ScrollViewer>
     </Grid>
 
-    <!-- The apply bar, under every tab once a check has finished: what apply would write, the confirmation
-         (type the last part of the root), and the reason when it is closed. -->
-    <Border Grid.Row="4" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="20,10"
+
+    <!-- The apply checklist (7.9.2): every gate is one row, all at once. It opens upward from the apply bar and takes
+         its own row, so it pushes the tab content up and covers none of it; it works from every tab. -->
+    <Border Grid.Row="4" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="20,8"
+            Visibility="{Binding ShowChecklist, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Before apply">
+      <StackPanel>
+        <TextBlock Text="{Binding ChecklistTitle}" FontFamily="{StaticResource Font.Semibold}" Margin="0,0,0,4"/>
+        <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,4" Text="{Binding DoneSummary, StringFormat=✓ {0}}" Visibility="{Binding HasDoneSummary, Converter={StaticResource BoolToVis}}"
+                   AutomationProperties.Name="Gates done"/>
+        <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding OpenGates}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <Grid Margin="0,2">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="28"/>
+                      <ColumnDefinition Width="170"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" FontFamily="{StaticResource Font.Semibold}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Done, StringFormat=Done: {0}}">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Text" Value="○"/>
+                          <Setter Property="Foreground" Value="{StaticResource Stop.Text}"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Done}" Value="True">
+                              <Setter Property="Text" Value="✓"/>
+                              <Setter Property="Foreground" Value="{StaticResource Ok.Text}"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Grid.Column="1" Text="{Binding Key}" FontFamily="{StaticResource Font.Semibold}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="2" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Reason}"><Run Text="{Binding Value, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Hint, Mode=OneWay}" Foreground="{StaticResource Text.Secondary}"/></TextBlock>
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                      <StackPanel Orientation="Horizontal" Visibility="{Binding HasTarget, Converter={StaticResource BoolToVis}}">
+                        <RadioButton Content="FlashArray" GroupName="targetKind" Margin="0,0,16,0" AutomationProperties.Name="This target is a FlashArray"
+                                     IsChecked="{Binding DataContext.TargetIsFlashArray, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                        <RadioButton Content="FlashBlade" GroupName="targetKind" AutomationProperties.Name="This target is a FlashBlade"
+                                     IsChecked="{Binding DataContext.TargetIsFlashBlade, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                      </StackPanel>
+                      <CheckBox Content="No NFS permission reset runs on this tree after this" Visibility="{Binding HasOrder, Converter={StaticResource BoolToVis}}"
+                                AutomationProperties.Name="Every NFS acl run on this tree is finished"
+                                IsChecked="{Binding DataContext.OrderAcknowledged, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                      <StackPanel Visibility="{Binding HasRoot, Converter={StaticResource BoolToVis}}" Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource Caption}" Text="Type the name of the root to confirm" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBox Style="{StaticResource Field}" MinWidth="220" AutomationProperties.Name="Confirmation phrase"
+                                 Text="{Binding DataContext.ConfirmText, RelativeSource={RelativeSource AncestorType=Window}, UpdateSourceTrigger=PropertyChanged}"/>
+                      </StackPanel>
+                    </StackPanel>
+                  </Grid>
+                  <!-- What the CLI read the target as: one line, the rest in the tooltip; and the FlashBlade acceptance, one row. -->
+                  <StackPanel Margin="198,0,0,4" Visibility="{Binding HasTarget, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" Text="{Binding DataContext.TargetReadingText, RelativeSource={RelativeSource AncestorType=Window}}"
+                               ToolTip="{Binding DataContext.TargetChoiceNote, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                    <Border Background="{StaticResource Warn.Back}" CornerRadius="6" Padding="10,4" Margin="0,4,0,0"
+                            Visibility="{Binding DataContext.ShowFlashBladeWarning, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                      <DockPanel>
+                        <CheckBox DockPanel.Dock="Right" Content="I accept that this is not qualified" Margin="12,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="I accept that this is not qualified"
+                                  IsChecked="{Binding DataContext.AcceptNotQualified, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                        <TextBlock Foreground="{StaticResource Warn.Text}" FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                   Text="SACL writes on FlashBlade SMB are not qualified. Do not run this on data you cannot restore."
+                                   ToolTip="SACL writes on FlashBlade SMB are not qualified. Do not run this on data you cannot restore."/>
+                      </DockPanel>
+                    </Border>
+                  </StackPanel>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </StackPanel>
+    </Border>
+
+
+    <!-- The apply bar, under every tab once a check has finished: what apply would write, how many gates are left,
+         and the reason when it is closed. The gates themselves are the checklist above it. -->
+    <Border Grid.Row="5" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="20,10"
             Visibility="{Binding HasApplyBar, Converter={StaticResource BoolToVis}}">
       <DockPanel>
-        <Button DockPanel.Dock="Right" Content="Apply…" Style="{StaticResource PrimaryButton}" Margin="12,0,0,0" MinWidth="110"
+        <Button DockPanel.Dock="Right" Content="{Binding ApplyButtonText}" Style="{StaticResource PrimaryButton}" Margin="12,0,0,0" MinWidth="130"
                 Command="{Binding ApplyCommand}" AutomationProperties.Name="Apply the writes"/>
-        <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" MinWidth="260">
-          <TextBlock Style="{StaticResource Caption}" Text="Type the name of the root to confirm"/>
-          <TextBox Style="{StaticResource Field}" Text="{Binding ConfirmText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Confirmation phrase"/>
-        </StackPanel>
+        <Button DockPanel.Dock="Right" Content="{Binding ChecklistToggleText}" Style="{StaticResource SecondaryButton}" Margin="12,0,0,0"
+                Command="{Binding ToggleChecklistCommand}" AutomationProperties.Name="Show or hide the checklist"/>
         <StackPanel VerticalAlignment="Center">
           <TextBlock Text="{Binding ApplyBarText}" FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Style="{StaticResource Caption}" Text="{Binding ChecklistTitle}" Visibility="{Binding ChecklistClosed, Converter={StaticResource BoolToVis}}"/>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding ApplyBarNotes}" Visibility="{Binding ApplyBarNotes, Converter={StaticResource NonEmptyToVis}}"/>
           <StackPanel Orientation="Horizontal">
             <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Stop.Text}" VerticalAlignment="Center"
-                       Text="{Binding ApplyBlockedReason}" Visibility="{Binding ApplyBlockedReason, Converter={StaticResource NonEmptyToVis}}"/>
+                       Text="{Binding BarReason}" Visibility="{Binding BarReason, Converter={StaticResource NonEmptyToVis}}"/>
             <Button Content="{Binding ShowErrorsText}" Style="{StaticResource LinkButton}" Margin="8,0,0,0"
                     Command="{Binding ShowResultsCommand}" CommandParameter="error"
                     Visibility="{Binding HasCheckErrors, Converter={StaticResource BoolToVis}}"/>

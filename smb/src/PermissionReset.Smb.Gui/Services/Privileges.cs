@@ -75,10 +75,10 @@ public sealed partial class PrivilegeStatus(Func<Task<PrivilegeReading>>? read =
 
     public string Text => Reading switch
     {
-        null => "SeSecurityPrivilege: not read yet",
-        { Read: false } => "SeSecurityPrivilege: could not be read",
-        { SecurityEnabled: true } => "SeSecurityPrivilege: available",
-        _ => "SeSecurityPrivilege: not available",
+        null => "Audit privilege: not read yet",
+        { Read: false } => "Audit privilege: could not be read",
+        { SecurityEnabled: true } => "Audit privilege: on",
+        _ => "Audit privilege: off",
     };
 
     public string Tooltip => Reading switch

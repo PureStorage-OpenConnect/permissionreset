@@ -51,6 +51,23 @@ public sealed class LiveRunViewModelTests : TempDirTests
         Assert.Contains("live tally", live.TallySource);
     }
 
+    // Robert's G-1.2 bug: an apply has no status.json, so Objects per second stayed 0 for the whole apply.
+    [Fact]
+    public async Task AnApply_ShowsALiveRate_FromTheRecordsOverTheTimeSoFar()
+    {
+        File.WriteAllLines(Records, Enumerable.Range(0, 100).Select(_ => Rec("written")));
+        var live = new LiveRunViewModel { Now = () => TimeSpan.FromSeconds(4) };
+        live.Begin(null, Records, null);
+        Assert.Equal(0, live.RatePerSec);
+        await live.PollAsync();
+        Assert.Equal(100, live.Objects);
+        Assert.Equal(25, live.RatePerSec);
+        File.AppendAllLines(Records, Enumerable.Range(0, 100).Select(_ => Rec("written")));
+        live.Now = () => TimeSpan.FromSeconds(5);
+        await live.PollAsync();
+        Assert.Equal(40, live.RatePerSec);
+    }
+
     [Fact]
     public async Task OnlyWriteAndError_FiltersAndIsReversible()
     {
