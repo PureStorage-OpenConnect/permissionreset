@@ -333,9 +333,9 @@ reopens the same connection and path.
 
 ## 7. Screens
 
-There are 5 screens, plus the shell around them. A clickable mockup of all 5 exists as a design
-canvas. The wireframes below are the authority for layout; the
-mockup is the authority for look.
+There are 5 screens, plus the shell around them. A clickable mockup of all 5 was made in a design session
+outside this repository. The wireframes below are the authority for layout; the look is in
+section 12.
 
 ### 7.0 Shell
 
@@ -652,13 +652,13 @@ before the measurement.
 ### 7.7 The next console version (G-1.1)
 
 Status: **built, qualification pending** (the design below is what shipped, with the deviations in the list that follows it). A UX review of the built console (`main` at `626f76a`, PRs #110 and #112)
-on 2026-12-01 found 12 gaps against this plan. The design canvas has 4 "Next" boards that close
-them. The scope stays as built: DACL only, the Windows session
+on 2026-12-01 found 12 gaps against this plan. The 4 "Next" sections below close them; their wireframes
+came from a design session outside this repository, and the text here is the whole spec. The scope stays as built: DACL only, the Windows session
 identity, no Connect, no ACL editor, no in-process descriptor reads.
 
-Gaps found, with the board that closes each:
+Gaps found, with the section below that closes each:
 
-| # | Gap in the built console | Where it is | Board |
+| # | Gap in the built console | Where it is | Section |
 |---|---|---|---|
 | 1 | After **Make spec** the operator sees only the spec path and the commands, not what the spec does | `ExploreView.xaml`, right column | Next 2 |
 | 2 | No results view. Apply is approved from a text summary and the last 500 records, with 2 filters | `MainWindow.xaml`, `LIVE RECORDS (last 500)` | Next 4 |
@@ -669,8 +669,8 @@ Gaps found, with the board that closes each:
 | 7 | The left rail holds the inputs, 4 step cards, 5 run-control buttons, the leave warning and the run list | `MainWindow.xaml`, left rail | Next 3 |
 | 8 | Every stop is a kill, also for `check`, which supports a clean stop through the STOP file | `ToolRunner.cs`, `Kill(entireProcessTree)` | Next 3 |
 | 9 | "0 objects 0 per second" before a run; fixed-height grids inside a scrolling column (2 levels of scroll) | `MainWindow.xaml`, right column | Next 3 |
-| 10 | Text explains the mechanism ("build-spec --smb-plan turns the spec into a plan…") and points at screen positions ("bottom right") | step captions, notes | all |
-| 11 | `ThemeMode="Light"` is forced; colors are fixed, so high contrast is not followed | `App.xaml` | note on the canvas |
+| 10 | Text explains the mechanism ("build-spec --smb-plan turns the spec into a plan…") and points at screen positions ("bottom right") | step captions, notes | all sections |
+| 11 | `ThemeMode="Light"` is forced; colors are fixed, so high contrast is not followed | `App.xaml` | none (a note only) |
 | 12 | "Restart as administrator" is at the bottom of the rail; the "not elevated" banner has no action | `MainWindow.xaml` | Next 3 |
 
 #### Next 1 — Copy permissions from
@@ -751,7 +751,7 @@ Shown after **Preview Spec**, before any run:
 - Never point at a screen position. Name the control or the tab.
 - Sentence-case labels; title-case buttons of 15 characters or fewer; no all caps.
 
-#### As built, and where it differs from the boards
+#### As built, and where it differs from the design
 
 - **Tree.** Icons are plain geometry. The badge is the stored form plus "audited" when the SACL was read
   and has entries. "Hide objects that only inherit" hides files, never folders, and only those already
@@ -1063,27 +1063,29 @@ done, qualification pending" until it passes.
 Status: **design only.** A review of the built console (`main` at `0609ea9`, after #121 and #122) on
 2026-12-07 found that the operator's attention goes to the wrong places. Some text is terse and technical,
 other text describes in sentences what a table or a list shows better, the Preview/Run tab has 3 nested
-scroll regions, and an apply gate (the NFS order tick) is easy to miss. The design canvas has 5 "Fix"
-boards. The scope does not change: the same steps, the same gates, the same CLI calls, no new write.
+scroll regions, and an apply gate (the NFS order tick) is easy to miss. Five fixes, 7.9.1 to 7.9.5 below,
+close the findings. Their wireframes came from a design session outside this repository; the text here is
+the whole spec, and nothing in it depends on those wireframes. The scope does not change: the same steps, the
+same gates, the same CLI calls, no new write. File and line references are to `main` at `0609ea9`.
 
-Findings, with the board that fixes each:
+Findings, with the fix (subsection of this section) that closes each:
 
-| # | Finding | Where it is | Board |
+| # | Finding | Where it is | Fix |
 |---|---|---|---|
-| 1 | The Preview/Run right column has 3 scroll regions: `RunTopScroll` (capped at the pane height minus 300 px), the plan cards (up to 360 px, open by default) inside it, and the details grid below it. At 1360×840 the top region is about 290 px, which the header and the stepper fill | `MainWindow.xaml:171`, `:318`, `:408`; `MainWindow.xaml.cs:49` | Fix 1 + 3 |
-| 2 | A WPF `ScrollViewer` handles every mouse-wheel event, also at its end, and does not pass it to its parent. With the pointer over the plan cards, the wheel moves the cards and not the page. Results has the same problem with its grid and the Raw record box | WPF default | Fix 1 + 3 |
-| 3 | The audit gate card with the NFS order tick is about 700 px down, after the plan cards and the tiles, inside the capped region | `MainWindow.xaml:369`, `:390` | Fix 2 |
-| 4 | The apply bar shows 1 blocked reason at a time, and the reason can name a control on another tab or out of view | `MainViewModel.cs:210` | Fix 2 |
-| 5 | The run state is in 7 places (header chip, privilege chip, probe chip, stepper chips and notes, tiles, the Validation card, the apply bar). The next action is split between the header button ("Review results"), the step "Review and apply" and the apply bar | `MainWindow.xaml`, `MainViewModel.RunView.cs` | Fix 1 + 3 |
-| 6 | The leave warning appears in the left rail, but New run is now in **More** in the header; the window grows itself to show the run list or the warning | `MainWindow.xaml:123`, `MainWindow.xaml.cs:90` (`FitRail`) | Fix 1 + 3 |
-| 7 | Terse or technical labels: "Wanted form", "Audit bypass: not proven yet", "Valid" and "Differs", "Every NFS acl: run…", "Force the root's audit entries to protected"; the Latest changes grid is all in the mono font | step lines, chips, `MainViewModel.Sacl.cs` | Fix 4 |
-| 8 | Sentences where a table or a list fits: one sentence per plan entry, "X is written as Y", the target reading ("This is a hint, not proof."), the gate as 1 sentence at a time, 2 or 3 caption lines under a field | `PlanPreview`, `ExploreView.xaml`, `MainViewModel.Sacl.cs` | Fix 4 |
-| 9 | In Explore each result pushes the next action down: after Preview spec, the cards push **Check target** out of view; the spec preview is in the 390 px column and not in the wide pane | `ExploreView.xaml:166`, `:280` | Fix 5 |
-| 10 | At the 1100 px minimum width the Results table gets about 300 px (fixed 260 px filters, 540 px detail), with no splitter | `MainWindow.xaml:458` | Fix 6 |
+| 1 | The Preview/Run right column has 3 scroll regions: `RunTopScroll` (capped at the pane height minus 300 px), the plan cards (up to 360 px, open by default) inside it, and the details grid below it. At about 1350×840 the top region is about 290 px, which the header and the stepper fill | `MainWindow.xaml` (`RunTopScroll`, the plan cards, the details grid); `MainWindow.xaml.cs` (`RunRight_SizeChanged`) | 7.9.1 |
+| 2 | A WPF `ScrollViewer` handles every mouse-wheel event, also at its end, and does not pass it to its parent. With the pointer over the plan cards, the wheel moves the cards and not the page. Results has the same problem with its grid and the Raw record box | WPF default | 7.9.1 |
+| 3 | The audit gate card with the NFS order tick is about 700 px down, after the plan cards and the tiles, inside the capped region | `MainWindow.xaml:369`, `:390` | 7.9.2 |
+| 4 | The apply bar shows 1 blocked reason at a time, and the reason can name a control on another tab or out of view | `MainViewModel.cs:210` | 7.9.2 |
+| 5 | The run state is in 7 places (header chip, privilege chip, probe chip, stepper chips and notes, tiles, the Validation card, the apply bar). The next action is split between the header button ("Review results"), the step "Review and apply" and the apply bar | `MainWindow.xaml`, `MainViewModel.RunView.cs` | 7.9.1 |
+| 6 | The leave warning appears in the left rail, but New run is now in **More** in the header; the window grows itself to show the run list or the warning | `MainWindow.xaml:123`, `MainWindow.xaml.cs:90` (`FitRail`) | 7.9.1 |
+| 7 | Terse or technical labels: "Wanted form", "Audit bypass: not proven yet", "Valid" and "Differs", "Every NFS acl: run…", "Force the root's audit entries to protected"; the Latest changes grid is all in the mono font | step lines, chips, `MainViewModel.Sacl.cs` | 7.9.3 |
+| 8 | Sentences where a table or a list fits: one sentence per plan entry, "X is written as Y", the target reading ("This is a hint, not proof."), the gate as 1 sentence at a time, 2 or 3 caption lines under a field | `PlanPreview`, `ExploreView.xaml`, `MainViewModel.Sacl.cs` | 7.9.3 |
+| 9 | In Explore each result pushes the next action down: after Preview spec, the cards push **Check target** out of view; the spec preview is in the 390 px column and not in the wide pane | `ExploreView.xaml:166`, `:280` | 7.9.4 |
+| 10 | At the 1100 px minimum width the Results table gets about 300 px (fixed 260 px filters, 540 px detail), with no splitter | `MainWindow.xaml:458` | 7.9.5 |
 
-The pixel figures are estimates from the XAML at the default window size, not measured on the VM.
+The pixel figures are estimates from the XAML at the default window size, not measured on a running console. Window sizes in this section are approximate.
 
-**Fix 1 + 3: Preview/Run, one scroll region, one next action.**
+#### 7.9.1 Preview/Run: one scroll region and one next action
 
 - No left rail. The inputs are fixed after the plan, so they are one line in the run header (root, spec,
   workers, probe folder). Before the plan they are a form in the same place.
@@ -1100,7 +1102,7 @@ The pixel figures are estimates from the XAML at the default window size, not me
 - **All runs** and the leave warning are dialogs. The window never resizes itself; `FitRail` and
   `WindowFit` go.
 
-**Fix 2: the apply checklist.**
+#### 7.9.2 The apply checklist
 
 - The apply bar opens upward into "Before apply · N of 7 done". It pushes the tab content up and does not
   cover it, so it works from every tab.
@@ -1113,7 +1115,7 @@ The pixel figures are estimates from the XAML at the default window size, not me
 - `ApplyBlockedReason` stays the one source of truth for `CanApply`; the checklist reads the same tests one
   by one, so the order of the tests does not hide a later one.
 
-**Fix 4: plain labels; tables and lists over sentences.**
+#### 7.9.3 Plain labels; tables and lists over sentences
 
 - A label is 1 to 4 plain words. Detail goes in one caption line or an ⓘ tooltip, never 3 lines.
 - A plan rule is a heading ("Rule 1 · Folders", the `match.path`), one line ("Own entries: replaced ·
@@ -1125,14 +1127,14 @@ The pixel figures are estimates from the XAML at the default window size, not me
   protected" → "Root: block inherited audit entries"; the privilege chip → "Audit privilege: on".
 - The mono font is for paths and commands only.
 
-**Fix 5: Explore in 3 sections with a fixed footer.**
+#### 7.9.4 Explore in 3 sections with a fixed footer
 
 - The right column has 3 numbered sections: Sources, Preview, Target. A finished section shows ✓ and a
   one-line summary ("2 rules · 3 accounts · 0 problems").
 - **Check target** and **Use in run** are in a footer that does not scroll.
 - The spec preview opens in the wide middle pane, as a tab beside "Selected object".
 
-**Fix 6: Results.**
+#### 7.9.5 Results
 
 - The filters are a toolbar above the table: path contains, outcome toggles with counts, Part, Group by
   folder, Export CSV, Open folder.
@@ -1150,7 +1152,7 @@ The pixel figures are estimates from the XAML at the default window size, not me
 #### Qualification
 
 G-1.2 changes no CLI call and no gate. The lab run of 7.8 can cover it if it runs on the G-1.2 build; else it
-needs one console run of a schema 3 plan with the apply checklist, at 1360×840 and at 1100×640.
+needs one console run of a schema 3 plan with the apply checklist, at about 1350×840 and at 1100×640.
 
 ## 8. Spec files and the pipeline
 
