@@ -14,6 +14,10 @@ public sealed record GateRow(string Key, string Value, bool Done, string Reason,
     public bool HasTarget => Control == GateControl.Target;
     public bool HasOrder => Control == GateControl.Order;
     public bool HasRoot => Control == GateControl.Root;
+    // An open row with no control of its own says what to do about it.
+    public string Hint => Control == GateControl.None ? Reason : "";
+    // The word the summary line uses for a done gate.
+    public string Short => Key switch { "Writes found" => "writes", "Audit-safe write" => "audit-safe", _ => Key.ToLowerInvariant() == "nfs order" ? "NFS order" : Key.ToLowerInvariant() };
 }
 
 // G-1.2, 7.9.2: the apply checklist. Every gate is one row, all at once. ApplyBlockedReason is the first row
@@ -48,10 +52,6 @@ public sealed partial class MainViewModel
             rows.Add(new GateRow("Writes found", CheckResult is null ? "Not known yet" : $"{writes:N0}", CheckResult is not null && writes > 0,
                 "Nothing to write: every object is already right or follows a parent's write."));
 
-            var applyOpen = apply.State is not (StepState.Succeeded or StepState.Failed or StepState.Stopped);
-            rows.Add(new GateRow("Apply", apply.State switch { StepState.Succeeded => "Finished", StepState.Failed or StepState.Stopped => "Did not finish", _ => "Not started" }, applyOpen,
-                apply.State is StepState.Succeeded ? "The apply finished. Run the validation, or start a new run." : "The apply did not finish. Resume it, or start a new run."));
-
             if (IsSaclPlan)
             {
                 rows.Add(new GateRow("Audit-safe write", ProbeKind == ProbeKind.Proven ? "Proven by this check" : "Not proven", ProbeKind == ProbeKind.Proven,
@@ -74,6 +74,10 @@ public sealed partial class MainViewModel
         }
     }
 
+    // The apply is the button, not a row. Once it has started (finished, failed or stopped), a second start is refused,
+    // and the next action is the validation, or the resume: the checklist is gone.
+    public bool ApplyStarted => Step(StepKind.Apply).State is StepState.Succeeded or StepState.Failed or StepState.Stopped;
+
     public int GatesDone => ApplyGates.Count(r => r.Done);
     public int GatesTotal => ApplyGates.Count;
     public int GatesLeft => GatesTotal - GatesDone;
@@ -81,18 +85,47 @@ public sealed partial class MainViewModel
     public string ChecklistTitle => $"Before apply · {GatesDone} of {GatesTotal} done";
     public string ApplyButtonText => GatesLeft == 0 ? "Apply…" : $"Apply ({GatesLeft} left)";
     public string ChecklistToggleText => ChecklistOpen ? "Hide checklist" : "Show checklist";
-    public bool ShowChecklist => HasApplyBar && ChecklistOpen;
+    public bool ShowChecklist => HasApplyBar && ChecklistOpen && !IsBusy && !ApplyStarted;
+    public bool ChecklistClosed => HasApplyBar && !ShowChecklist;
+    // The bar repeats the first open gate only when the checklist, which lists it, is closed.
+    public string BarReason => ShowChecklist ? "" : ApplyBlockedReason;
+
+    // 7.9.2: a done gate is a word in one summary line, an open gate is a full row.
+    public IReadOnlyList<GateRow> OpenGates => ApplyGates.Where(g => !g.Done).ToList();
+    public string DoneSummary
+    {
+        get
+        {
+            var done = ApplyGates.Where(g => g.Done).Select(g => g.Short).ToList();
+            return done.Count == 0 ? "" : $"{done.Count} done: {string.Join(", ", done)}";
+        }
+    }
+    public bool HasDoneSummary => DoneSummary.Length > 0;
+
+    // The checklist closes while a step runs and after the apply, and opens again only when an open gate needs the
+    // operator (a choice or a tick or the root name); the operator can still toggle it by hand.
+    bool wasQuiet = true;
+    void AutoChecklist()
+    {
+        var quiet = !IsBusy && !ApplyStarted;
+        if (!quiet) ChecklistOpen = false;
+        else if (!wasQuiet) ChecklistOpen = ApplyGates.Any(g => !g.Done && g.Control != GateControl.None);
+        wasQuiet = quiet;
+    }
 
     partial void OnChecklistOpenChanged(bool value)
     {
         OnPropertyChanged(nameof(ChecklistToggleText));
         OnPropertyChanged(nameof(ShowChecklist));
+        OnPropertyChanged(nameof(ChecklistClosed));
+        OnPropertyChanged(nameof(BarReason));
     }
 
     void NotifyGates()
     {
         foreach (var n in new[] { nameof(ApplyGates), nameof(GatesDone), nameof(GatesTotal), nameof(GatesLeft), nameof(ChecklistTitle),
-                     nameof(ApplyButtonText), nameof(ShowChecklist) })
+                     nameof(ApplyButtonText), nameof(ShowChecklist), nameof(ChecklistClosed), nameof(BarReason), nameof(OpenGates), nameof(DoneSummary), nameof(HasDoneSummary), nameof(ApplyStarted) })
             OnPropertyChanged(n);
+        AutoChecklist();
     }
 }

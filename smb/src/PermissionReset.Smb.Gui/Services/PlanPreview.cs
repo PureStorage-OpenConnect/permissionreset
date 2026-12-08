@@ -24,7 +24,9 @@ public sealed record PlanPreview(
     PlanRuleCard Default,
     string Excludes,
     string NotInPlan,
-    string Order)
+    string Order,
+    int ExcludeCount = 0,
+    bool HasAuditRules = false)
 {
     public bool HasExcludes => Excludes.Length > 0;
 
@@ -45,7 +47,8 @@ public sealed record PlanPreview(
                 : "Audit entries, owner and group, and whether an object blocks inheritance. Objects keep what they have for these.",
             plan.Rules.Count == 0
                 ? "No rule: every object gets the default."
-                : "A rule applies to the objects it matches. The first rule that matches an object wins; the default is for objects no rule matches.");
+                : "A rule applies to the objects it matches. The first rule that matches an object wins; the default is for objects no rule matches.",
+            plan.Exclude.Base.Count + plan.Exclude.Path.Count, saclPlan);
     }
 
     static PlanRuleCard Card(PlanRule r, bool saclPlan, Func<string, string?> name, bool isDefault)

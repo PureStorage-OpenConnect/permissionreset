@@ -1104,14 +1104,22 @@ The pixel figures are estimates from the XAML at the default window size, not me
 
 #### 7.9.2 The apply checklist
 
-- The apply bar opens upward into "Before apply · N of 8 done". It pushes the tab content up and does not
-  cover it, so it works from every tab.
-- Every gate is one row, all at once: the check finished with exit 0, the errors, the writes found, the apply not already started or half done, the
-  audit-safe write, the target type, the NFS order, the root name. A done row is one line with a key and
-  a value. An open row holds its own control: the target type choice, the FlashBlade tick, the NFS order
-  tick, the root-name field.
+- The apply bar opens upward into "Before apply · N of M done" (M is 7 for a schema 3 plan and 4 for a
+  schema 2 plan; see the gates below). It pushes the tab content up and does not cover it, so it works from
+  every tab.
+- Every gate is checked, all at once: the check finished with exit 0, the errors, the writes found, the
+  audit-safe write, the target type, the NFS order, the root name. The apply is **not** a row: it is the
+  button. Once the apply has started, the checklist is gone and the next action is the validation.
+- A done gate does not take a line of its own. The checklist shows one summary line for all of them ("6 done:
+  check, errors, writes, audit-safe, target type, root name") and a full row only for each open gate. An open
+  row holds its own control: the target type choice, the FlashBlade tick, the NFS order tick, the root-name
+  field. With nothing open the checklist is the summary line alone.
+- The checklist closes by itself while a check, an apply or a validation runs, and after the apply. It opens
+  again only when a gate needs the user's action. The operator can still open and close it by hand.
+- The target-type explanation (what the CLI read, and that it is a hint) is one line or a tooltip, never 2
+  lines.
 - The button says how many are left ("Apply (2 left)"). The closed bar says the same in one line.
-- The audit gate card leaves the Run tab. A schema 2 plan shows 5 rows.
+- The audit gate card leaves the Run tab.
 - `ApplyBlockedReason` stays the one source of truth for `CanApply`; the checklist reads the same tests one
   by one, so the order of the tests does not hide a later one.
 

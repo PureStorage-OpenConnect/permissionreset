@@ -87,10 +87,9 @@ flow: **All runs** (under **More** in the run header) opens it. It shows every f
 **New run** and **Open run** ask first when the window holds a run that is not finished: a stopped
 step, a failed apply or validation, or an apply nobody has validated. The warning names the run folder
 and what is left. **Leave this run** goes on; **Stay here** changes nothing. Neither touches the old
-run's folder, which stays under Earlier runs and can be opened again. The warning appears under the
-Run control buttons, next to the button that raised it. When the list or the warning does not fit
-the left rail, the window grows to show it (down, then up, to the edge of the work area) and the rail
-scrolls past that; closing the list gives the height back unless the window was resized meanwhile.
+run's folder, which stays under All runs and can be opened again. The warning and the list of all runs are
+dialogs (G-1.2, 7.9.1); the window never resizes itself and the Run page has no left rail: the inputs are a
+form before the plan and one line after it.
 Both are disabled while a process is
 running or followed: force stop or wait first.
 

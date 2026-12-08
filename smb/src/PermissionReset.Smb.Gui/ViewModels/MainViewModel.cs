@@ -208,7 +208,9 @@ public sealed partial class MainViewModel : ObservableObject
     // ran to the end with exit 0 and no errors, it found something to write, an apply is not
     // already half done, a schema 3 plan's audit gates are met, and the operator typed the name of the root.
     // It is the first gate of the checklist (MainViewModel.Gates.cs) that is not done, and the source of CanApply.
-    public string ApplyBlockedReason => ApplyGates.FirstOrDefault(g => !g.Done)?.Reason ?? "";
+    public string ApplyBlockedReason => ApplyStarted
+        ? (Step(StepKind.Apply).State == StepState.Succeeded ? "The apply finished. Run the validation, or start a new run." : "The apply did not finish. Resume it, or start a new run.")
+        : ApplyGates.FirstOrDefault(g => !g.Done)?.Reason ?? "";
 
     void NotifyCommands()
     {

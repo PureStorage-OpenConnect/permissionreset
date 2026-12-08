@@ -150,35 +150,35 @@ public class MainWindowSmokeTests
         await rig.WithCheckAsync();
         var texts = Render(rig.Vm, 1, out var buttons);
         Assert.Contains(texts, t => t.EndsWith("Review and apply"));
+        Assert.DoesNotContain(buttons, b => b.Content == "Review results");       // after a clean check the apply bar is the next action (7.9.1)
         Assert.Contains("3 would write · 0 errors", texts);
         Assert.Contains("Ready to review", texts);
         Assert.Contains("Would write", texts);                                // an outcome tile, in plain words
-        Assert.Contains(buttons, b => b.Content == "Review results");         // the one primary action
         Assert.DoesNotContain(texts, t => t.StartsWith("build-spec --smb-plan turns"));    // the mechanism is not in the copy
         var runAsAdmin = buttons.Single(b => b.Content == "Run as Admin");
         _ = runAsAdmin;                                                       // its banner is collapsed through its parent
     }
 
-    // A short window: what sits above the details panel scrolls, and Latest changes, Log and Commands keep a readable height.
+    // 7.9.1: no scroll region around the header and the band; the details panel takes the height that is left.
     [Theory]
-    [InlineData(640)]
+    [InlineData(720)]
     [InlineData(840)]
-    public async Task TheRunTab_InAShortWindow_KeepsTheDetailsPanelReadable_AndScrollsTheRest(double height)
+    public async Task TheRunTab_HasNoTopScrollRegion_AndTheDetailsPanelTakesTheRest(double height)
     {
         using var rig = new Rig(elevated: true);
         await rig.WithCheckAsync();
-        var (details, top) = Sta.Run(() =>
+        var (details, hasTopScroll, rail) = Sta.Run(() =>
         {
             rig.Vm.SelectedTab = 1;
             var w = new MainWindow(rig.Vm);
             var root = (FrameworkElement)w.Content;
             Sta.Layout(root, 1350, height);
             var tabs = Sta.Descendants<TabControl>(root).Single(t => System.Windows.Automation.AutomationProperties.GetName(t) == "Details");
-            var scroll = Sta.Descendants<ScrollViewer>(root).Single(s => s.Name == "RunTopScroll");
-            return (tabs.ActualHeight, scroll.ActualHeight);
+            return (tabs.ActualHeight, Sta.Descendants<ScrollViewer>(root).Any(s => s.Name is "RunTopScroll" or "RailScroll"), Sta.Descendants<FrameworkElement>(root).Any(e => e.Name == "RunsPanel" || e.Name == "LeavePanel"));
         });
-        Assert.True(details >= MainWindow.DetailsMinHeight, $"details panel is {details} px");
-        Assert.True(top > 0);
+        Assert.False(hasTopScroll);
+        Assert.False(rail);
+        Assert.True(details >= (height < 800 ? 100 : 200), $"details panel is {details} px at {height}");
     }
 
     [Fact]
@@ -229,17 +229,17 @@ public class MainWindowSmokeTests
         Assert.True(rig.Vm.CanApply);                                      // the same gate as before: the last part of the root
         var texts = Render(rig.Vm, tab, out var buttons);
         Assert.Contains("Apply 3 writes to " + rig.DataRoot, texts);
-        Assert.Contains("Type the name of the root to confirm", texts);                  // the root-name row of the checklist
+        Assert.Contains(texts, t => t.StartsWith("✓ 4 done: check, errors, writes, root name"));   // the done gates are one summary line
         Assert.Contains(buttons, b => b.Content == "Apply…" && b.Vis == System.Windows.Visibility.Visible);   // no gate left
     }
 
-    // A schema 2 plan has no audit gates: 5 rows, and the same agreement with ApplyBlockedReason.
+    // A schema 2 plan has no audit gates: 4 rows, and the same agreement with ApplyBlockedReason.
     [Fact]
     public async Task TheChecklistOfASchema2Plan_HasNoAuditRows()
     {
         using var rig = new Rig();
         await rig.WithCheckAsync();
-        Assert.Equal(["Check", "Errors", "Writes found", "Apply", "Root name"], rig.Vm.ApplyGates.Select(g => g.Key).ToArray());
+        Assert.Equal(["Check", "Errors", "Writes found", "Root name"], rig.Vm.ApplyGates.Select(g => g.Key).ToArray());
         Assert.Equal("Apply (1 left)", rig.Vm.ApplyButtonText);
         Assert.Equal(rig.Vm.ApplyGates.First(g => !g.Done).Reason, rig.Vm.ApplyBlockedReason);
         rig.Vm.ConfirmText = rig.Vm.ConfirmationPhrase;

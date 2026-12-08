@@ -21,9 +21,8 @@ public class RunViewTests : IDisposable
         await Vm.PrimaryCommand.ExecuteAsync(null);
         Assert.Equal("Run check", Vm.PrimaryLabel);
         await Vm.PrimaryCommand.ExecuteAsync(null);
-        Assert.Equal("Review results", Vm.PrimaryLabel);
-        await Vm.PrimaryCommand.ExecuteAsync(null);
-        Assert.Equal(2, Vm.SelectedTab);                                    // review opens Results, it does not apply
+        Assert.Equal(PrimaryActionKind.None, Vm.PrimaryKind);                // after a clean check the apply bar is the next action: no header button
+        Assert.False(Vm.HasPrimary);
 
         Vm.ConfirmText = rig.DataRoot.Split('\\', '/').Last();
         await Vm.ApplyAsync();                                              // apply, then the automatic validation

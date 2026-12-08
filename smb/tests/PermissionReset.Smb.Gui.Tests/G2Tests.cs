@@ -379,10 +379,10 @@ public class SaclRunTests
             Assert.Equal(rig.Vm.CanApply, rows.All(g => g.Done));
             Assert.Equal(rows.Count(g => !g.Done), rig.Vm.GatesLeft);
         }
-        Assert.Equal(["Check", "Errors", "Writes found", "Apply", "Audit-safe write", "Target type", "NFS order", "Root name"], rig.Vm.ApplyGates.Select(g => g.Key).ToArray());
+        Assert.Equal(["Check", "Errors", "Writes found", "Audit-safe write", "Target type", "NFS order", "Root name"], rig.Vm.ApplyGates.Select(g => g.Key).ToArray());
         Assert.Equal(["NFS order", "Root name"], rig.Vm.ApplyGates.Where(g => !g.Done).Select(g => g.Key).ToArray());   // a later gate is not hidden by an earlier one
         Assert.Equal("Apply (2 left)", rig.Vm.ApplyButtonText);
-        Assert.Equal("Before apply · 6 of 8 done", rig.Vm.ChecklistTitle);
+        Assert.Equal("Before apply · 5 of 7 done", rig.Vm.ChecklistTitle);
         Agree();
         rig.Vm.OrderAcknowledged = true; Agree();
         Assert.Equal("Apply (1 left)", rig.Vm.ApplyButtonText);

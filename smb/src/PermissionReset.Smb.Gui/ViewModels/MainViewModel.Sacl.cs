@@ -192,7 +192,7 @@ public sealed partial class MainViewModel
     {
         foreach (var n in new[] { nameof(IsSaclPlan), nameof(CanEditSaclOptions), nameof(ProbeLocation), nameof(ProbeKind), nameof(ProbeText), nameof(ProbeTooltip),
                      nameof(EffectiveTarget), nameof(HasSaclGate), nameof(TargetNeedsChoice), nameof(ShowFlashBladeWarning), nameof(TargetReadingText),
-                     nameof(TargetChoiceNote), nameof(ApplyBarNotes), nameof(PlanCards) })
+                     nameof(TargetChoiceNote), nameof(ApplyBarNotes), nameof(PlanCards), nameof(InputsLine), nameof(PlanOneLine), nameof(ShowDetails) })
             OnPropertyChanged(n);
     }
 }
