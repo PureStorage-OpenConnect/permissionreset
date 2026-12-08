@@ -191,6 +191,7 @@ public class PlanCardsRunTests
         Assert.Equal(StepState.Pending, rig.Vm.Step(StepKind.Check).State);
         var cards = rig.Vm.PlanCards!;
         Assert.Equal("Folders whose name matches \"audit*\".", Assert.Single(cards.Rules).Scope);
+        Assert.Equal("1 rule · valid", rig.Vm.Step(StepKind.Plan).Line);                 // 7.9.3: how many rules, in plain words
         rig.Vm.NewRun();
         Assert.Null(rig.Vm.PlanCards);
     }

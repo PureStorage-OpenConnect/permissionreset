@@ -147,6 +147,14 @@ public sealed partial class MainViewModel
     }
 
     // One line of state per step, in plain words (Next 3).
+    // "3 rules · valid": how many rules the plan has, from Core's Plan; plain "Valid" when the cards are not built.
+    string PlanLine()
+    {
+        if (PlanCards is not { } cards) return "Valid";
+        var n = cards.Rules.Count;
+        return string.Create(CultureInfo.InvariantCulture, $"{n} {(n == 1 ? "rule" : "rules")} · valid");
+    }
+
     void RefreshStepper()
     {
         string Line(StepKind kind) => kind switch
@@ -155,7 +163,7 @@ public sealed partial class MainViewModel
             {
                 StepState.Pending => "Not built",
                 StepState.Running => "Building…",
-                StepState.Succeeded => "Valid",
+                StepState.Succeeded => PlanLine(),
                 _ => "Refused",
             },
             StepKind.Check => Step(kind).State switch
@@ -181,7 +189,7 @@ public sealed partial class MainViewModel
                 StepState.Running => IsSaclPlan ? $"Reading, and a temporary probe in {ProbeLocation}" : "Reading only",
                 StepState.Succeeded => "Agrees with the plan",
                 StepState.Stopped => "Paused",
-                _ => "Differs",
+                _ => validateDiffer > 0 ? string.Create(CultureInfo.InvariantCulture, $"{validateDiffer:N0} {(validateDiffer == 1 ? "object differs" : "objects differ")}") : "Differs",
             },
         };
         foreach (var s in Steps) s.Line = Line(s.Kind);

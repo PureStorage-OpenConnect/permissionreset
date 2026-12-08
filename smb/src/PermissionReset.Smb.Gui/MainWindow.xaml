@@ -110,8 +110,8 @@
                        IsEnabled="{Binding CanEditSaclOptions}" AutomationProperties.Name="Probe folder"/>
               <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
                          Text="Empty means the root. The check creates and removes one temporary object here to prove the audit bypass. The folder must exist and be on the same volume as the root."/>
-              <CheckBox Content="Force the root's audit entries to protected" IsChecked="{Binding ForceRootSaclProtected}" Margin="0,10,0,0"
-                        IsEnabled="{Binding CanEditSaclOptions}" AutomationProperties.Name="Force the root's audit entries to protected"/>
+              <CheckBox Content="Root: block inherited audit entries" IsChecked="{Binding ForceRootSaclProtected}" Margin="0,10,0,0"
+                        IsEnabled="{Binding CanEditSaclOptions}" AutomationProperties.Name="Root: block inherited audit entries"/>
               <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
                          Text="Off by default: the plan's own rule decides. Fixed after the first check."/>
             </StackPanel>
@@ -387,13 +387,15 @@
               </StackPanel>
               <DataGrid x:Name="Records" ItemsSource="{Binding Live.Rows}" AutoGenerateColumns="False" IsReadOnly="True"
                         HeadersVisibility="Column" GridLinesVisibility="Horizontal" CanUserAddRows="False" SelectionMode="Single"
-                        EnableRowVirtualization="True" FontFamily="{StaticResource Font.Mono}" FontSize="14"
+                        EnableRowVirtualization="True" FontSize="14"
                         BorderBrush="{StaticResource Border.Default}" Background="{StaticResource Surface.Content}"
                         AutomationProperties.Name="Latest changes">
                 <DataGrid.Columns>
                   <DataGridTextColumn Header="Result" Binding="{Binding Outcome}" Width="90"/>
-                  <DataGridTextColumn Header="Path" Binding="{Binding Path}" Width="*"/>
-                  <DataGridTextColumn Header="Wanted form" Binding="{Binding Form}" Width="170"/>
+                  <DataGridTextColumn Header="Path" Binding="{Binding Path}" Width="*">
+                    <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="FontFamily" Value="{StaticResource Font.Mono}"/></Style></DataGridTextColumn.ElementStyle>
+                  </DataGridTextColumn>
+                  <DataGridTextColumn Header="Expected state" Binding="{Binding Form}" Width="170"/>
                   <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="*"/>
                 </DataGrid.Columns>
               </DataGrid>
@@ -474,7 +476,7 @@
         <DataGrid.Columns>
           <DataGridTextColumn Header="Result" Binding="{Binding Outcome}" Width="100" SortMemberPath="result"/>
           <DataGridTextColumn Header="Path" Binding="{Binding Path}" Width="*" SortMemberPath="path"/>
-          <DataGridTextColumn Header="Wanted form" Binding="{Binding Form}" Width="170" CanUserSort="False"/>
+          <DataGridTextColumn Header="Expected state" Binding="{Binding Form}" Width="170" CanUserSort="False"/>
         </DataGrid.Columns>
       </DataGrid>
 

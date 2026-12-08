@@ -64,7 +64,7 @@ public sealed partial class MainViewModel
                     target is null ? "Choose what this target is: FlashArray or FlashBlade." : "Tick that you accept SACL writes on FlashBlade are not qualified.", GateControl.Target));
 
                 rows.Add(new GateRow("NFS order", OrderAcknowledged ? "Confirmed" : "Not confirmed", OrderAcknowledged,
-                    "Confirm that every NFS acl: run on this tree is finished.", GateControl.Order));
+                    "Confirm that no NFS permission reset runs on this tree after this.", GateControl.Order));
             }
 
             var phrase = ConfirmationPhrase;

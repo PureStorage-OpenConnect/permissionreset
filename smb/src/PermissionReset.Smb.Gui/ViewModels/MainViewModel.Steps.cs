@@ -145,9 +145,12 @@ public sealed partial class MainViewModel
         FinishValidate(step);
     }
 
+    long validateDiffer;       // the objects a failed validation says still differ from the plan, from the CLI's own counts
+
     void FinishValidate(StepViewModel step)
     {
         var result = ReadResult(validatePaths!.Dir);
+        validateDiffer = result?.Write ?? 0;
         if (step.State == StepState.Succeeded)
         {
             ValidateVerdict = ValidatePassText;

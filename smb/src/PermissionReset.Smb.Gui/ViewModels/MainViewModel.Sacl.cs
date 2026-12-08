@@ -49,9 +49,9 @@ public sealed partial class MainViewModel
 
     public string ProbeText => ProbeKind switch
     {
-        ProbeKind.Proven => "Audit bypass: proven by this check",
-        ProbeKind.Failed => $"Audit bypass: failed. {(probe is { Detail.Length: > 0 } ? probe.Detail : probeFailure)}".TrimEnd(),
-        _ => "Audit bypass: not proven yet",
+        ProbeKind.Proven => "Audit-safe write: proven",
+        ProbeKind.Failed => $"Audit-safe write: failed. {(probe is { Detail.Length: > 0 } ? probe.Detail : probeFailure)}".TrimEnd(),
+        _ => "Audit-safe write: not proven",
     };
 
     public string ProbeTooltip => ProbeKind switch
