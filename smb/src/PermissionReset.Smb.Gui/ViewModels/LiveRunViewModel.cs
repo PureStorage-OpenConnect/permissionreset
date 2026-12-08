@@ -90,7 +90,7 @@ public sealed partial class LiveRunViewModel : ObservableObject
         NowIn = "";
         Progress = null;
         ProgressText = "";
-        TallySource = stateDir is not null ? "counts from status.json" : recordsPath is not null ? "live tally counted from the records; the CLI's summary in the log is final" : "";
+        TallySource = stateDir is not null ? "" : recordsPath is not null ? "live tally counted from the records; the CLI's summary in the log is final" : "";
         foreach (var t in Tiles) t.Count = 0;
         clock.Restart();
         Elapsed = "0:00";

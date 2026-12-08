@@ -8,6 +8,7 @@ namespace PermissionReset.Smb.Gui.Services;
 // (the first rule that matches an object wins), then the default, then what the plan skips.
 public sealed record PlanRuleCard(
     string Label,
+    string Title,           // "Rule 1: all folders" (7.9.3), not the plan's "rule[0]"
     string Scope,
     string DaclHeading,
     IReadOnlyList<AceDescription> DaclEntries,
@@ -40,8 +41,8 @@ public sealed record PlanPreview(
                 if (a.Sid.Length > 0 && a.Principal.Length > 0) names[a.Sid] = a.Principal;
         string? Name(string sid) => names.TryGetValue(sid, out var n) ? n : null;
 
-        var rules = plan.Rules.Select(r => Card(r, saclPlan, Name, isDefault: false)).ToList();
-        return new PlanPreview(rules, Card(plan.Default, saclPlan, Name, isDefault: true), ExcludeText(plan.Exclude),
+        var rules = plan.Rules.Select((r, i) => Card(r, saclPlan, Name, isDefault: false, i + 1)).ToList();
+        return new PlanPreview(rules, Card(plan.Default, saclPlan, Name, isDefault: true, 0), ExcludeText(plan.Exclude),
             saclPlan
                 ? "Owner and group, and whether an object blocks inheritance. Objects keep what they have for these."
                 : "Audit entries, owner and group, and whether an object blocks inheritance. Objects keep what they have for these.",
@@ -51,7 +52,7 @@ public sealed record PlanPreview(
             plan.Exclude.Base.Count + plan.Exclude.Path.Count, saclPlan);
     }
 
-    static PlanRuleCard Card(PlanRule r, bool saclPlan, Func<string, string?> name, bool isDefault)
+    static PlanRuleCard Card(PlanRule r, bool saclPlan, Func<string, string?> name, bool isDefault, int number)
     {
         var isDir = !string.Equals(r.Match.Type, "file", StringComparison.OrdinalIgnoreCase);
         var scope = isDefault ? "Every object that no rule matches." : Scope(r.Match);
@@ -60,12 +61,12 @@ public sealed record PlanPreview(
         IReadOnlyList<AceDescription> dacl = [];
         if (r.HasAcl)
         {
-            daclHeading = "Sets these own access entries and keeps what the object inherits from its parent. Other own entries are removed:";
+            daclHeading = "Own entries: replaced · Inherited: kept";
             dacl = Describe(r.Dacl, isDir, name);
-            if (dacl.Count == 0) daclHeading = "Sets no own access entries and keeps what the object inherits from its parent. Every own entry is removed.";
+            if (dacl.Count == 0) daclHeading = "Own entries: removed · Inherited: kept";
         }
-        else if (r.KeepDacl) daclHeading = "Keeps each object's own access entries.";
-        else daclHeading = "Makes no change to access entries.";
+        else if (r.KeepDacl) daclHeading = "Own entries: kept";
+        else daclHeading = "Access entries: no change";
 
         string auditHeading = "";
         IReadOnlyList<AceDescription> audit = [];
@@ -75,12 +76,12 @@ public sealed record PlanPreview(
             {
                 audit = Describe(r.Sacl, isDir, name);
                 auditHeading = audit.Count == 0
-                    ? "Clears the object's own audit entries."
-                    : "Sets these own audit entries and keeps what the object inherits. Other own audit entries are removed:";
+                    ? "Own audit entries: cleared"
+                    : "Own audit entries: replaced · Inherited: kept";
             }
-            else auditHeading = "Keeps each object's own audit entries.";
+            else auditHeading = "Own audit entries: kept";
         }
-        return new PlanRuleCard(r.Label, scope, daclHeading, dacl, auditHeading, audit);
+        return new PlanRuleCard(r.Label, isDefault ? "Default: every other object" : $"Rule {number}: {Short(r.Match)}", scope, daclHeading, dacl, auditHeading, audit);
     }
 
     static IReadOnlyList<AceDescription> Describe(IReadOnlyList<PlanAce>? aces, bool isDir, Func<string, string?> name) =>
@@ -88,8 +89,27 @@ public sealed record PlanPreview(
         {
             var view = new AceView(a.WindowsType switch { 0 => "Allow", 1 => "Deny", 2 => "Audit", 3 => "Alarm", _ => "Other" },
                 (byte)a.WindowsType, a.WindowsFlags, AceView.DescribeFlags(a.WindowsFlags), a.WindowsMask, a.Sid, null);
-            return AceDescriber.DescribeAce(view, isDir, name);
+            // A named account has no SID in the plan (only EVERYONE@, OWNER@ and GROUP@ do; the CLI resolves the rest at
+            // check time), so the plan's own principal name is the name when the SID is empty.
+            var named = a.Sid.Length == 0 && a.Principal.Length > 0;
+            return AceDescriber.DescribeAce(view, isDir, named ? _ => a.Principal : name);
         }).ToList();
+
+    // The plain label of a rule: "all folders", "folders named audit*", "files under dept/*/ops".
+    static string Short(PlanMatch m)
+    {
+        var what = m.Type switch
+        {
+            var t when string.Equals(t, "directory", StringComparison.OrdinalIgnoreCase) => "folders",
+            var t when string.Equals(t, "file", StringComparison.OrdinalIgnoreCase) => "files",
+            _ => "folders and files",
+        };
+        if (m.Pattern.Length == 0 && m.Path.Length == 0) return "all " + what;
+        var parts = new List<string>();
+        if (m.Pattern.Length > 0) parts.Add($"named {m.Pattern}");
+        if (m.Path.Length > 0) parts.Add($"under {m.Path}");
+        return what + " " + string.Join(", ", parts);
+    }
 
     // Scope names the type, the name pattern and the path glob a rule has, in the plan's own fields. match.path
     // is root-relative and the SMB CLI matches it case-insensitively (7.8, #117); the card says both.

@@ -72,12 +72,14 @@ public class PlanPreviewTests
         var p = PlanPreview.From(Plans.Make(2, Plans.Rule("default", dacl: []), null,
             Plans.Rule("rule[0]", "directory", dacl: [Plans.Allow("Domain Admins@EXAMPLE", "S-1-5-21-1-2-3-512")])));
         var c = p.Rules[0];
-        Assert.Contains("keeps what the object inherits", c.DaclHeading);
-        Assert.Contains("Other own entries are removed", c.DaclHeading);
+        Assert.Equal("Own entries: replaced · Inherited: kept", c.DaclHeading);
+        Assert.Equal("Rule 1: all folders", c.Title);
         var e = Assert.Single(c.DaclEntries);
         Assert.Equal("Domain Admins@EXAMPLE", e.Principal);
         Assert.Equal("ALLOW", e.Tag);
         Assert.Contains("this folder, subfolders and files", e.Sentence);
+        Assert.Equal("This folder, subfolders and files", e.AppliesText);      // the table cells (7.9.3)
+        Assert.False(string.IsNullOrEmpty(e.Rights));
         Assert.DoesNotContain("S-1-5-21", e.Sentence);
     }
 
@@ -93,7 +95,7 @@ public class PlanPreviewTests
     public void AnAclRuleWithNoEntriesRemovesEveryOwnEntry()
     {
         var p = PlanPreview.From(Plans.Make(2, Plans.Rule("default", dacl: [])));
-        Assert.Contains("Every own entry is removed", p.Default.DaclHeading);
+        Assert.Equal("Own entries: removed · Inherited: kept", p.Default.DaclHeading);
         Assert.False(p.Default.HasDaclEntries);
     }
 
@@ -103,13 +105,13 @@ public class PlanPreviewTests
         var plan = Plans.Make(3, Plans.Rule("default", dacl: [Everyone]), null,
             Plans.Rule("rule[0]", "directory", saclSet: true, keepDacl: true, sacl: [Plans.Audit("EVERYONE@", "S-1-1-0")]));
         var p = PlanPreview.From(plan);
-        Assert.Equal("Keeps each object's own access entries.", p.Rules[0].DaclHeading);
+        Assert.Equal("Own entries: kept", p.Rules[0].DaclHeading);
         Assert.Empty(p.Rules[0].DaclEntries);
-        Assert.StartsWith("Sets these own audit entries", p.Rules[0].AuditHeading);
+        Assert.Equal("Own audit entries: replaced · Inherited: kept", p.Rules[0].AuditHeading);
         var a = Assert.Single(p.Rules[0].AuditEntries);
         Assert.Equal("AUDIT SUCCESS", a.Tag);
         Assert.Contains("Log successful", a.Sentence);
-        Assert.Equal("Keeps each object's own audit entries.", p.Default.AuditHeading);
+        Assert.Equal("Own audit entries: kept", p.Default.AuditHeading);
         Assert.False(p.Default.HasAuditEntries);
     }
 
@@ -117,7 +119,7 @@ public class PlanPreviewTests
     public void AnEmptySaclListClearsTheAuditEntries()
     {
         var p = PlanPreview.From(Plans.Make(3, Plans.Rule("default", keepDacl: true, saclSet: true, sacl: [])));
-        Assert.Equal("Clears the object's own audit entries.", p.Default.AuditHeading);
+        Assert.Equal("Own audit entries: cleared", p.Default.AuditHeading);
         Assert.True(p.Default.HasAudit);
     }
 
@@ -209,7 +211,7 @@ public class PlanCardsRunTests
         rig.Vm.RefreshRuns();
         rig.Vm.SelectedRun = rig.Vm.Runs.First(r => r.Path == run);
         await rig.Vm.OpenRunAsync();
-        Assert.StartsWith("Sets these own audit entries", rig.Vm.PlanCards!.Default.AuditHeading);
+        Assert.Equal("Own audit entries: replaced · Inherited: kept", rig.Vm.PlanCards!.Default.AuditHeading);
     }
 
     [Fact]
@@ -296,5 +298,58 @@ public class ExplorePreviewAuditTests : TempDirTests
         Assert.StartsWith("Folders keep their access entries", withAudit.Heading);
         var plain = new PreviewRule(true, Dir, true, [], false);
         Assert.StartsWith("Folders are left alone", plain.Heading);
+    }
+}
+
+// 7.9.3 and the lab finding: the plan carries a SID only for EVERYONE@, OWNER@ and GROUP@. A named account has the
+// name and an empty SID, and the card used to show it with no principal at all.
+public class PlanCardNamesTests
+{
+    [Fact]
+    public void ANamedAccountWithNoSidShowsItsName_AndEveryoneStillShows()
+    {
+        var p = PlanPreview.From(Plans.Make(2, Plans.Rule("default", dacl: []), null,
+            Plans.Rule("rule[0]", "directory", dacl:
+            [
+                Plans.Allow("alice@EXAMPLE", ""),
+                Plans.Allow("Domain Users@EXAMPLE", ""),
+                Plans.Allow("EVERYONE@", "S-1-1-0", 0x1200a9),
+            ])));
+        var who = p.Rules[0].DaclEntries.Select(e => e.Principal).ToArray();
+        Assert.Equal(["alice@EXAMPLE", "Domain Users@EXAMPLE", "Everyone"], who);
+        Assert.All(p.Rules[0].DaclEntries, e => Assert.NotEqual("", e.Principal));
+    }
+
+    [Fact]
+    public void ANamedAuditEntryWithNoSidShowsItsName_Too()
+    {
+        var p = PlanPreview.From(Plans.Make(3, Plans.Rule("default", keepDacl: true, saclSet: true, sacl: [Plans.Audit("auditors@EXAMPLE", "")])));
+        Assert.Equal("auditors@EXAMPLE", Assert.Single(p.Default.AuditEntries).Principal);
+    }
+
+    [Theory]
+    [InlineData("directory", "", "", "Rule 1: all folders")]
+    [InlineData("file", "", "", "Rule 1: all files")]
+    [InlineData("", "", "", "Rule 1: all folders and files")]
+    [InlineData("directory", "audit*", "", "Rule 1: folders named audit*")]
+    [InlineData("file", "*.log", "a/**", "Rule 1: files named *.log, under a/**")]
+    public void ARuleHasAPlainTitle_NotRule0InBrackets(string type, string pattern, string path, string want)
+    {
+        var p = PlanPreview.From(Plans.Make(2, Plans.Rule("default", dacl: []), null, Plans.Rule("rule[0]", type, pattern, path, dacl: [Plans.Allow("EVERYONE@", "S-1-1-0")])));
+        Assert.Equal(want, p.Rules[0].Title);
+        Assert.DoesNotContain("[", p.Rules[0].Title);
+        Assert.Equal("Default: every other object", p.Default.Title);
+    }
+
+    [Fact]
+    public void TheCellsOfAnEntry_AreTheRightsAndWhereItApplies_NotOneSentence()
+    {
+        var p = PlanPreview.From(Plans.Make(3, Plans.Rule("default", dacl: [Plans.Allow("EVERYONE@", "S-1-1-0", 0x1200a9)], saclSet: true, sacl: [Plans.Audit("EVERYONE@", "S-1-1-0")])));
+        var a = Assert.Single(p.Default.DaclEntries);
+        Assert.Equal("ALLOW", a.Tag);
+        Assert.Contains("ead", a.Rights);
+        Assert.False(string.IsNullOrEmpty(a.AppliesText));
+        var u = Assert.Single(p.Default.AuditEntries);
+        Assert.StartsWith("Successful", u.Rights);
     }
 }

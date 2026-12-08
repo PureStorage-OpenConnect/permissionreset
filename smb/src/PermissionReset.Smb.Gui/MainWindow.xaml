@@ -277,7 +277,7 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding Live.TallySource}"/>
-          <TextBlock TextWrapping="Wrap" Margin="0,2,0,0" Visibility="{Binding ValidateVerdict, Converter={StaticResource NonEmptyToVis}}" AutomationProperties.Name="Validation">
+          <TextBlock TextTrimming="CharacterEllipsis" Margin="0,2,0,0" Visibility="{Binding ValidateVerdict, Converter={StaticResource NonEmptyToVis}}" AutomationProperties.Name="Validation" ToolTip="{Binding ValidateLimit}">
             <Run Text="Validation: " FontFamily="{StaticResource Font.Semibold}"/><Run Text="{Binding ValidateVerdict, Mode=OneWay}"/>
           </TextBlock>
       </StackPanel>
@@ -285,36 +285,63 @@
       <!-- One details panel with tabs: it takes all the height that is left, and only its own table or text scrolls. -->
       <TabControl x:Name="DetailsTabs" Grid.Row="3" Margin="0,8,0,0" Visibility="{Binding ShowDetails, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Details">
         <TabControl.Resources>
-            <DataTemplate x:Key="PlanAce">
-              <Border Style="{StaticResource Card}" Margin="0,0,0,4" Padding="10,6">
-                <StackPanel>
-                  <DockPanel>
-                    <Border DockPanel.Dock="Left" CornerRadius="4" Padding="7,1" Margin="0,0,8,0"
-                            Background="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=back}">
-                      <TextBlock Text="{Binding Tag, Converter={StaticResource AceTag}}" FontFamily="{StaticResource Font.Semibold}"
-                                 Foreground="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=text}"/>
+          <!-- The entries of a rule as a table: Type, Who, Rights, Applies to (7.9.3). The columns share their widths. -->
+          <DataTemplate x:Key="PlanAceTable">
+            <StackPanel Grid.IsSharedSizeScope="True" Margin="0,4,0,0">
+              <Grid Margin="8,0,0,2">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition SharedSizeGroup="aceType" Width="Auto"/>
+                  <ColumnDefinition SharedSizeGroup="aceWho" Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition SharedSizeGroup="aceApplies" Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Type"/>
+                <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Who"/>
+                <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Rights"/>
+                <TextBlock Grid.Column="3" Style="{StaticResource Caption}" Text="Applies to"/>
+              </Grid>
+              <ItemsControl ItemsSource="{Binding}" AutomationProperties.Name="Entries">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="8,4">
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition SharedSizeGroup="aceType" Width="Auto"/>
+                          <ColumnDefinition SharedSizeGroup="aceWho" Width="Auto"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition SharedSizeGroup="aceApplies" Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" CornerRadius="4" Padding="7,1" Margin="0,0,16,0" VerticalAlignment="Top" HorizontalAlignment="Left"
+                                Background="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=back}">
+                          <TextBlock Text="{Binding Tag, Converter={StaticResource AceTag}}" FontFamily="{StaticResource Font.Semibold}"
+                                     Foreground="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=text}"/>
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="{Binding Principal}" FontFamily="{StaticResource Font.Semibold}" Margin="0,0,16,0" MaxWidth="300" TextWrapping="Wrap"/>
+                        <TextBlock Grid.Column="2" Text="{Binding Rights}" TextWrapping="Wrap" Margin="0,0,16,0"/>
+                        <TextBlock Grid.Column="3" Text="{Binding AppliesText}" MaxWidth="260" TextWrapping="Wrap"/>
+                      </Grid>
                     </Border>
-                    <TextBlock Text="{Binding Principal}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"/>
-                  </DockPanel>
-                  <TextBlock Text="{Binding Sentence}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </DataTemplate>
+          <DataTemplate x:Key="PlanCard">
+            <Border Style="{StaticResource Card}" Margin="0,0,0,8">
+              <StackPanel>
+                <TextBlock Text="{Binding Title}" FontFamily="{StaticResource Font.Semibold}" FontSize="16" TextWrapping="Wrap"/>
+                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding Scope}"/>
+                <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" Text="{Binding DaclHeading}"/>
+                <ContentControl Content="{Binding DaclEntries}" ContentTemplate="{StaticResource PlanAceTable}"
+                                Visibility="{Binding HasDaclEntries, Converter={StaticResource BoolToVis}}"/>
+                <StackPanel Visibility="{Binding HasAudit, Converter={StaticResource BoolToVis}}" Margin="0,8,0,0">
+                  <TextBlock TextWrapping="Wrap" Text="{Binding AuditHeading}"/>
+                  <ContentControl Content="{Binding AuditEntries}" ContentTemplate="{StaticResource PlanAceTable}"
+                                  Visibility="{Binding HasAuditEntries, Converter={StaticResource BoolToVis}}"/>
                 </StackPanel>
-              </Border>
-            </DataTemplate>
-            <DataTemplate x:Key="PlanCard">
-              <Border Style="{StaticResource Card}" Margin="0,0,0,6">
-                <StackPanel>
-                  <TextBlock FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap">
-                    <Run Text="{Binding Label, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Scope, Mode=OneWay}"/>
-                  </TextBlock>
-                  <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,4" Text="{Binding DaclHeading}"/>
-                  <ItemsControl ItemsSource="{Binding DaclEntries}" ItemTemplate="{StaticResource PlanAce}"/>
-                  <StackPanel Visibility="{Binding HasAudit, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,4" Text="{Binding AuditHeading}"/>
-                    <ItemsControl ItemsSource="{Binding AuditEntries}" ItemTemplate="{StaticResource PlanAce}"/>
-                  </StackPanel>
-                </StackPanel>
-              </Border>
-            </DataTemplate>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
         </TabControl.Resources>
         <!-- What the built plan will do, one card per rule, from Core's Plan (never the YAML). Before any check. -->
         <TabItem x:Name="TabPlan" Header="Plan" Visibility="{Binding PlanCards, Converter={StaticResource NullToVis}}" AutomationProperties.Name="Plan">

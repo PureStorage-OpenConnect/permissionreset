@@ -157,7 +157,7 @@ public sealed partial class MainViewModel
             step.Note = result?.Text ?? "";
         }
         else if (step.State == StepState.Failed)
-            ValidateVerdict = $"Validation failed (exit {step.ExitCode}): {(result is null ? "the CLI gave no counts." : result.Text)}";
+            ValidateVerdict = $"Validation failed (exit {step.ExitCode}): {(result is null ? "the CLI gave no counts." : validateDiffer > 0 ? string.Create(CultureInfo.InvariantCulture, $"{validateDiffer:N0} {(validateDiffer == 1 ? "object differs" : "objects differ")}.") : result.Text)}";
         NotifyCommands();
     }
 
@@ -188,8 +188,11 @@ public sealed partial class MainViewModel
         NotifyCommands();
     }
 
-    const string ValidatePassText = "Every object checked reads right against the plan (the CLI's check --validate exited 0). " +
-        "That is structural DACL agreement as the CLI read it; it does not prove effective access or SMB inheritance fidelity.";
+    const string ValidatePassText = "Every object checked reads right against the plan.";
+
+    // What a pass does not prove, kept narrow and shown as a tooltip on the one-line verdict (7.9.3).
+    public const string ValidateLimitText = "The CLI's check --validate exited 0. That is structural DACL agreement as the CLI read it; it does not prove effective access or SMB inheritance fidelity.";
+    public string ValidateLimit => ValidateLimitText;
 
     // gui-run.json: the root and inputs of this run, so a later window can open the folder and
     // resume (an apply keeps no run.json that names its root).
