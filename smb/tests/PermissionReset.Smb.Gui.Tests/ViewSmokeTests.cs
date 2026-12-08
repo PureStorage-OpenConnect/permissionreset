@@ -208,9 +208,9 @@ public class MainWindowSmokeTests
         Assert.Contains("Path contains", texts);
         Assert.Contains("Would write (1)", texts);
         Assert.Contains("Apply 3 writes to " + rig.DataRoot, texts);
-        Assert.Contains("Type the name of the root to confirm", texts);
+        Assert.Contains("Type the name of the root to confirm", texts);                  // the root-name row of the checklist
         Assert.Contains(buttons, b => b.Content == "Export CSV");
-        Assert.Contains(buttons, b => b.Content == "Apply…");
+        Assert.Contains(buttons, b => b.Content == "Apply (1 left)");               // only the root name is not done
         Assert.Contains(texts, t => t.StartsWith("The rule wants the folder to be"));
     }
 
@@ -229,8 +229,22 @@ public class MainWindowSmokeTests
         Assert.True(rig.Vm.CanApply);                                      // the same gate as before: the last part of the root
         var texts = Render(rig.Vm, tab, out var buttons);
         Assert.Contains("Apply 3 writes to " + rig.DataRoot, texts);
-        Assert.Contains("Type the name of the root to confirm", texts);
-        Assert.Contains(buttons, b => b.Content == "Apply…" && b.Vis == System.Windows.Visibility.Visible);
+        Assert.Contains("Type the name of the root to confirm", texts);                  // the root-name row of the checklist
+        Assert.Contains(buttons, b => b.Content == "Apply…" && b.Vis == System.Windows.Visibility.Visible);   // no gate left
+    }
+
+    // A schema 2 plan has no audit gates: 5 rows, and the same agreement with ApplyBlockedReason.
+    [Fact]
+    public async Task TheChecklistOfASchema2Plan_HasNoAuditRows()
+    {
+        using var rig = new Rig();
+        await rig.WithCheckAsync();
+        Assert.Equal(["Check", "Errors", "Writes found", "Apply", "Root name"], rig.Vm.ApplyGates.Select(g => g.Key).ToArray());
+        Assert.Equal("Apply (1 left)", rig.Vm.ApplyButtonText);
+        Assert.Equal(rig.Vm.ApplyGates.First(g => !g.Done).Reason, rig.Vm.ApplyBlockedReason);
+        rig.Vm.ConfirmText = rig.Vm.ConfirmationPhrase;
+        Assert.True(rig.Vm.CanApply);
+        Assert.All(rig.Vm.ApplyGates, g => Assert.True(g.Done));
     }
 
     [Fact]
@@ -244,7 +258,7 @@ public class MainWindowSmokeTests
             var w = new MainWindow(rig.Vm);
             var root = (FrameworkElement)w.Content;
             Sta.Layout(root);
-            var b = Sta.Descendants<Button>(root).Single(x => x.Content as string == "Apply…");
+            var b = Sta.Descendants<Button>(root).Single(x => (x.Content as string ?? "").StartsWith("Apply"));
             return !b.IsVisible;
         });
         Assert.True(hidden);

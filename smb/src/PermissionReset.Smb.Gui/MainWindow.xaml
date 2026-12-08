@@ -12,6 +12,7 @@
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
     <!-- Title bar: product name and the identity the CLI will run as. -->
@@ -23,7 +24,7 @@
             <TextBlock Text="{Binding Identity}" FontFamily="{StaticResource Font.Semibold}" AutomationProperties.Name="Running as"/>
             <TextBlock Style="{StaticResource Caption}">
               <TextBlock.Text>
-                <MultiBinding StringFormat="Windows session · {0}">
+                <MultiBinding StringFormat="Windows session Â· {0}">
                   <Binding Path="ElevationText"/>
                 </MultiBinding>
               </TextBlock.Text>
@@ -303,7 +304,7 @@
               <Border Style="{StaticResource Card}" Margin="0,0,0,6">
                 <StackPanel>
                   <TextBlock FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap">
-                    <Run Text="{Binding Label, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Scope, Mode=OneWay}"/>
+                    <Run Text="{Binding Label, Mode=OneWay}"/><Run Text=" Â· "/><Run Text="{Binding Scope, Mode=OneWay}"/>
                   </TextBlock>
                   <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,4" Text="{Binding DaclHeading}"/>
                   <ItemsControl ItemsSource="{Binding DaclEntries}" ItemTemplate="{StaticResource PlanAce}"/>
@@ -364,35 +365,6 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding Live.TallySource}"/>
-          <!-- The audit gate of a schema 3 plan once its check has finished: what the CLI read the target as, the
-               two acknowledgements, and the order rule. Each is read by the apply bar's gate. -->
-          <Border Style="{StaticResource Card}" Margin="0,8,0,0" Visibility="{Binding HasSaclGate, Converter={StaticResource BoolToVis}}">
-            <StackPanel>
-              <TextBlock Text="Audit entries" FontFamily="{StaticResource Font.Semibold}"/>
-              <TextBlock TextWrapping="Wrap" Text="{Binding TargetReadingText}" Margin="0,4,0,0" AutomationProperties.Name="The CLI's reading of the target"/>
-              <StackPanel Visibility="{Binding TargetNeedsChoice, Converter={StaticResource BoolToVis}}" Margin="0,6,0,0">
-                <TextBlock Foreground="{StaticResource Stop.Text}" TextWrapping="Wrap" Text="Choose what this target is. The apply stays closed until you do."/>
-              </StackPanel>
-              <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="This target is a:"/>
-              <StackPanel Orientation="Horizontal">
-                <RadioButton Content="FlashArray" GroupName="targetKind" IsChecked="{Binding TargetIsFlashArray}" Margin="0,2,16,2" AutomationProperties.Name="This target is a FlashArray"/>
-                <RadioButton Content="FlashBlade" GroupName="targetKind" IsChecked="{Binding TargetIsFlashBlade}" Margin="0,2,0,2" AutomationProperties.Name="This target is a FlashBlade"/>
-              </StackPanel>
-              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding TargetChoiceNote}" Visibility="{Binding TargetChoiceNote, Converter={StaticResource NonEmptyToVis}}"/>
-              <Border Background="{StaticResource Warn.Back}" CornerRadius="6" Padding="10,8" Margin="0,8,0,0" Visibility="{Binding ShowFlashBladeWarning, Converter={StaticResource BoolToVis}}">
-                <StackPanel>
-                  <TextBlock Foreground="{StaticResource Warn.Text}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"
-                             Text="SACL writes on FlashBlade SMB are not qualified. Do not run this on data you cannot restore."/>
-                  <CheckBox Content="I accept that this is not qualified" IsChecked="{Binding AcceptNotQualified}" Margin="0,6,0,0"
-                            AutomationProperties.Name="I accept that this is not qualified"/>
-                </StackPanel>
-              </Border>
-              <CheckBox Content="Every NFS acl: run on this tree is finished" IsChecked="{Binding OrderAcknowledged}" Margin="0,10,0,0"
-                        AutomationProperties.Name="Every NFS acl run on this tree is finished"/>
-              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                         Text="An NFS acl: run rewrites the attribute that holds audit entries, so the audit pass comes after every one of them."/>
-            </StackPanel>
-          </Border>
           <Border Style="{StaticResource Card}" Margin="0,8,0,0" Visibility="{Binding ValidateVerdict, Converter={StaticResource NonEmptyToVis}}">
             <StackPanel>
               <TextBlock Text="Validation" FontFamily="{StaticResource Font.Semibold}"/>
@@ -593,19 +565,92 @@
       </ScrollViewer>
     </Grid>
 
-    <!-- The apply bar, under every tab once a check has finished: what apply would write, the confirmation
-         (type the last part of the root), and the reason when it is closed. -->
-    <Border Grid.Row="4" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="20,10"
+    <!-- The apply checklist (7.9.2): every gate is one row, all at once. It opens upward from the apply bar and takes
+         its own row, so it pushes the tab content up and covers none of it; it works from every tab. -->
+    <Border Grid.Row="4" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="20,8"
+            Visibility="{Binding ShowChecklist, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Before apply">
+      <StackPanel>
+        <TextBlock Text="{Binding ChecklistTitle}" FontFamily="{StaticResource Font.Semibold}" Margin="0,0,0,4"/>
+        <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding ApplyGates}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <Grid Margin="0,2">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="28"/>
+                      <ColumnDefinition Width="170"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" FontFamily="{StaticResource Font.Semibold}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Done, StringFormat=Done: {0}}">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Text" Value="○"/>
+                          <Setter Property="Foreground" Value="{StaticResource Stop.Text}"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Done}" Value="True">
+                              <Setter Property="Text" Value="✓"/>
+                              <Setter Property="Foreground" Value="{StaticResource Ok.Text}"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Grid.Column="1" Text="{Binding Key}" FontFamily="{StaticResource Font.Semibold}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="2" Text="{Binding Value}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                      <StackPanel Orientation="Horizontal" Visibility="{Binding HasTarget, Converter={StaticResource BoolToVis}}">
+                        <RadioButton Content="FlashArray" GroupName="targetKind" Margin="0,0,16,0" AutomationProperties.Name="This target is a FlashArray"
+                                     IsChecked="{Binding DataContext.TargetIsFlashArray, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                        <RadioButton Content="FlashBlade" GroupName="targetKind" AutomationProperties.Name="This target is a FlashBlade"
+                                     IsChecked="{Binding DataContext.TargetIsFlashBlade, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                      </StackPanel>
+                      <CheckBox Content="No NFS permission reset runs on this tree after this" Visibility="{Binding HasOrder, Converter={StaticResource BoolToVis}}"
+                                AutomationProperties.Name="Every NFS acl run on this tree is finished"
+                                IsChecked="{Binding DataContext.OrderAcknowledged, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                      <StackPanel Visibility="{Binding HasRoot, Converter={StaticResource BoolToVis}}" Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource Caption}" Text="Type the name of the root to confirm" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBox Style="{StaticResource Field}" MinWidth="220" AutomationProperties.Name="Confirmation phrase"
+                                 Text="{Binding DataContext.ConfirmText, RelativeSource={RelativeSource AncestorType=Window}, UpdateSourceTrigger=PropertyChanged}"/>
+                      </StackPanel>
+                    </StackPanel>
+                  </Grid>
+                  <!-- What the CLI read the target as, and the FlashBlade acceptance, under the target row. -->
+                  <StackPanel Margin="198,0,0,4" Visibility="{Binding HasTarget, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding DataContext.TargetReadingText, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding DataContext.TargetChoiceNote, RelativeSource={RelativeSource AncestorType=Window}}"
+                               Visibility="{Binding DataContext.TargetChoiceNote, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource NonEmptyToVis}}"/>
+                    <Border Background="{StaticResource Warn.Back}" CornerRadius="6" Padding="10,6" Margin="0,4,0,0"
+                            Visibility="{Binding DataContext.ShowFlashBladeWarning, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                      <StackPanel>
+                        <TextBlock Foreground="{StaticResource Warn.Text}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"
+                                   Text="SACL writes on FlashBlade SMB are not qualified. Do not run this on data you cannot restore."/>
+                        <CheckBox Content="I accept that this is not qualified" Margin="0,4,0,0" AutomationProperties.Name="I accept that this is not qualified"
+                                  IsChecked="{Binding DataContext.AcceptNotQualified, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </StackPanel>
+    </Border>
+
+    <!-- The apply bar, under every tab once a check has finished: what apply would write, how many gates are left,
+         and the reason when it is closed. The gates themselves are the checklist above it. -->
+    <Border Grid.Row="5" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="20,10"
             Visibility="{Binding HasApplyBar, Converter={StaticResource BoolToVis}}">
       <DockPanel>
-        <Button DockPanel.Dock="Right" Content="Apply…" Style="{StaticResource PrimaryButton}" Margin="12,0,0,0" MinWidth="110"
+        <Button DockPanel.Dock="Right" Content="{Binding ApplyButtonText}" Style="{StaticResource PrimaryButton}" Margin="12,0,0,0" MinWidth="130"
                 Command="{Binding ApplyCommand}" AutomationProperties.Name="Apply the writes"/>
-        <StackPanel DockPanel.Dock="Right" Margin="12,0,0,0" MinWidth="260">
-          <TextBlock Style="{StaticResource Caption}" Text="Type the name of the root to confirm"/>
-          <TextBox Style="{StaticResource Field}" Text="{Binding ConfirmText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Confirmation phrase"/>
-        </StackPanel>
+        <Button DockPanel.Dock="Right" Content="{Binding ChecklistToggleText}" Style="{StaticResource SecondaryButton}" Margin="12,0,0,0"
+                Command="{Binding ToggleChecklistCommand}" AutomationProperties.Name="Show or hide the checklist"/>
         <StackPanel VerticalAlignment="Center">
           <TextBlock Text="{Binding ApplyBarText}" FontFamily="{StaticResource Font.Semibold}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Style="{StaticResource Caption}" Text="{Binding ChecklistTitle}"/>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding ApplyBarNotes}" Visibility="{Binding ApplyBarNotes, Converter={StaticResource NonEmptyToVis}}"/>
           <StackPanel Orientation="Horizontal">
             <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Stop.Text}" VerticalAlignment="Center"

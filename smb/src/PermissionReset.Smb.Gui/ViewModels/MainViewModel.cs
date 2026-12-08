@@ -206,26 +206,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ApplyBlockedReason is empty only when an apply may start: the plan is built, the last check
     // ran to the end with exit 0 and no errors, it found something to write, an apply is not
-    // already half done, and the operator typed the name of the root.
-    public string ApplyBlockedReason
-    {
-        get
-        {
-            var check = Step(StepKind.Check);
-            var apply = Step(StepKind.Apply);
-            if (!ToolsOk || !PlanReady) return "Build the plan first.";
-            if (check.State != StepState.Succeeded || CheckResult is null) return "Run the check first. Apply is offered only after a check that finished with exit 0.";
-            if (CheckResult.Error > 0) return $"The check recorded {CheckResult.Error:N0} error(s). Fix their cause and run the check again.";
-            if (CheckResult.Write == 0) return "Nothing to write: every object is already right or follows a parent's write.";
-            if (apply.State is StepState.Succeeded) return "The apply finished. Run the validation, or start a new run.";
-            if (apply.State is StepState.Failed or StepState.Stopped) return "The apply did not finish. Resume it, or start a new run.";
-            if (SaclBlockedReason() is { Length: > 0 } saclReason) return saclReason;
-            var phrase = ConfirmationPhrase;
-            if (!string.Equals(ConfirmText.Trim(), phrase, StringComparison.OrdinalIgnoreCase))
-                return $"Type \"{phrase}\" to confirm that you are writing to it.";
-            return "";
-        }
-    }
+    // already half done, a schema 3 plan's audit gates are met, and the operator typed the name of the root.
+    // It is the first gate of the checklist (MainViewModel.Gates.cs) that is not done, and the source of CanApply.
+    public string ApplyBlockedReason => ApplyGates.FirstOrDefault(g => !g.Done)?.Reason ?? "";
 
     void NotifyCommands()
     {
@@ -239,6 +222,7 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(CanOpenRun));
         OnPropertyChanged(nameof(ApplyBlockedReason));
         OnPropertyChanged(nameof(HasRunningProcess));
+        NotifyGates();
         NotifyRunView();
         NotifySacl();
         BuildPlanCommand.NotifyCanExecuteChanged();

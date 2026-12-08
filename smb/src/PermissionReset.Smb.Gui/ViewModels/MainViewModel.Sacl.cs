@@ -142,17 +142,8 @@ public sealed partial class MainViewModel
 
     // ----- the gate (3, 5, 6) -----
 
-    // The reason an apply of a schema 3 plan stays closed, or empty. It reads the CLI's probe record, the target and the two ticks.
-    string SaclBlockedReason()
-    {
-        if (!IsSaclPlan) return "";
-        if (ProbeKind != ProbeKind.Proven) return "The audit bypass was not proven on this target. Fix the cause and run the check again.";
-        if (EffectiveTarget is null) return "Choose what this target is: FlashArray or FlashBlade.";
-        if (EffectiveTarget == TargetReading.FlashBlade && !AcceptNotQualified)
-            return "Tick that you accept SACL writes on FlashBlade are not qualified.";
-        if (!OrderAcknowledged) return "Confirm that every NFS acl: run on this tree is finished.";
-        return "";
-    }
+    // The audit gates of a schema 3 apply (the probe record, the target, the order tick) are rows of the
+    // checklist in MainViewModel.Gates.cs, which ApplyBlockedReason reads.
 
     public const string OrderRuleDone = "A later NFS acl: run on this tree removes these audit entries; run this pass again afterwards.";
 

@@ -1104,13 +1104,13 @@ The pixel figures are estimates from the XAML at the default window size, not me
 
 #### 7.9.2 The apply checklist
 
-- The apply bar opens upward into "Before apply · N of 7 done". It pushes the tab content up and does not
+- The apply bar opens upward into "Before apply · N of 8 done". It pushes the tab content up and does not
   cover it, so it works from every tab.
-- Every gate is one row, all at once: the check finished with exit 0, the errors, the writes found, the
+- Every gate is one row, all at once: the check finished with exit 0, the errors, the writes found, the apply not already started or half done, the
   audit-safe write, the target type, the NFS order, the root name. A done row is one line with a key and
   a value. An open row holds its own control: the target type choice, the FlashBlade tick, the NFS order
   tick, the root-name field.
-- The button says how many are left ("Apply (2 Left)"). The closed bar says the same in one line.
+- The button says how many are left ("Apply (2 left)"). The closed bar says the same in one line.
 - The audit gate card leaves the Run tab. A schema 2 plan shows 5 rows.
 - `ApplyBlockedReason` stays the one source of truth for `CanApply`; the checklist reads the same tests one
   by one, so the order of the tests does not hide a later one.

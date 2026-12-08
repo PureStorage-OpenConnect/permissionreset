@@ -367,6 +367,44 @@ public class SaclRunTests
         Assert.True(rig.Vm.CanApply);
     }
 
+    // 7.9.2: the checklist shows every gate at once, and agrees with ApplyBlockedReason at each state.
+    [Fact]
+    public async Task TheChecklist_ShowsEveryGate_AndAgreesWithTheBlockedReasonAtEachState()
+    {
+        using var rig = await Checked();
+        void Agree()
+        {
+            var rows = rig.Vm.ApplyGates;
+            Assert.Equal(rows.FirstOrDefault(g => !g.Done)?.Reason ?? "", rig.Vm.ApplyBlockedReason);
+            Assert.Equal(rig.Vm.CanApply, rows.All(g => g.Done));
+            Assert.Equal(rows.Count(g => !g.Done), rig.Vm.GatesLeft);
+        }
+        Assert.Equal(["Check", "Errors", "Writes found", "Apply", "Audit-safe write", "Target type", "NFS order", "Root name"], rig.Vm.ApplyGates.Select(g => g.Key).ToArray());
+        Assert.Equal(["NFS order", "Root name"], rig.Vm.ApplyGates.Where(g => !g.Done).Select(g => g.Key).ToArray());   // a later gate is not hidden by an earlier one
+        Assert.Equal("Apply (2 left)", rig.Vm.ApplyButtonText);
+        Assert.Equal("Before apply · 6 of 8 done", rig.Vm.ChecklistTitle);
+        Agree();
+        rig.Vm.OrderAcknowledged = true; Agree();
+        Assert.Equal("Apply (1 left)", rig.Vm.ApplyButtonText);
+        rig.Vm.ConfirmText = "eng"; Agree();
+        Assert.Equal("Apply…", rig.Vm.ApplyButtonText);
+        Assert.True(rig.Vm.CanApply);
+        rig.Vm.OrderAcknowledged = false; Agree();         // taking a tick back closes it again
+        Assert.False(rig.Vm.CanApply);
+    }
+
+    [Fact]
+    public async Task TheChecklistOfAFlashBladeTarget_HoldsTheTickInTheTargetRow()
+    {
+        using var rig = await Checked(tune: c => c.TargetArray = "flashblade");
+        var target = rig.Vm.ApplyGates.Single(g => g.Key == "Target type");
+        Assert.False(target.Done);
+        Assert.True(target.HasTarget);
+        Assert.Contains("accept SACL writes on FlashBlade are not qualified", target.Reason);
+        rig.Vm.AcceptNotQualified = true;
+        Assert.True(rig.Vm.ApplyGates.Single(g => g.Key == "Target type").Done);
+    }
+
     [Fact]
     public async Task AFlashBladeReading_ShowsTheWarning_AndNeedsTheTick()
     {
