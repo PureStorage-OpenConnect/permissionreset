@@ -77,6 +77,9 @@ public sealed partial class ResultsViewModel : ObservableObject
 
     public IReadOnlyList<PartChoice> PartChoices => Parts;
 
+    // Names a SID for the detail panel (well-known accounts are named without it). Null: the SID is shown.
+    public Func<string, string?>? NameOf { get; set; }
+
     public int TotalRecords => all.Count;
     public bool HasRecords => all.Count > 0;
     public string RecordsPath => file ?? "";
@@ -195,7 +198,8 @@ public sealed partial class ResultsViewModel : ObservableObject
         var audit = r.IsSacl ? DescribeAudit(r, ResultsFile.ParseChange(raw, "sacl_change")) : null;
         if (change is null)
             return new ResultDetail(title, form, diff, "", false, [], [], [], raw ?? "", audit);
-        string Line(ChangeEntry e) => $"{e.Ace}{(e.Inherited ? "  (inherited)" : "")}";
+        // Read, Modify, Full control (or the rights by name), never the CLI's SDDL; the raw record stays below.
+        string Line(ChangeEntry e) => AuditText.Describe(e, r.IsDir, NameOf);
         return new ResultDetail(title, form, diff, ProtectedText(change, "Inheritance from the parent"), true,
             change.Removed.Select(Line).ToList(), change.Kept.Select(Line).ToList(), change.Added.Select(Line).ToList(), raw ?? "", audit);
     }
@@ -205,11 +209,11 @@ public sealed partial class ResultsViewModel : ObservableObject
         : change.ProtectedTo ? $"{what} becomes blocked." : $"{what} becomes allowed.";
 
     // The audit column: the CLI's sacl_change in the words of the inspector (AuditText), never a bare SDDL.
-    static AuditPart DescribeAudit(ResultRecord r, DaclChange? change)
+    AuditPart DescribeAudit(ResultRecord r, DaclChange? change)
     {
         var outcome = $"The audit part is: {Label(r.SaclOutcome)}.";
         if (change is null) return new AuditPart(outcome, "", false, [], [], []);
-        string Line(ChangeEntry e) => AuditText.Describe(e, r.IsDir);
+        string Line(ChangeEntry e) => AuditText.Describe(e, r.IsDir, NameOf);
         return new AuditPart(outcome, ProtectedText(change, "Inheritance of audit entries from the parent"), true,
             change.Removed.Select(Line).ToList(), change.Kept.Select(Line).ToList(), change.Added.Select(Line).ToList());
     }

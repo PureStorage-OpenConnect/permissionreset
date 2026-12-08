@@ -16,15 +16,30 @@ public sealed record CopySource(string Path, bool IsDirectory);
 // What the spec will do, in plain words (Next 2): one card per rule from the entries of the folder and
 // file it was copied from, and the accounts and how each is written. Nothing here is computed from
 // the spec: it is the sources' own entries as Core describes them, the same text Explore shows.
-public sealed record PreviewRule(bool IsDirectory, string Source, bool ChangesNothing, IReadOnlyList<AceDescription> Entries, bool Protected)
+public sealed record PreviewRule(bool IsDirectory, string Source, bool ChangesNothing, IReadOnlyList<AceDescription> Entries, bool Protected,
+    IReadOnlyList<AceDescription>? Audit = null)
 {
     public string Kind => IsDirectory ? "folder" : "file";
 
+    // With "Also copy audit entries" on, Audit is the source's own audit entries (possibly none); null when the
+    // spec does not carry audit at all.
+    public bool HasAuditEntries => Audit is { Count: > 0 };
+    public bool CopiesAudit => Audit is not null;
+    public bool ChangesNothingAtAll => ChangesNothing && !HasAuditEntries;
+
     public string Heading => ChangesNothing
-        ? $"{(IsDirectory ? "Folders" : "Files")} are left alone: the {Kind} you copy from has no entries of its own."
+        ? HasAuditEntries
+            ? $"{(IsDirectory ? "Folders" : "Files")} keep their access entries: the {Kind} you copy from has none of its own."
+            : $"{(IsDirectory ? "Folders" : "Files")} are left alone: the {Kind} you copy from has no entries of its own."
         : $"Every {Kind} under the target gets these own entries, and keeps what it inherits from its parent:";
 
     public string RemovalNote => ChangesNothing ? "" : $"Other own entries on a {Kind} are removed.";
+
+    // The audit group, shown only with the opt-in. A source with no explicit audit entry writes no sacl key, so
+    // each object keeps its own audit entries: copying nothing never clears them.
+    public string AuditHeading => Audit is null ? "" : Audit.Count > 0
+        ? $"Every {Kind} under the target also gets these own audit entries, and keeps the audit entries it inherits. Other own audit entries are removed:"
+        : $"The {Kind} you copy from has no audit entries of its own, so each {Kind} keeps its own audit entries.";
 
     // Names the object, which is possible only because it was read here.
     public string ObjectNote => Protected
@@ -36,7 +51,7 @@ public sealed record PreviewAccount(string Sid, string Display, string Written, 
 {
     public string BothWays => SameBothWays ? " · same SID both ways" : " · not verified";
 }
-public sealed record SpecPreview(IReadOnlyList<PreviewRule> Rules, IReadOnlyList<PreviewAccount> Accounts);
+public sealed record SpecPreview(IReadOnlyList<PreviewRule> Rules, IReadOnlyList<PreviewAccount> Accounts, bool IncludesAudit = false);
 
 public sealed record SpecResult(string? SpecPath, string? Folder, IReadOnlyList<string> Problems,
     IReadOnlyList<string> Warnings, IReadOnlyList<string> Commands, IReadOnlyList<SidResolution> Unresolved,
@@ -170,21 +185,25 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
         if (yr.ExitCode != 0) return Stop(folder, [yr.Stderr.Trim().Length > 0 ? yr.Stderr.Trim() : $"{ToolPaths.BuildSpecName} exited {yr.ExitCode}"]);
         var yamlPath = System.IO.Path.Combine(folder, "spec.yaml");
         await File.WriteAllTextAsync(yamlPath, yr.Stdout, new UTF8Encoding(false), ct);
-        return new SpecResult(yamlPath, folder, [], warnings, commands, [], Preview(dir, file, dirRead!, fileRead!, dirAcl.Count, fileAcl.Count, dirFrag.DaclForm == "protected", fileFrag.DaclForm == "protected", allSids));
+        return new SpecResult(yamlPath, folder, [], warnings, commands, [], Preview(dir, file, dirRead!, fileRead!, dirAcl.Count, fileAcl.Count, dirFrag.DaclForm == "protected", fileFrag.DaclForm == "protected", allSids, includeAudit));
     }
 
     SpecPreview Preview(CopySource dir, CopySource file, InspectResult dirRead, InspectResult fileRead, int dirCount, int fileCount,
-        bool dirProtected, bool fileProtected, IReadOnlyList<string> allSids)
+        bool dirProtected, bool fileProtected, IReadOnlyList<string> allSids, bool includeAudit = false)
     {
-        PreviewRule Rule(CopySource s, InspectResult r, int count, bool prot) => new(s.IsDirectory, s.Path, count == 0,
-            AceDescriber.Describe(r.Descriptor!, s.IsDirectory, false, sids.Display).Dacl.Aces.Where(a => !a.Inherited).ToList(), prot);
+        PreviewRule Rule(CopySource s, InspectResult r, int count, bool prot)
+        {
+            var d = AceDescriber.Describe(r.Descriptor!, s.IsDirectory, includeAudit, sids.Display);
+            return new PreviewRule(s.IsDirectory, s.Path, count == 0, d.Dacl.Aces.Where(a => !a.Inherited).ToList(), prot,
+                includeAudit ? d.Sacl.Aces.Where(a => !a.Inherited).ToList() : null);
+        }
         var accounts = allSids.Select(sid =>
         {
             var r = sids.Resolve(sid);
             var written = string.Equals(sid, SidNames.Everyone, StringComparison.OrdinalIgnoreCase) ? "EVERYONE@" : r.Principal ?? "";
             return new PreviewAccount(sid, r.Account ?? sid, written, written.Length > 0);
         }).ToList();
-        return new SpecPreview([Rule(dir, dirRead, dirCount, dirProtected), Rule(file, fileRead, fileCount, fileProtected)], accounts);
+        return new SpecPreview([Rule(dir, dirRead, dirCount, dirProtected), Rule(file, fileRead, fileCount, fileProtected)], accounts, includeAudit);
     }
 
     static InspectResult? Find(IReadOnlyList<InspectResult> r, string path) =>

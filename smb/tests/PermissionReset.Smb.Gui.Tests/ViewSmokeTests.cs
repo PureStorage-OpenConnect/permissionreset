@@ -159,6 +159,28 @@ public class MainWindowSmokeTests
         _ = runAsAdmin;                                                       // its banner is collapsed through its parent
     }
 
+    // A short window: what sits above the details panel scrolls, and Latest changes, Log and Commands keep a readable height.
+    [Theory]
+    [InlineData(640)]
+    [InlineData(840)]
+    public async Task TheRunTab_InAShortWindow_KeepsTheDetailsPanelReadable_AndScrollsTheRest(double height)
+    {
+        using var rig = new Rig(elevated: true);
+        await rig.WithCheckAsync();
+        var (details, top) = Sta.Run(() =>
+        {
+            rig.Vm.SelectedTab = 1;
+            var w = new MainWindow(rig.Vm);
+            var root = (FrameworkElement)w.Content;
+            Sta.Layout(root, 1350, height);
+            var tabs = Sta.Descendants<TabControl>(root).Single(t => System.Windows.Automation.AutomationProperties.GetName(t) == "Details");
+            var scroll = Sta.Descendants<ScrollViewer>(root).Single(s => s.Name == "RunTopScroll");
+            return (tabs.ActualHeight, scroll.ActualHeight);
+        });
+        Assert.True(details >= MainWindow.DetailsMinHeight, $"details panel is {details} px");
+        Assert.True(top > 0);
+    }
+
     [Fact]
     public async Task WhenNotElevated_TheBannerCarriesTheRunAsAdminAction()
     {

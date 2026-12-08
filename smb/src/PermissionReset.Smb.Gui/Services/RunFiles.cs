@@ -140,7 +140,7 @@ public sealed record RunStatus(string State, long Objects, long RatePerSec, IRea
 // for a DACL-only spec and schema 3 when any rule sets sacl:; both run here (plan 7.8, 1). The owner
 // and group check loads the plan with Core's Plan, which the console already references; if the plan
 // cannot be loaded that way the console says nothing of its own and `plan`'s message stands.
-public sealed record PlanInfo(int? Schema, string? OwnerGroupRule = null)
+public sealed record PlanInfo(int? Schema, string? OwnerGroupRule = null, PlanPreview? Preview = null)
 {
     public const int DaclOnlySchema = 2, SaclSchema = 3;
 
@@ -157,18 +157,17 @@ public sealed record PlanInfo(int? Schema, string? OwnerGroupRule = null)
                 && doc.RootElement.TryGetProperty("schema", out var s) && s.TryGetInt32(out var n) ? n : null;
         }
         catch (Exception e) when (e is IOException or JsonException) { return new PlanInfo((int?)null); }
-        return new PlanInfo(schema, schema is DaclOnlySchema or SaclSchema ? FirstOwnerGroupRule(planFile) : null);
-    }
-
-    static string? FirstOwnerGroupRule(string planFile)
-    {
+        if (schema is not (DaclOnlySchema or SaclSchema)) return new PlanInfo(schema);
+        // One load serves the owner and group check and the preview. A plan Core cannot load says nothing of its
+        // own here: `plan`'s message stands, and no cards are shown.
         try
         {
             var plan = PermissionReset.Smb.Core.Plan.Load(planFile);
-            return plan.Rules.Prepend(plan.Default)
+            var og = plan.Rules.Prepend(plan.Default)
                 .FirstOrDefault(r => !string.IsNullOrEmpty(r.Owner) || !string.IsNullOrEmpty(r.Group))?.Label;
+            return new PlanInfo(schema, og, PlanPreview.From(plan));
         }
-        catch (PermissionReset.Smb.Core.PlanException) { return null; }
+        catch (PermissionReset.Smb.Core.PlanException) { return new PlanInfo(schema); }
     }
 
     public string? Refusal => Schema switch

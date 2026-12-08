@@ -105,9 +105,10 @@ public class ResultsTests : TempDirTests
         vm.Selected = vm.Rows[0];
         var d = vm.Detail!;
         Assert.True(d.HasChange);
-        Assert.Equal(["A;ID;0x1301bf;;;S-1-1-0  (inherited)"], d.Remove.ToArray());
+        // Read / Modify / Full control wording, never SDDL; an entry the printer does not decode stays as the CLI wrote it.
+        Assert.Equal(["Everyone: Can modify (read, write, delete) on this file.  [A:I:rwanNxtTdcy]  (inherited)"], d.Remove.ToArray());
         Assert.Equal(["A;OICI;FA;;;BA"], d.Keep.ToArray());
-        Assert.Equal(["A;OICI;0x1200a9;;;S-1-5-11"], d.Add.ToArray());
+        Assert.Equal([@"NT AUTHORITY\Authenticated Users: Can read and execute on this file.  [A:fd:rnxtcy]"], d.Add.ToArray());
         Assert.Equal("Inheritance from the parent becomes blocked.", d.ProtectedLine);
         Assert.Equal("The rule wants the file to be: protected.", d.FormLine);
         Assert.Equal("First difference the check found: ACE 2 is X, want Y", d.DifferenceLine);

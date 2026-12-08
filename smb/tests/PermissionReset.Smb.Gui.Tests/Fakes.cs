@@ -84,6 +84,9 @@ public sealed class FakeCli(string schema = "2")
     public bool ApplyStaysRunning { get; set; }
     public bool CheckStaysRunning { get; set; }
 
+    // When set, the plan build-spec writes is this body (a real plan, for the cards); otherwise a stub.
+    public string? PlanBody { get; set; }
+
     // What a schema 3 check writes into status.json (plan 7.8, 3 and 5): the probe result and the CLI's reading of
     // the target. A schema 2 check writes neither.
     public bool ProbePassed { get; set; } = true;
@@ -98,7 +101,7 @@ public sealed class FakeCli(string schema = "2")
         switch (s.Name)
         {
             case "build-spec --smb-plan":
-                File.WriteAllText(s.Stdout, $"{{\"schema\":{schema},\"rules\":[]}}");
+                File.WriteAllText(s.Stdout, PlanBody ?? $"{{\"schema\":{schema},\"rules\":[]}}");
                 return 0;
             case "permissionreset-smb plan":
                 File.WriteAllText(s.Stdout, "plan schema 2, source spec.yaml, 1 rule(s) plus default");

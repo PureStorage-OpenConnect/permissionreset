@@ -59,8 +59,8 @@
     <!-- Tab strip. All tabs stay alive; only the shown one is visible. -->
     <Border Grid.Row="2" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,0,0,1" Padding="20,6,20,0">
       <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="TabExplore" Content="Copy permissions from…" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabExplore_Click" AutomationProperties.Name="Copy permissions from tab"/>
-        <RadioButton x:Name="TabRun" Content="Run" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabRun_Click" AutomationProperties.Name="Run tab"/>
+        <RadioButton x:Name="TabExplore" Content="Explore" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabExplore_Click" AutomationProperties.Name="Explore tab"/>
+        <RadioButton x:Name="TabRun" Content="Preview/Run" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabRun_Click" AutomationProperties.Name="Preview and Run tab"/>
         <RadioButton x:Name="TabResults" Content="Results" GroupName="tabs" Style="{StaticResource TabButton}" Click="TabResults_Click" AutomationProperties.Name="Results tab"/>
       </StackPanel>
     </Border>
@@ -160,16 +160,19 @@
       </Border>
 
       <!-- Right: the run header, the stepper, progress and tiles, and one panel with tabs. -->
-      <Grid Grid.Column="1" Margin="20,12,20,16">
+      <Grid x:Name="RunRight" Grid.Column="1" Margin="20,12,20,16" SizeChanged="RunRight_SizeChanged">
         <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
+        <!-- Everything above the details panel scrolls when it is taller than the window leaves room for
+             (code-behind caps RunTopScroll, so Latest changes, Log and Commands keep a readable height). -->
+        <ScrollViewer x:Name="RunTopScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+
         <!-- Run header: name and target, sources, a state chip, one primary action for the state. -->
-        <Border Grid.Row="0" Style="{StaticResource Card}" Padding="16,12">
+        <Border Style="{StaticResource Card}" Padding="16,12">
           <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
               <Button Content="More" Style="{StaticResource SecondaryButton}" Click="More_Click" x:Name="MoreButton" AutomationProperties.Name="More run actions">
@@ -249,7 +252,8 @@
         </Border>
 
         <!-- Stepper: four steps side by side, each with one line of state. -->
-        <ItemsControl Grid.Row="1" ItemsSource="{Binding Steps}" AutomationProperties.Name="Steps">
+        <StackPanel>
+        <ItemsControl ItemsSource="{Binding Steps}" AutomationProperties.Name="Steps">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
             <DataTemplate>
@@ -276,8 +280,56 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
 
+        <!-- What the built plan will do, one card per rule, from Core's Plan (never the YAML). Before any check. -->
+        <Expander Header="What this plan does" Margin="0,0,0,8" IsExpanded="True" Visibility="{Binding PlanCards, Converter={StaticResource NullToVis}}"
+                  AutomationProperties.Name="What this plan does">
+          <Expander.Resources>
+            <DataTemplate x:Key="PlanAce">
+              <Border Style="{StaticResource Card}" Margin="0,0,0,4" Padding="10,6">
+                <StackPanel>
+                  <DockPanel>
+                    <Border DockPanel.Dock="Left" CornerRadius="4" Padding="7,1" Margin="0,0,8,0"
+                            Background="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=back}">
+                      <TextBlock Text="{Binding Tag, Converter={StaticResource AceTag}}" FontFamily="{StaticResource Font.Semibold}"
+                                 Foreground="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=text}"/>
+                    </Border>
+                    <TextBlock Text="{Binding Principal}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"/>
+                  </DockPanel>
+                  <TextBlock Text="{Binding Sentence}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+            <DataTemplate x:Key="PlanCard">
+              <Border Style="{StaticResource Card}" Margin="0,0,0,6">
+                <StackPanel>
+                  <TextBlock FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap">
+                    <Run Text="{Binding Label, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Scope, Mode=OneWay}"/>
+                  </TextBlock>
+                  <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,4" Text="{Binding DaclHeading}"/>
+                  <ItemsControl ItemsSource="{Binding DaclEntries}" ItemTemplate="{StaticResource PlanAce}"/>
+                  <StackPanel Visibility="{Binding HasAudit, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,4" Text="{Binding AuditHeading}"/>
+                    <ItemsControl ItemsSource="{Binding AuditEntries}" ItemTemplate="{StaticResource PlanAce}"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </Expander.Resources>
+          <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+            <StackPanel DataContext="{Binding PlanCards}">
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6" Text="{Binding Order}"/>
+              <ItemsControl ItemsSource="{Binding Rules}" ItemTemplate="{StaticResource PlanCard}"/>
+              <ContentControl Content="{Binding Default}" ContentTemplate="{StaticResource PlanCard}"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,2,0,6" Text="{Binding Excludes}" Visibility="{Binding HasExcludes, Converter={StaticResource BoolToVis}}"/>
+              <TextBlock Text="Not in this plan" FontFamily="{StaticResource Font.Semibold}"/>
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding NotInPlan}"/>
+            </StackPanel>
+          </ScrollViewer>
+        </Expander>
+      </StackPanel>
+
         <!-- Progress and outcome tiles: not shown before the first step. -->
-        <StackPanel Grid.Row="2" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
+        <StackPanel Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}">
           <DockPanel>
             <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}">
               <Run Text="{Binding Live.Elapsed, Mode=OneWay}"/><Run Text=" elapsed"/>
@@ -349,8 +401,11 @@
           </Border>
         </StackPanel>
 
+        </StackPanel>
+        </ScrollViewer>
+
         <!-- One details panel with tabs, in place of three stacked panes. Hidden before the first step. -->
-        <TabControl Grid.Row="3" Margin="0,8,0,0" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Details">
+        <TabControl Grid.Row="1" MinHeight="{x:Static local:MainWindow.DetailsMinHeight}" Margin="0,8,0,0" Visibility="{Binding HasStarted, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Details">
           <TabItem Header="Latest changes">
             <DockPanel>
               <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,6">
@@ -529,7 +584,7 @@
 
             <Button Content="Open in Explore" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,12,0,0"
                     Command="{Binding DataContext.OpenInExploreCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding Selected}"
-                    AutomationProperties.Name="Open the folder of this record in the first tab"/>
+                    AutomationProperties.Name="Open the folder of this record in the Explore tab"/>
             <Expander Header="Raw record" Margin="0,12,0,0" IsExpanded="False">
               <TextBox Style="{StaticResource CodePane}" Text="{Binding Detail.Raw, Mode=OneWay}" MinHeight="60" MaxHeight="200" Margin="0,6,0,0" AutomationProperties.Name="Raw record"/>
             </Expander>

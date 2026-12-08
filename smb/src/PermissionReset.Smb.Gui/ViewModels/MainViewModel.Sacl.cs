@@ -22,6 +22,9 @@ public sealed partial class MainViewModel
     // the order tick appear, and only then is the privilege a reason to refuse a check.
     public bool IsSaclPlan => PlanReady && planInfo?.HasSacl == true;
 
+    // What the built plan will do, one card per rule, from Core's Plan. Shown from plan-ready on, before any check.
+    public PlanPreview? PlanCards => PlanReady ? planInfo?.Preview : null;
+
     [ObservableProperty] string probeFolder = "";
     [ObservableProperty] bool forceRootSaclProtected;
 
@@ -198,7 +201,7 @@ public sealed partial class MainViewModel
     {
         foreach (var n in new[] { nameof(IsSaclPlan), nameof(CanEditSaclOptions), nameof(ProbeLocation), nameof(ProbeKind), nameof(ProbeText), nameof(ProbeTooltip),
                      nameof(EffectiveTarget), nameof(HasSaclGate), nameof(TargetNeedsChoice), nameof(ShowFlashBladeWarning), nameof(TargetReadingText),
-                     nameof(TargetChoiceNote), nameof(ApplyBarNotes) })
+                     nameof(TargetChoiceNote), nameof(ApplyBarNotes), nameof(PlanCards) })
             OnPropertyChanged(n);
     }
 }
