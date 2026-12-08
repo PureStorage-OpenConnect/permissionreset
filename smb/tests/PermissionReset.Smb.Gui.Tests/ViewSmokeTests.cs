@@ -229,7 +229,7 @@ public class MainWindowSmokeTests
         Assert.True(rig.Vm.CanApply);                                      // the same gate as before: the last part of the root
         var texts = Render(rig.Vm, tab, out var buttons);
         Assert.Contains("Apply 3 writes to " + rig.DataRoot, texts);
-        Assert.Contains(texts, t => t.StartsWith("✓ 4 done: check, errors, writes, root name"));   // the done gates are one summary line
+        Assert.Contains(texts, t => t.StartsWith("✓ 3 done: check, errors, writes"));   // the done gates are one summary line; the root-name row stays under it
         Assert.Contains(buttons, b => b.Content == "Apply…" && b.Vis == System.Windows.Visibility.Visible);   // no gate left
     }
 

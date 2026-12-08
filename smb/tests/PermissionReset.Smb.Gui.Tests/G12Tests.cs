@@ -17,9 +17,36 @@ public class ChecklistG12Tests : IDisposable
         Assert.Equal(["Root name"], Vm.OpenGates.Select(g => g.Key).ToArray());
         Assert.Equal("3 done: check, errors, writes", Vm.DoneSummary);
         Vm.ConfirmText = Vm.ConfirmationPhrase;
-        Assert.Empty(Vm.OpenGates);
-        Assert.Equal("4 done: check, errors, writes, root name", Vm.DoneSummary);
+        // The root-name row the operator was typing in stays until the run moves on; it is not in the summary twice.
+        Assert.Equal(["Root name"], Vm.OpenGates.Select(g => g.Key).ToArray());
+        Assert.True(Vm.OpenGates[0].Done);
+        Assert.Equal("3 done: check, errors, writes", Vm.DoneSummary);
         Assert.Equal(("Before apply · 4 of 4 done", "Apply…"), (Vm.ChecklistTitle, Vm.ApplyButtonText));
+    }
+
+    // Robert's G-1.2 bug: after the first character the box lost focus. The rows were a new list on every keystroke, so
+    // WPF built a new TextBox. The list is now one collection of one item per gate, changed in place.
+    [Fact]
+    public async Task TypingTheRootName_NeverRebuildsTheRow_NotEvenWhenTheGateTurnsDone()
+    {
+        await rig.WithCheckAsync();
+        var list = Vm.OpenGates;
+        var row = list.Single();
+        var changes = 0;
+        ((System.Collections.Specialized.INotifyCollectionChanged)list).CollectionChanged += (_, _) => changes++;
+        var sources = 0;
+        Vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MainViewModel.OpenGates)) sources++; };
+        var phrase = Vm.ConfirmationPhrase;
+        for (var i = 1; i <= phrase.Length; i++) Vm.ConfirmText = phrase[..i];
+        Assert.Same(list, Vm.OpenGates);
+        Assert.Same(row, Vm.OpenGates.Single());
+        Assert.True(row.Done);
+        Assert.Equal(0, changes);
+        Assert.Equal(0, sources);
+        Vm.ConfirmText = phrase[..1];                        // typing on after it was done: still the same row, now open again
+        Assert.False(row.Done);
+        Assert.Same(row, Vm.OpenGates.Single());
+        Assert.Equal(0, changes);
     }
 
     [Fact]

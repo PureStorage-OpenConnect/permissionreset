@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PermissionReset.Smb.Gui.Services;
@@ -18,6 +19,25 @@ public sealed record GateRow(string Key, string Value, bool Done, string Reason,
     public string Hint => Control == GateControl.None ? Reason : "";
     // The word the summary line uses for a done gate.
     public string Short => Key switch { "Writes found" => "writes", "Audit-safe write" => "audit-safe", _ => Key.ToLowerInvariant() == "nfs order" ? "NFS order" : Key.ToLowerInvariant() };
+}
+
+// The row the checklist shows for one gate. One item lives as long as the gate is listed; its text and state change in
+// place, so the control inside its template is never rebuilt while the operator is using it.
+public sealed class GateItem : ObservableObject
+{
+    string value = "", reason = "";
+    bool done;
+    public GateItem(GateRow row) { Key = row.Key; Control = row.Control; Update(row); }
+    public string Key { get; }
+    public GateControl Control { get; }
+    public bool HasTarget => Control == GateControl.Target;
+    public bool HasOrder => Control == GateControl.Order;
+    public bool HasRoot => Control == GateControl.Root;
+    public string Value { get => value; private set => SetProperty(ref this.value, value); }
+    public bool Done { get => done; private set => SetProperty(ref done, value); }
+    public string Reason { get => reason; private set { if (SetProperty(ref reason, value)) OnPropertyChanged(nameof(Hint)); } }
+    public string Hint => Control == GateControl.None ? Reason : "";
+    public void Update(GateRow row) { Value = row.Value; Done = row.Done; Reason = row.Reason; }
 }
 
 // G-1.2, 7.9.2: the apply checklist. Every gate is one row, all at once. ApplyBlockedReason is the first row
@@ -91,12 +111,45 @@ public sealed partial class MainViewModel
     public string BarReason => ShowChecklist ? "" : ApplyBlockedReason;
 
     // 7.9.2: a done gate is a word in one summary line, an open gate is a full row.
-    public IReadOnlyList<GateRow> OpenGates => ApplyGates.Where(g => !g.Done).ToList();
+    // The rows are one stable collection of one stable item per gate, updated in place: a new list or a new item on a
+    // keystroke would make WPF build a new TextBox, and the box being typed in would lose its focus and its caret.
+    // A gate with a control (the target, the order tick, the root name) that was seen open stays a row when it turns
+    // done, so the control the operator is using does not vanish under their hand; it leaves the list when the run moves on.
+    readonly ObservableCollection<GateItem> openGates = [];
+    readonly HashSet<string> pinnedGates = [];
+
+    public ObservableCollection<GateItem> OpenGates
+    {
+        get { SyncOpenGates(); return openGates; }
+    }
+
+    void SyncOpenGates()
+    {
+        var gates = ApplyGates;
+        if (CheckResult is null || IsBusy || ApplyStarted) pinnedGates.Clear();
+        else foreach (var g in gates) if (!g.Done && g.Control != GateControl.None) pinnedGates.Add(g.Key);
+        var wanted = gates.Where(g => !g.Done || pinnedGates.Contains(g.Key)).ToList();
+        for (var i = openGates.Count - 1; i >= 0; i--)
+            if (!wanted.Any(g => g.Key == openGates[i].Key)) openGates.RemoveAt(i);
+        for (var i = 0; i < wanted.Count; i++)
+        {
+            var at = -1;
+            for (var j = 0; j < openGates.Count; j++) if (openGates[j].Key == wanted[i].Key) { at = j; break; }
+            if (at < 0) openGates.Insert(i, new GateItem(wanted[i]));
+            else
+            {
+                if (at != i) openGates.Move(at, i);
+                openGates[i].Update(wanted[i]);
+            }
+        }
+    }
+
     public string DoneSummary
     {
         get
         {
-            var done = ApplyGates.Where(g => g.Done).Select(g => g.Short).ToList();
+            SyncOpenGates();
+            var done = ApplyGates.Where(g => g.Done && !pinnedGates.Contains(g.Key)).Select(g => g.Short).ToList();
             return done.Count == 0 ? "" : $"{done.Count} done: {string.Join(", ", done)}";
         }
     }
@@ -123,8 +176,9 @@ public sealed partial class MainViewModel
 
     void NotifyGates()
     {
+        SyncOpenGates();
         foreach (var n in new[] { nameof(ApplyGates), nameof(GatesDone), nameof(GatesTotal), nameof(GatesLeft), nameof(ChecklistTitle),
-                     nameof(ApplyButtonText), nameof(ShowChecklist), nameof(ChecklistClosed), nameof(BarReason), nameof(OpenGates), nameof(DoneSummary), nameof(HasDoneSummary), nameof(ApplyStarted) })
+                     nameof(ApplyButtonText), nameof(ShowChecklist), nameof(ChecklistClosed), nameof(BarReason), nameof(DoneSummary), nameof(HasDoneSummary), nameof(ApplyStarted) })
             OnPropertyChanged(n);
         AutoChecklist();
     }

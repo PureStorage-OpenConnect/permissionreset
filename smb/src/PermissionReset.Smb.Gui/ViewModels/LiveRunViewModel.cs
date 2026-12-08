@@ -50,6 +50,9 @@ public sealed partial class LiveRunViewModel : ObservableObject
     string? stateDir;
     long recordCount;
 
+    // The time since Begin; a test replaces it to make the rate exact.
+    internal Func<TimeSpan>? Now { get; set; }
+
     public LiveRunViewModel()
     {
         foreach (var (name, label, always) in TileOrder) Tiles.Add(new OutcomeTile(name, label, always));
@@ -166,6 +169,10 @@ public sealed partial class LiveRunViewModel : ObservableObject
         else if (recordsTail is not null)
         {
             Objects = recordCount;
+            // An apply writes no status.json, so there is no CLI rate: it is the records counted so far over the time
+            // since the step began, the same objects-per-second the status file would carry.
+            var secs = (Now ?? (() => clock.Elapsed))().TotalSeconds;
+            RatePerSec = secs > 0 ? (long)Math.Round(recordCount / secs) : 0;
             foreach (var t in Tiles) t.Count = tally.GetValueOrDefault(t.Name);
             if (p.Rows.Count > 0) NowIn = p.Rows[^1].Path;
         }
