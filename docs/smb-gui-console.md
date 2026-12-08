@@ -29,9 +29,9 @@ or the counts in the `status.json` the CLI wrote. It needs `permissionreset-smb.
 of the same version next to it (the CLI's `version` is compared with the console's, and a mismatch or a
 missing tool disables every step). `--tools DIR` points it at another directory.
 
-Out of scope, on purpose: an ACL editor, SACL / audit rules in a run, effective access,
-identity switching, pause of an apply. A `schema 3` plan (any rule sets `sacl:`) is refused after `build-spec`,
-before any run.
+Out of scope, on purpose: an ACL editor, effective access, identity switching, pause of an apply,
+owner or group rules. A `schema 3` plan (any rule sets `sacl:`) runs since G-2, with its own gates
+([The audit-entries console](#the-audit-entries-console-g-2)); it is built, not qualified.
 
 ## Gates
 
@@ -117,9 +117,9 @@ directory is recorded again after a resume); the CLI's summary in the log is the
 Progress shows a percentage only when `status.json` carries `previous_total`.
 
 
-## The Run and Results tabs (G-1.1)
+## The Preview/Run and Results tabs (G-1.1)
 
-The Run tab is a header, a stepper and one details panel:
+The Preview/Run tab is a header, a stepper and one details panel:
 
 - **Header.** The run's name, target and sources, a state chip and one primary action for the state
   the run is in. **More** holds Force stop, New run, Open run folder and All runs.
@@ -141,13 +141,13 @@ refused) and **Apply…**. The operator confirms where they are and does not hav
 the gate is closed the bar says why; with errors it links to them. The gates are the same as before; only
 where the confirmation lives changed.
 
-## Copy permissions from… (the first tab)
+## Copy permissions from… (the Explore tab)
 
 Status: **implementation done; hardware qualification pending.** This is plan-smb-gui.md phases G1
 (Explore, plain-language descriptors) and G2 (spec from a copied folder and file), cut down to what the DACL
-console needs. Out of scope still: Connect modes, Effective access, Copy SDDL, an ACL editor.
+console needs. Out of scope still: Connect modes, Effective access, an ACL editor.
 
-The window has two tabs. **Copy permissions from…** comes first and hands its result to **Run console**:
+The **Explore** tab comes first and hands its result to **Preview/Run**:
 
 1. **Explore.** Open a share or folder. The tree lists names with `System.IO` (one level per expand;
    reparse points are shown and not followed). Selecting an object reads its descriptor, and its parents'
@@ -168,8 +168,9 @@ The window has two tabs. **Copy permissions from…** comes first and hands its 
    The cards then say in plain words what the spec does to every folder and file under the target, what
    is not in it, and how each account is written.
 4. **Target** (a share or subfolder), then **Check target**: a fresh run on that spec and target
-   (through the same unfinished-run guard as New run) that builds the plan and runs the check, which writes
-   nothing, or **Use in run**, which only opens the run. Apply is always a separate step.
+   (through the same unfinished-run guard as New run) that builds the plan and runs the check (it writes
+   nothing to the tree; on a `schema 3` plan it creates and removes one probe object), or **Use in run**,
+   which only opens the run. Apply is always a separate step.
 
 Principals: a spec names an account. For each SID in the explicit entries you copy the console asks
 Windows for the account, tries `name@DOMAIN`, `name@machineDnsDomain` and then `DOMAIN\name` (the only form that works for `BUILTIN\Users`, `NT AUTHORITY\SYSTEM` and the like), and accepts a candidate only
@@ -182,8 +183,8 @@ What it says plainly, because the spec cannot carry it:
 - A rule whose source has no entry of its own (typical for a file that inherits) makes **no change** to
   those objects; both empty is blocked.
 - Whether an object blocks inheritance is not in the spec; the screen notes it.
-- Audit (SACL) entries are described in Explore but **not carried**: the console stays DACL-only, keeps each
-  object's own audit entries, and never produces a schema 3 plan.
+- Audit (SACL) entries are described in Explore and **not carried** unless "Also copy audit entries" is on
+  (G-2, below). Off, the spec is DACL-only, each object keeps its own audit entries, and the plan is schema 2.
 
 Boundary: the GUI project references **Core only** (it decodes descriptors and describes entries). It never
 references the Windows project, never writes an ACL, and a test scans its sources for the write APIs
@@ -228,7 +229,7 @@ passes the CLI's own options and shows what the CLI wrote. Implementation done; 
 
 Status: implementation done; qualification pending (a lab check on a real plan and share).
 
-- **Run tab: "What this plan does".** Once Build plan has made a valid plan, the Run tab shows one card per
+- **Preview/Run tab: "What this plan does".** Once Build plan has made a valid plan, the tab shows one card per
   rule, in the plan's order, before any check. The cards are built from Core's `Plan` (the console never
   reads the YAML) and say, in plain words, which objects the rule reaches (the type, the name pattern and
   `match.path`, which is root-relative and not case sensitive under this CLI), what access entries it sets
@@ -281,7 +282,7 @@ candidate that produced it (MAINTAINERS.md, section 4).
 
 Not qualified, and not claimed:
 
-- **SACL plans.** The console refuses a schema 3 plan before any run.
+- **SACL plans.** The console runs schema 3 plans since G-2; that path is built, not qualified.
 - **FlashBlade over SMB.**
 - **Multi-monitor window sizing.** The window grows to the primary monitor's work area; behavior on
   a second monitor, mixed DPI or a changed taskbar was not tested.
