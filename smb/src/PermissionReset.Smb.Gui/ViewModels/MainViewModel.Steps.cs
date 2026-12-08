@@ -318,7 +318,7 @@ public sealed partial class MainViewModel
         });
     }
 
-    // Builds the plan and, when that went well, runs the check: the two steps that write nothing.
+    // Builds the plan and, when that went well, runs the check: neither writes to the tree (a schema 3 check creates and removes one probe object).
     async Task PlanAndCheckAsync()
     {
         await BuildPlanAsync();

@@ -285,7 +285,7 @@
           <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="{Binding UseInRunBlockedReason}"
                      Visibility="{Binding UseInRunBlockedReason, Converter={StaticResource NonEmptyToVis}}"/>
           <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0"
-                     Text="Apply is a separate step, after you review the results."/>
+                     Text="The check writes nothing to the tree. With audit entries it creates and removes one probe object. Apply is a separate step, after you review the results." TextWrapping="Wrap"/>
 
           <Expander Header="Commands (exactly what ran)" Margin="0,12,0,0" IsExpanded="False" Visibility="{Binding CommandsText, Converter={StaticResource NonEmptyToVis}}">
             <TextBox Style="{StaticResource CodePane}" Text="{Binding CommandsText, Mode=OneWay}" MinHeight="90" MaxHeight="220" Margin="0,6,0,0"
