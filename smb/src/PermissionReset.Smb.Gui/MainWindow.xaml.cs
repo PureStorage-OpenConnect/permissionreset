@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
+using PermissionReset.Smb.Gui.Services;
 using PermissionReset.Smb.Gui.ViewModels;
 
 namespace PermissionReset.Smb.Gui;
@@ -12,12 +13,14 @@ namespace PermissionReset.Smb.Gui;
 public partial class MainWindow : Window
 {
     readonly MainViewModel vm;
+    readonly UiSettings settings = new();
 
     public MainWindow(MainViewModel vm)
     {
         this.vm = vm;
         DataContext = vm;
         InitializeComponent();
+        if (settings.ResultsDetailWidth is { } w) ResultsDetailColumn.Width = new GridLength(w);
 
         // Follow the newest record while the box is ticked; unticking it lets the operator read.
         vm.Live.Rows.CollectionChanged += (_, e) =>
@@ -97,6 +100,10 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (e.Column.SortMemberPath is "result" or "path") vm.Results.Sort(e.Column.SortMemberPath);
     }
+
+    // The detail panel keeps the width the operator dragged it to (7.9.5).
+    void ResultsSplitter_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) =>
+        settings.ResultsDetailWidth = ResultsDetailColumn.ActualWidth;
 
     async void ExportCsv_Click(object sender, RoutedEventArgs e)
     {

@@ -40,6 +40,12 @@
   <SolidColorBrush x:Key="Warn.Text" Color="#7D3412"/>
   <SolidColorBrush x:Key="Error.Back" Color="#F8D3CF"/>
   <SolidColorBrush x:Key="Error.Text" Color="#7A1F17"/>
+  <!-- Meaning of color across the console: Ok = allow, Error and Stop = deny or an error, Warn = the user must act,
+       Info = a note, Audit = an audit entry (information, never red). Words always say it too. -->
+  <SolidColorBrush x:Key="Info.Back" Color="#DCE9F5"/>
+  <SolidColorBrush x:Key="Info.Text" Color="#1D3F66"/>
+  <SolidColorBrush x:Key="Audit.Back" Color="#DDE3EC"/>
+  <SolidColorBrush x:Key="Audit.Text" Color="#2C3E5A"/>
 
   <FontFamily x:Key="Font.Body">pack://application:,,,/Fonts/#Pure Sans, Arial</FontFamily>
   <FontFamily x:Key="Font.Display">pack://application:,,,/Fonts/#Pure Sans SemiBold, Arial</FontFamily>
@@ -195,4 +201,32 @@
       </Setter.Value>
     </Setter>
   </Style>
+
+  <!-- A note (information or warning), one template for every view. Information: light blue with an "i". Warning: amber with a
+       warning sign. The icon and the text say the kind, so color is never alone. Red is for errors and denies only. -->
+  <DataTemplate x:Key="NoteTemplate">
+    <Border x:Name="box" Background="{StaticResource Info.Back}" Padding="10,6" Margin="0,0,0,4" CornerRadius="6">
+      <DockPanel>
+        <Grid DockPanel.Dock="Left" Width="20" Height="20" Margin="0,0,8,0" VerticalAlignment="Top" AutomationProperties.Name="Information">
+          <Ellipse x:Name="infoIcon" Stroke="{StaticResource Info.Text}" StrokeThickness="1.5"/>
+          <TextBlock x:Name="infoGlyph" Text="i" FontFamily="{StaticResource Font.Semibold}" FontSize="14" Foreground="{StaticResource Info.Text}"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <Path x:Name="warnIcon" Data="M10,2 L19,18 L1,18 Z" Stroke="{StaticResource Warn.Text}" StrokeThickness="1.5" StrokeLineJoin="Round" Stretch="Fill" Visibility="Collapsed"/>
+          <TextBlock x:Name="warnGlyph" Text="!" FontFamily="{StaticResource Font.Semibold}" FontSize="14" Foreground="{StaticResource Warn.Text}"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,3,0,0" Visibility="Collapsed"/>
+        </Grid>
+        <TextBlock x:Name="text" Text="{Binding Text}" Foreground="{StaticResource Info.Text}" TextWrapping="Wrap"/>
+      </DockPanel>
+    </Border>
+    <DataTemplate.Triggers>
+      <DataTrigger Binding="{Binding IsWarning}" Value="True">
+        <Setter TargetName="box" Property="Background" Value="{StaticResource Warn.Back}"/>
+        <Setter TargetName="text" Property="Foreground" Value="{StaticResource Warn.Text}"/>
+        <Setter TargetName="infoIcon" Property="Visibility" Value="Collapsed"/>
+        <Setter TargetName="infoGlyph" Property="Visibility" Value="Collapsed"/>
+        <Setter TargetName="warnIcon" Property="Visibility" Value="Visible"/>
+        <Setter TargetName="warnGlyph" Property="Visibility" Value="Visible"/>
+      </DataTrigger>
+    </DataTemplate.Triggers>
+  </DataTemplate>
 </ResourceDictionary>

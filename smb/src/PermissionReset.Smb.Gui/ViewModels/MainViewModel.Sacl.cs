@@ -29,7 +29,7 @@ public sealed partial class MainViewModel
     [ObservableProperty] bool forceRootSaclProtected;
 
     // The probe's folder and the root choice are settled before the first check and fixed after it: the check
-    // proves the audit bypass in that folder, and the apply must be about what was proven.
+    // proves the audit-safe write in that folder, and the apply must be about what was proven.
     public bool CanEditSaclOptions => IsSaclPlan && !IsBusy && Step(StepKind.Check).State == StepState.Pending;
 
     // Where the probe will be made: the Probe folder, or ROOT when it is empty.
@@ -123,6 +123,17 @@ public sealed partial class MainViewModel
         var t => $"The CLI could not recognize this target as a FlashArray or a FlashBlade ({t.Basis}).",
     };
 
+    // 7.9.3: the reading as key and value pairs. "A hint, not proof" is the key's tooltip, not a sentence on the screen.
+    public string TargetReadingValue => Target switch
+    {
+        null => "No reading given",
+        { Array: TargetReading.FlashArray } => "FlashArray",
+        { Array: TargetReading.FlashBlade } => "FlashBlade",
+        _ => "Not recognized",
+    };
+    public string TargetBasisValue => Target is { Basis.Length: > 0 } t ? t.Basis : "None given";
+    public string TargetReadingHint => "This is the CLI's hint from the target, not proof. Choose what the target is.";
+
     public string TargetChoiceNote => TargetChoice.Length == 0 ? ""
         : Target is null || Target.Array != TargetChoice
             ? $"You chose {Label(TargetChoice)}; the CLI's reading was {(Target is null ? "not given" : Label(Target.Array))}. Both are recorded with the run."
@@ -191,7 +202,7 @@ public sealed partial class MainViewModel
     void NotifySacl()
     {
         foreach (var n in new[] { nameof(IsSaclPlan), nameof(CanEditSaclOptions), nameof(ProbeLocation), nameof(ProbeKind), nameof(ProbeText), nameof(ProbeTooltip),
-                     nameof(EffectiveTarget), nameof(HasSaclGate), nameof(TargetNeedsChoice), nameof(ShowFlashBladeWarning), nameof(TargetReadingText),
+                     nameof(EffectiveTarget), nameof(HasSaclGate), nameof(TargetNeedsChoice), nameof(ShowFlashBladeWarning), nameof(TargetReadingText), nameof(TargetReadingValue), nameof(TargetBasisValue),
                      nameof(TargetChoiceNote), nameof(ApplyBarNotes), nameof(PlanCards), nameof(InputsLine), nameof(PlanOneLine), nameof(ShowDetails) })
             OnPropertyChanged(n);
     }

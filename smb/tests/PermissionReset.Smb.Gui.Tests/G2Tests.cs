@@ -318,7 +318,7 @@ public class SaclRunTests
     {
         using var rig = await Checked(tune: c => c.WriteProbe = false);
         Assert.Equal(ProbeKind.NotProven, rig.Vm.ProbeKind);
-        Assert.Contains("The audit bypass was not proven", rig.Vm.ApplyBlockedReason);
+        Assert.Contains("The audit-safe write was not proven", rig.Vm.ApplyBlockedReason);
     }
 
     [Fact]
@@ -403,6 +403,17 @@ public class SaclRunTests
         Assert.Contains("accept SACL writes on FlashBlade are not qualified", target.Reason);
         rig.Vm.AcceptNotQualified = true;
         Assert.True(rig.Vm.ApplyGates.Single(g => g.Key == "Target type").Done);
+    }
+
+    // 7.9.3: the reading is a key and a value, with the "hint, not proof" in a tooltip rather than a sentence.
+    [Fact]
+    public async Task TheTargetReading_IsKeyAndValuePairs()
+    {
+        using var rig = await Checked(tune: c => c.TargetArray = "flashblade");
+        Assert.Equal("FlashBlade", rig.Vm.TargetReadingValue);
+        Assert.Contains("maximum name length", rig.Vm.TargetBasisValue);
+        Assert.Contains("not proof", rig.Vm.TargetReadingHint);
+        Assert.DoesNotContain("hint, not proof", rig.Vm.TargetBasisValue);
     }
 
     [Fact]

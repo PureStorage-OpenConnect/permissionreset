@@ -50,6 +50,8 @@ public sealed record PreviewRule(bool IsDirectory, string Source, bool ChangesNo
 public sealed record PreviewAccount(string Sid, string Display, string Written, bool SameBothWays)
 {
     public string BothWays => SameBothWays ? " · same SID both ways" : " · not verified";
+    // The accounts table's Checked column (7.9.3).
+    public string Checked => SameBothWays ? "Same SID both ways" : "Not verified";
 }
 public sealed record SpecPreview(IReadOnlyList<PreviewRule> Rules, IReadOnlyList<PreviewAccount> Accounts, bool IncludesAudit = false);
 
@@ -167,7 +169,7 @@ public sealed class SpecMaker(IToolRunner runner, ToolPaths tools, SidNames sids
             warnings.Add("Audit (SACL) entries are not carried: this spec changes access entries only, and keeps each object's audit entries. Tick Also copy audit entries to carry them.");
         else
         {
-            warnings.Add("Audit entries are copied into the spec. The preview shows access entries only. A plan with audit entries needs SeSecurityPrivilege, and its check proves the audit bypass first.");
+            warnings.Add("Audit entries are copied into the spec, and the preview shows them. The audit-safe write needs SeSecurityPrivilege, and the check proves it first.");
             if (dirSacl is null && fileSacl is null)
                 warnings.Add("Neither source has an audit entry of its own, so the spec carries none and keeps each object's own.");
         }
