@@ -212,7 +212,6 @@ inspect output.
 
 The console runs `schema 3` plans (DACL plus `sacl:`) as well as `schema 2`. It adds no write path: it
 passes the CLI's own options and shows what the CLI wrote. Implementation done; lab-qualified on FlashArray (private lab record). FlashBlade is display-checked only: FlashBlade SMB apply and a written `sacl_change` on FlashBlade are not qualified.
-(private lab record).
 
 - **Privilege chip.** Always shown in the Run header, read from `permissionreset-smb privileges`. A `schema 3`
   plan is refused just before Check and Validate when `SeSecurityPrivilege` is not enabled, with the
