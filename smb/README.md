@@ -19,10 +19,10 @@ read-only at `700630b` ([results](../benchmarks/qual-smb-check-700630b-20261116/
 Each release is qualified on its own assets. SACL writes (phase 3) are built, and only the combined-write path has a hardware run (#103, #105);
 a change to the write path needs its own hardware run before the next `smb-v*` tag.
 
-**Next: `smb-v0.3.0` (not tagged).** The version in this tree is `0.3.0`. It adds `permissionreset-smb-gui.exe`,
+**`smb-v0.3.0`** is tagged and published (2026-12-03, not marked latest). It adds `permissionreset-smb-gui.exe`,
 a thin WPF run console for DACL resets that only drives this CLI and `build-spec.exe`
-([the console](../docs/smb-gui-console.md): accepted in a lab qualification on FlashArray over SMB,
-DACL plans only; not qualified for SACL plans, FlashBlade SMB or multi-monitor sizing). The release zip then
+([the console](../docs/smb-gui-console.md): accepted in a lab qualification on FlashArray over SMB; SACL plans on FlashArray are
+lab-qualified (private lab record); not qualified: SACL plans on FlashBlade (FlashBlade SMB apply and a written `sacl_change`) and multi-monitor sizing). The release zip
 carries three exes. The CLI changed only by G0, which moved the Win32 layer into its own project with no
 intended behavior change (#107); no hardware run is claimed for that move, so the release smoke covers it.
 
