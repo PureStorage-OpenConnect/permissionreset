@@ -79,7 +79,7 @@ public sealed class InverseNonEmptyToVisibilityConverter : IValueConverter
 }
 
 // An ACE tag from Core ("ALLOW", "DENY", "AUDIT SUCCESS") shown in sentence case, with its own pair of
-// colors: allow green, deny red, audit orange. The text always says the type, so color is never alone.
+// colors: allow green, deny red, audit slate blue. The text always says the type, so color is never alone.
 public sealed class AceTagConverter : IValueConverter
 {
     public static string Sentence(string tag) =>
@@ -88,7 +88,7 @@ public sealed class AceTagConverter : IValueConverter
     public static string KeyFor(string tag, bool back)
     {
         var t = tag.ToUpperInvariant();
-        var pair = t.StartsWith("ALLOW") ? "Ok" : t.StartsWith("DENY") ? "Stop" : t.StartsWith("AUDIT") ? "Warn" : "Muted";
+        var pair = t.StartsWith("ALLOW") ? "Ok" : t.StartsWith("DENY") ? "Stop" : t.StartsWith("AUDIT") ? "Audit" : "Muted";
         return $"{pair}.{(back ? "Back" : "Text")}";
     }
 
@@ -111,7 +111,7 @@ public sealed class BadgeKindConverter : IValueConverter
     public static string KeyFor(string kind, bool back) => (kind, back) switch
     {
         ("inherits", true) => "Ok.Back", ("inherits", false) => "Ok.Text",
-        ("protected", true) => "Stop.Back", ("protected", false) => "Stop.Text",
+        ("protected", true) => "Info.Back", ("protected", false) => "Info.Text",
         ("mixed", true) => "Muted.Back", ("mixed", false) => "Muted.Text",
         ("failed", true) => "Error.Back", ("failed", false) => "Error.Text",
         (_, true) => "Surface.Content", _ => "Text.Secondary",

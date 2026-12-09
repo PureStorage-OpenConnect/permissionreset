@@ -138,3 +138,19 @@ public sealed record PlanPreview(
         return parts.Count == 0 ? "" : "The plan skips " + string.Join("; ", parts) + ". A skipped object is not changed.";
     }
 }
+
+// A note beside the spec or the plan: information (neutral blue, an "i") or a warning (amber, a warning sign: the user
+// must act). Red is only for an error or a deny, and those are not notes. Every note the spec maker writes today is
+// information: none needs the user to act, so nothing here is amber until one does.
+public sealed record NoteItem(string Kind, string Text)
+{
+    public const string Info = "Info";
+    public const string Warning = "Warning";
+    public bool IsWarning => Kind == Warning;
+
+    // Notes that ask the user to do something. None of the spec maker's notes does.
+    static readonly string[] ActionPrefixes = ["Action needed:"];
+
+    public static NoteItem Classify(string text) =>
+        new(ActionPrefixes.Any(p => text.StartsWith(p, StringComparison.Ordinal)) ? Warning : Info, text);
+}

@@ -137,7 +137,7 @@
                       </Style.Triggers>
                     </Style>
                   </Border.Style>
-                  <TextBlock Text="{Binding ProbeText}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap" AutomationProperties.Name="Audit bypass chip">
+                  <TextBlock Text="{Binding ProbeText}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap" AutomationProperties.Name="Audit-safe write chip">
                     <TextBlock.Style>
                       <Style TargetType="TextBlock">
                         <Setter Property="Foreground" Value="{StaticResource Muted.Text}"/>
@@ -194,7 +194,7 @@
               <StackPanel Margin="0,0,16,0">
                 <TextBlock Style="{StaticResource SectionLabel}" Margin="0,0,0,4" Text="Probe folder"/>
                 <TextBox Style="{StaticResource Field}" Text="{Binding ProbeFolder, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Probe folder"
-                         ToolTip="Empty means the root. The check makes and removes one temporary object here to prove the audit bypass. The folder must exist, on the same volume as the root."/>
+                         ToolTip="Empty means the root. The check makes and removes one temporary object here to prove the audit-safe write. The folder must exist, on the same volume as the root."/>
               </StackPanel>
               <CheckBox Grid.Column="1" Content="Root: block inherited audit entries" IsChecked="{Binding ForceRootSaclProtected}" VerticalAlignment="Bottom" Margin="0,0,0,10"
                         AutomationProperties.Name="Root: block inherited audit entries" ToolTip="Off by default: the plan's own rule decides. Fixed after the first check."/>
@@ -287,7 +287,7 @@
         <TabControl.Resources>
           <!-- The entries of a rule as a table: Type, Who, Rights, Applies to (7.9.3). The columns share their widths. -->
           <DataTemplate x:Key="PlanAceTable">
-            <StackPanel Grid.IsSharedSizeScope="True" Margin="0,4,0,0">
+            <StackPanel x:Name="aceTableRoot" Grid.IsSharedSizeScope="True" Margin="0,4,0,0">
               <Grid Margin="8,0,0,2">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition SharedSizeGroup="aceType" Width="Auto"/>
@@ -325,6 +325,7 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
             </StackPanel>
+            <DataTemplate.Triggers><DataTrigger Binding="{Binding Count}" Value="0"><Setter TargetName="aceTableRoot" Property="Visibility" Value="Collapsed"/></DataTrigger></DataTemplate.Triggers>
           </DataTemplate>
           <DataTemplate x:Key="PlanCard">
             <Border Style="{StaticResource Card}" Margin="0,0,0,8">
@@ -478,7 +479,7 @@
             <Style TargetType="Border">
               <Setter Property="Background" Value="{StaticResource Muted.Back}"/>
               <Style.Triggers>
-                <DataTrigger Binding="{Binding Tag}" Value="Remove"><Setter Property="Background" Value="{StaticResource Stop.Back}"/></DataTrigger>
+                <DataTrigger Binding="{Binding Tag}" Value="Remove"><Setter Property="Background" Value="{StaticResource Surface.Muted}"/></DataTrigger>
                 <DataTrigger Binding="{Binding Tag}" Value="Add"><Setter Property="Background" Value="{StaticResource Ok.Back}"/></DataTrigger>
               </Style.Triggers>
             </Style>
@@ -488,7 +489,7 @@
               <Style TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{StaticResource Muted.Text}"/>
                 <Style.Triggers>
-                  <DataTrigger Binding="{Binding Tag}" Value="Remove"><Setter Property="Foreground" Value="{StaticResource Stop.Text}"/></DataTrigger>
+                  <DataTrigger Binding="{Binding Tag}" Value="Remove"><Setter Property="Foreground" Value="{StaticResource Muted.Text}"/></DataTrigger>
                   <DataTrigger Binding="{Binding Tag}" Value="Add"><Setter Property="Foreground" Value="{StaticResource Ok.Text}"/></DataTrigger>
                 </Style.Triggers>
               </Style>
@@ -575,7 +576,7 @@
                       <TextBlock.Style>
                         <Style TargetType="TextBlock">
                           <Setter Property="Text" Value="○"/>
-                          <Setter Property="Foreground" Value="{StaticResource Stop.Text}"/>
+                          <Setter Property="Foreground" Value="{StaticResource Warn.Text}"/>
                           <Style.Triggers>
                             <DataTrigger Binding="{Binding Done}" Value="True">
                               <Setter Property="Text" Value="✓"/>
@@ -655,7 +656,7 @@
           <TextBlock Style="{StaticResource Caption}" Text="{Binding ChecklistTitle}" Visibility="{Binding ChecklistClosed, Converter={StaticResource BoolToVis}}"/>
           <TextBlock Style="{StaticResource Caption}" Text="{Binding ApplyBarNotes}" Visibility="{Binding ApplyBarNotes, Converter={StaticResource NonEmptyToVis}}"/>
           <StackPanel Orientation="Horizontal">
-            <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Stop.Text}" VerticalAlignment="Center"
+            <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource Warn.Text}" VerticalAlignment="Center"
                        Text="{Binding BarReason}" Visibility="{Binding BarReason, Converter={StaticResource NonEmptyToVis}}"/>
             <Button Content="{Binding ShowErrorsText}" Style="{StaticResource LinkButton}" Margin="8,0,0,0"
                     Command="{Binding ShowResultsCommand}" CommandParameter="error"

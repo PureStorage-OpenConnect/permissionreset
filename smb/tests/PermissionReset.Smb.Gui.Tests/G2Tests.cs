@@ -318,7 +318,7 @@ public class SaclRunTests
     {
         using var rig = await Checked(tune: c => c.WriteProbe = false);
         Assert.Equal(ProbeKind.NotProven, rig.Vm.ProbeKind);
-        Assert.Contains("The audit bypass was not proven", rig.Vm.ApplyBlockedReason);
+        Assert.Contains("The audit-safe write was not proven", rig.Vm.ApplyBlockedReason);
     }
 
     [Fact]

@@ -29,7 +29,7 @@ public sealed partial class MainViewModel
     [ObservableProperty] bool forceRootSaclProtected;
 
     // The probe's folder and the root choice are settled before the first check and fixed after it: the check
-    // proves the audit bypass in that folder, and the apply must be about what was proven.
+    // proves the audit-safe write in that folder, and the apply must be about what was proven.
     public bool CanEditSaclOptions => IsSaclPlan && !IsBusy && Step(StepKind.Check).State == StepState.Pending;
 
     // Where the probe will be made: the Probe folder, or ROOT when it is empty.

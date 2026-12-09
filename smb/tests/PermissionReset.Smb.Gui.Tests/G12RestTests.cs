@@ -1,3 +1,4 @@
+using PermissionReset.Smb.Core;
 using System.Windows;
 using System.Windows.Controls;
 using PermissionReset.Smb.Gui.Services;
@@ -143,5 +144,124 @@ public class UiSettingsTests : TempDirTests
         Assert.Null(new UiSettings(file).ResultsDetailWidth);
         File.WriteAllText(file, "{\"results_detail_width\":\"wide\"}");
         Assert.Null(new UiSettings(file).ResultsDetailWidth);
+    }
+}
+
+// Robert's review of 587f3de: no empty tables, and one color rule for the whole console.
+public class EmptyTableAndColorRuleTests
+{
+    static SpecPreview Only(PreviewRule rule) => new([rule], []);
+
+    // On screen: no element up the tree is collapsed (IsVisible needs a shown window).
+    static bool Shown(System.Windows.DependencyObject d)
+    {
+        for (var c = d; c is not null; c = System.Windows.Media.VisualTreeHelper.GetParent(c))
+            if (c is System.Windows.UIElement u && u.Visibility != System.Windows.Visibility.Visible) return false;
+        return true;
+    }
+
+    static ExploreViewModel Make() =>
+        new(new FakeLister(), new Inspector(new FakeRunner(), new ToolPaths("C:\\t\\permissionreset-smb.exe", "C:\\t\\build-spec.exe")),
+            new SidNames(new FakeLookup()), () => throw new InvalidOperationException());
+
+    static IReadOnlyList<string> RenderedTexts(SpecPreview p)
+    {
+        var vm = Make();
+        vm.Preview = p;
+        return Sta.Run(() =>
+        {
+            var v = new ExploreView { DataContext = vm };
+            Sta.Layout(v, 1100, 800);
+            // Only what is on screen: a collapsed table's header text is not rendered.
+            return (IReadOnlyList<string>)Sta.Descendants<TextBlock>(v).Where(Shown).Select(t => t.Text).ToList();
+        });
+    }
+
+    // An exemplar folder with only inherited entries has none of its own: the sentence is shown, no table.
+    [Fact]
+    public void AFolderWithOnlyInheritedEntries_ShowsTheSentence_AndNoTableHeader()
+    {
+        var texts = RenderedTexts(Only(new PreviewRule(true, "src", true, [], false)));
+        Assert.Contains("Folders are left alone: the folder you copy from has no entries of its own.", texts);
+        Assert.DoesNotContain("Rights", texts);
+        Assert.DoesNotContain("Applies to", texts);
+    }
+
+    [Fact]
+    public void AnAuditListWithNoEntries_ShowsTheSentence_AndNoTableHeader()
+    {
+        var texts = RenderedTexts(Only(new PreviewRule(true, "src", true, [], false, Audit: [])));
+        Assert.Contains(texts, t => t.Contains("has no audit entries of its own"));
+        Assert.DoesNotContain("Rights", texts);
+    }
+
+    [Fact]
+    public void ARuleWithEntries_StillShowsTheTable()
+    {
+        var e = new AceDescription("ALLOW", "Everyone", "S-1-1-0", false, "Full control.", false, null, "", false, "Full control", "This folder");
+        var texts = RenderedTexts(Only(new PreviewRule(true, "src", false, [e], false)));
+        Assert.Contains("Rights", texts);
+    }
+
+    [Fact]
+    public void AnAuditTag_AndAnInformationNote_NeverUseTheErrorOrDenyBrush()
+    {
+        var app = Sta.Run(() => System.Windows.Application.Current ?? new App());
+        Sta.Run(() =>
+        {
+            var res = System.Windows.Application.Current.Resources;
+            string Color(string key) => ((System.Windows.Media.SolidColorBrush)res[key]).Color.ToString();
+            foreach (var tag in new[] { "AUDIT SUCCESS", "AUDIT FAILURE", "AUDIT SUCCESS+FAILURE" })
+                foreach (var back in new[] { true, false })
+                {
+                    var key = AceTagConverter.KeyFor(tag, back);
+                    foreach (var red in new[] { "Stop", "Error" })
+                        Assert.NotEqual(Color(red + (back ? ".Back" : ".Text")), Color(key));
+                    Assert.StartsWith("Audit.", key);
+                }
+            Assert.Equal("Stop.Back", AceTagConverter.KeyFor("DENY", true));
+            Assert.Equal("Ok.Back", AceTagConverter.KeyFor("ALLOW", true));
+            foreach (var suffix in new[] { ".Back", ".Text" })
+                foreach (var red in new[] { "Stop", "Error" })
+                {
+                    Assert.NotEqual(Color(red + suffix), Color("Info" + suffix));
+                    Assert.NotEqual(Color(red + suffix), Color("Audit" + suffix));
+                    Assert.NotEqual(Color(red + suffix), Color("Warn" + suffix));
+                }
+            return 0;
+        });
+        _ = app;
+    }
+
+    [Fact]
+    public void TheSpecNotes_AreInformation_AndTheCopyNoteSaysWhatIsTrue()
+    {
+        foreach (var w in new[]
+        {
+            "The folder you copy from has no entries of its own: the spec makes no change to folders.",
+            "The folder or file you copy from blocks inheritance from its parent. The spec carries entries only: it does not set or clear that protection.",
+            "Audit entries are copied into the spec, and the preview shows them. The audit-safe write needs SeSecurityPrivilege, and the check proves it first.",
+        })
+            Assert.False(NoteItem.Classify(w).IsWarning, w);
+        Assert.True(NoteItem.Classify("Action needed: sign in").IsWarning);
+    }
+
+    [Fact]
+    public void ANoteRenders_WithAnInfoIcon_NotTheWarningIcon()
+    {
+        var vm = Make();
+        vm.Notes.Add(NoteItem.Classify("An information note."));
+        vm.Notes.Add(new NoteItem(NoteItem.Warning, "A warning note."));
+        var (visibleGlyphs, borders) = Sta.Run(() =>
+        {
+            var v = new ExploreView { DataContext = vm };
+            Sta.Layout(v, 1100, 800);
+            var notes = Sta.Descendants<ItemsControl>(v).Single(i => System.Windows.Automation.AutomationProperties.GetName(i) == "Notes");
+            var glyphs = Sta.Descendants<TextBlock>(notes).Where(t => Shown(t) && (t.Text == "i" || t.Text == "!")).Select(t => t.Text).ToList();
+            var b = Sta.Descendants<Border>(notes).Where(x => x.Name == "box").Select(x => ((System.Windows.Media.SolidColorBrush)x.Background).Color.ToString()).ToList();
+            return (glyphs, b);
+        });
+        Assert.Equal(["i", "!"], visibleGlyphs);
+        Assert.Equal(2, borders.Distinct().Count());
     }
 }

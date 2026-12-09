@@ -100,6 +100,11 @@ data (`ui.json`). The record panel lists what apply would remove, keep and add a
 Both are disabled while a process is
 running or followed: force stop or wait first.
 
+Color means one thing everywhere (tokens in `Theme/Tokens.xaml`, one note template): allow is green, deny and an error are red,
+an audit entry is slate blue (information, never red), an information note is light blue with an "i", and a warning note (the user
+must act) is amber with a warning sign. The words say it too. A rule with no own access or audit entries shows its sentence and no
+table. The note about audit entries says "audit-safe write", the same term as the run header.
+
 Two files in a run folder are the console's own notes, never read by the CLI: `gui-run.json` (root,
 workers, the spec's and the plan's hashes) and `gui-steps.jsonl` (the pid and start time of each
 process it started, and how it ended). The console still writes no ACL and starts only the CLI and

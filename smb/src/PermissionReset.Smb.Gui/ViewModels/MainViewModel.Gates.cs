@@ -75,7 +75,7 @@ public sealed partial class MainViewModel
             if (IsSaclPlan)
             {
                 rows.Add(new GateRow("Audit-safe write", ProbeKind == ProbeKind.Proven ? "Proven by this check" : "Not proven", ProbeKind == ProbeKind.Proven,
-                    "The audit bypass was not proven on this target. Fix the cause and run the check again."));
+                    "The audit-safe write was not proven on this target. Fix the cause and run the check again."));
 
                 var target = EffectiveTarget;
                 var blade = target == TargetReading.FlashBlade;

@@ -182,6 +182,8 @@ public sealed partial class ExploreViewModel : ObservableObject
     public ObservableCollection<TreeNode> Roots { get; } = [];
     public ObservableCollection<string> Problems { get; } = [];
     public ObservableCollection<string> Warnings { get; } = [];
+    // The same notes, each classified as information or a warning for the colors and the icon.
+    public ObservableCollection<NoteItem> Notes { get; } = [];
     public ObservableCollection<UnresolvedSidViewModel> Unresolved { get; } = [];
 
     public IAsyncRelayCommand LoadRootCommand { get; }
@@ -295,7 +297,7 @@ public sealed partial class ExploreViewModel : ObservableObject
     {
         SpecPath = "";
         Problems.Clear();
-        Warnings.Clear();
+        Warnings.Clear(); Notes.Clear();
         Unresolved.Clear();
         CommandsText = "";
         Status = "";
@@ -436,12 +438,12 @@ public sealed partial class ExploreViewModel : ObservableObject
         try
         {
             SpecPath = "";
-            Problems.Clear(); Warnings.Clear(); Unresolved.Clear(); Preview = null;
+            Problems.Clear(); Warnings.Clear(); Notes.Clear(); Unresolved.Clear(); Preview = null;
             Status = "Making the spec…";
             var r = await specMaker().MakeAsync(new CopySource(FolderSource, true), new CopySource(FileSource, false), CopyAuditEntries);
             CommandsText = string.Join(Environment.NewLine, r.Commands);
             foreach (var p in r.Problems) Problems.Add(p);
-            foreach (var w in r.Warnings) Warnings.Add(w);
+            foreach (var w in r.Warnings) { Warnings.Add(w); Notes.Add(NoteItem.Classify(w)); }
             foreach (var u in r.Unresolved) Unresolved.Add(new UnresolvedSidViewModel(u.Sid, u.Account));
             if (r.Ok)
             {

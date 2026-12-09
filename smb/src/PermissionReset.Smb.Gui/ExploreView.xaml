@@ -34,9 +34,9 @@
                 Visibility="{Binding IsPlaceholder, Converter={StaticResource InvBoolToVis}}" ToolTip="{Binding BadgeTip}">
           <TextBlock Text="{Binding BadgeText}" Foreground="{Binding BadgeKind, Converter={StaticResource BadgeKind}}"/>
         </Border>
-        <Border CornerRadius="10" Padding="8,0" Margin="4,0,0,0" VerticalAlignment="Center" Background="{StaticResource Warn.Back}"
+        <Border CornerRadius="10" Padding="8,0" Margin="4,0,0,0" VerticalAlignment="Center" Background="{StaticResource Audit.Back}"
                 Visibility="{Binding IsAudited, Converter={StaticResource BoolToVis}}">
-          <TextBlock Text="audited" Foreground="{StaticResource Warn.Text}"/>
+          <TextBlock Text="audited" Foreground="{StaticResource Audit.Text}"/>
         </Border>
         <TextBlock Style="{StaticResource Caption}" Margin="8,0,0,0" VerticalAlignment="Center" Text="{Binding HiddenText}"
                    Visibility="{Binding HiddenText, Converter={StaticResource NonEmptyToVis}}"/>
@@ -45,7 +45,7 @@
 
     <!-- The entries of a spec rule as a table: Type, Who, Rights, Applies to (7.9.3). The columns share their widths. -->
     <DataTemplate x:Key="AceTable">
-      <StackPanel Grid.IsSharedSizeScope="True" Margin="0,4,0,0">
+      <StackPanel x:Name="aceTableRoot" Grid.IsSharedSizeScope="True" Margin="0,4,0,0">
         <Grid Margin="8,0,0,2">
           <Grid.ColumnDefinitions>
             <ColumnDefinition SharedSizeGroup="aceType" Width="Auto"/>
@@ -83,6 +83,7 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </StackPanel>
+      <DataTemplate.Triggers><DataTrigger Binding="{Binding Count}" Value="0"><Setter TargetName="aceTableRoot" Property="Visibility" Value="Collapsed"/></DataTrigger></DataTemplate.Triggers>
     </DataTemplate>
 
 
@@ -217,7 +218,7 @@
                   <Border Style="{StaticResource Card}">
                     <StackPanel>
                       <TextBlock Text="{Binding Heading}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"/>
-                      <TextBlock Style="{StaticResource Caption}" Text="{Binding RemovalNote}" Margin="0,2,0,2"/>
+                      <TextBlock Style="{StaticResource Caption}" Text="{Binding RemovalNote}" Margin="0,2,0,2" Visibility="{Binding RemovalNote, Converter={StaticResource NonEmptyToVis}}"/>
                       <ContentControl Content="{Binding Entries}" ContentTemplate="{StaticResource AceTable}"/>
                       <StackPanel Visibility="{Binding CopiesAudit, Converter={StaticResource BoolToVis}}">
                         <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,2" Text="{Binding AuditHeading}"/>
@@ -341,15 +342,7 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <ItemsControl ItemsSource="{Binding Warnings}" Margin="0,6,0,0">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate>
-                <Border Background="{StaticResource Warn.Back}" Padding="10,6" Margin="0,0,0,4" CornerRadius="6">
-                  <TextBlock Text="{Binding}" Foreground="{StaticResource Warn.Text}" TextWrapping="Wrap"/>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
+          <ItemsControl ItemsSource="{Binding Notes}" Margin="0,6,0,0" ItemTemplate="{StaticResource NoteTemplate}" AutomationProperties.Name="Notes"/>
 
           <ItemsControl ItemsSource="{Binding Unresolved}" Margin="0,6,0,0">
             <ItemsControl.ItemTemplate>
