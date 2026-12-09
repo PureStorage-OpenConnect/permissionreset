@@ -1060,7 +1060,7 @@ done, qualification pending" until it passes.
 
 ### 7.9 Attention and scroll fixes (G-1.2)
 
-Status: **built** (7.9.1, 7.9.2 and the plan card in #124; the accounts table, the target reading, 7.9.4 and 7.9.5 in the follow-up); lab qualification pending. A review of the built console (`main` at `0609ea9`, after #121 and #122) on
+Status: **built** (7.9.1, 7.9.2 and the plan card in #124; the accounts table, the target reading, 7.9.4 and 7.9.5 in the follow-up); **lab-qualified (private lab record)**. A review of the built console (`main` at `0609ea9`, after #121 and #122) on
 2026-12-07 found that the operator's attention goes to the wrong places. Some text is terse and technical,
 other text describes in sentences what a table or a list shows better, the Preview/Run tab has 3 nested
 scroll regions, and an apply gate (the NFS order tick) is easy to miss. Five fixes, 7.9.1 to 7.9.5 below,
@@ -1159,8 +1159,8 @@ The pixel figures are estimates from the XAML at the default window size, not me
 
 #### Qualification
 
-G-1.2 changes no CLI call and no gate. The lab run of 7.8 can cover it if it runs on the G-1.2 build; else it
-needs one console run of a schema 3 plan with the apply checklist, at about 1350×840 and at 1100×640.
+G-1.2 changes no CLI call and no gate. It is lab-qualified (private lab record): one console run of a schema 3 plan with
+the apply checklist passed at about 1350×840 and at 1100×640, and Robert accepted it.
 
 ## 8. Spec files and the pipeline
 
@@ -1570,7 +1570,7 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 | G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
 | G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar. **Built; qualification pending** | G-1; open questions 13, 14 and 15, all decided |
 | G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege chip and refusal before Check, audit-bypass probe in the run header, Probe folder, SACL before and after, FlashBlade warning, order rule. **Built; qualification pending** (questions 16 to 24 resolved) | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`, the same-volume `--probe-dir` refusal) |
-| G-1.2 | attention and scroll fixes (7.9): one scroll region per pane, the apply checklist, one next action, plain labels and tables, Explore sections with a fixed footer, Results toolbar and splitter. **Built, qualification pending** | G-2 |
+| G-1.2 | attention and scroll fixes (7.9): one scroll region per pane, the apply checklist, one next action, plain labels and tables, Explore sections with a fixed footer, Results toolbar and splitter. **Built and lab-qualified (private lab record)** | G-2 |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
 | G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0. **Partly built in the thin console** ([smb-gui-console.md](smb-gui-console.md)): Explore with the description engine, through `inspect`; Connect, Copy SDDL and Effective access are not |
 | G2 | Target ACL from "Copy as target ACL", spec pipeline, validation, Check (dry run) without pause; Results | G1, open question 1. **Partly built in the thin console**: the copy-permissions spec pipeline (`inspect`, `--from-smb-descriptor`, `--from-spec-json`), DACL only; implementation done, qualification pending |
