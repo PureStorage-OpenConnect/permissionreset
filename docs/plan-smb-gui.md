@@ -1,6 +1,6 @@
 # Plan: permissionreset-smb Windows GUI
 
-Status: **plan. Built so far: the DACL run console (lab-accepted for DACL runs, shipping in `smb-v0.3.0`), Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow (#110, #112), and the next console version G-1.1 of section 7.7 (Pure Sans, lazy tree badges, grouped entries, spec preview, Pause for `check` and `validate`, the Results view). G-1.1 is implementation done, qualification pending. See [smb-gui-console.md](smb-gui-console.md), option C. Nothing else here is implemented.** Written against `main` at `626f76a`, updated
+Status: **plan. Built so far: the DACL run console (lab-accepted for DACL runs, shipping in `smb-v0.3.0`), Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow (#110, #112), and the next console version G-1.1 of section 7.7 (Pure Sans, lazy tree badges, grouped entries, spec preview, Pause for `check` and `validate`, the Results view). G-1.1 is lab-checked (private lab record): a lab demo run passed, and it found that spec rules matched the base name only, which the path rules (#117) addressed. G-1.2 (7.9, the attention and scroll fixes) is built and lab-qualified (private lab record). See [smb-gui-console.md](smb-gui-console.md), option C. Nothing else here is implemented.** Written against `main` at `626f76a`, updated
 for `main` at `79e8205`. `smb-v0.2.0` is published; its tag is on `0dee0bb`.
 
 State of the CLI at `smb-v0.2.0`:
@@ -651,7 +651,7 @@ before the measurement.
 
 ### 7.7 The next console version (G-1.1)
 
-Status: **built, qualification pending** (the design below is what shipped, with the deviations in the list that follows it). A UX review of the built console (`main` at `626f76a`, PRs #110 and #112)
+Status: **built, lab-checked (private lab record): a lab demo run passed, and it found that spec rules matched the base name only, which the path rules (#117) addressed** (the design below is what shipped, with the deviations in the list that follows it). A UX review of the built console (`main` at `626f76a`, PRs #110 and #112)
 on 2026-12-01 found 12 gaps against this plan. The 4 "Next" sections below close them; their wireframes
 came from a design session outside this repository, and the text here is the whole spec. The scope stays as built: DACL only, the Windows session
 identity, no Connect, no ACL editor, no in-process descriptor reads.
@@ -785,7 +785,7 @@ Shown after **Preview Spec**, before any run:
 
 ### 7.8 The SACL console (G-2)
 
-Status: **built on branch `smb/g2-gui` (implementation done, qualification pending; see `smb-gui-console.md`, "The audit-entries console").** Robert approved this scope on 2026-12-03, and answered the open
+Status: **built on branch `smb/g2-gui` (implementation done; lab-qualified on FlashArray (private lab record). FlashBlade is display-checked only: FlashBlade SMB apply and a written `sacl_change` on FlashBlade are not qualified; see `smb-gui-console.md`, "The audit-entries console").** Robert approved this scope on 2026-12-03, and answered the open
 questions the same day (16 to 23 below, rebased on `main` at `e13b618`, which has #117). It is the next
 console version after G-1.1 (7.7); "G-2" here is a console version like G-1 and G-1.1, not the phase `G2`
 of section 16 (open question 16: the hyphenated names stay).
@@ -1055,8 +1055,9 @@ comes after every NFS `acl:` run on the tree.**
 G-2 is a console change over a write path that has its own runs (`smb/README.md`: only the combined write
 has a hardware run). It needs one lab run of its own, driven from the console, before a release names it:
 a schema 3 plan on FlashArray over SMB; the probe chip; the apply; the fresh validate; the Results before and
-after against an independent SMB read. The lab defines the matrix. G-2 is reported "implementation
-done, qualification pending" until it passes.
+after against an independent SMB read. The lab defined the matrix. G-2 was reported "implementation done,
+qualification pending" until it passed; it is now lab-qualified on FlashArray (private lab record). FlashBlade SMB apply and a
+written `sacl_change` on FlashBlade stay not qualified.
 
 ### 7.9 Attention and scroll fixes (G-1.2)
 
@@ -1568,8 +1569,8 @@ stays with the CLI candidate that produced it (MAINTAINERS.md, section 4).
 | Phase | Content | Depends on |
 |---|---|---|
 | G-1 | the thin DACL-only run console (7.6): check and apply as child processes over a run envelope, no in-process reads | nothing; runs in parallel with G0 and open question 1 |
-| G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar. **Built; qualification pending** | G-1; open questions 13, 14 and 15, all decided |
-| G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege chip and refusal before Check, audit-bypass probe in the run header, Probe folder, SACL before and after, FlashBlade warning, order rule. **Built; qualification pending** (questions 16 to 24 resolved) | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`, the same-volume `--probe-dir` refusal) |
+| G-1.1 | the next console version (7.7): tree badges, grouped and colored entries, spec preview, run header with Pause for `check`, tabbed details, full Results with the apply bar. **Built; lab-checked (private lab record)** | G-1; open questions 13, 14 and 15, all decided |
+| G-2 | the SACL console (7.8): `sacl:` rules (schema 3) on FlashArray over SMB, privilege chip and refusal before Check, audit-bypass probe in the run header, Probe folder, SACL before and after, FlashBlade warning, order rule. **Built; lab-qualified on FlashArray (private lab record); FlashBlade SMB apply and written `sacl_change` on FlashBlade not qualified** (questions 16 to 24 resolved) | G-1.1; the CLI fields of 7.8 (`privileges`, `probe` in `status.json`, `sacl_change`, the same-volume `--probe-dir` refusal) |
 | G-1.2 | attention and scroll fixes (7.9): one scroll region per pane, the apply checklist, one next action, plain labels and tables, Explore sections with a fixed footer, Results toolbar and splitter. **Built and lab-qualified (private lab record)** | G-2 |
 | G0 | move Win32 code into `PermissionReset.Smb.Windows` (no behavior change); .NET 10 | plan-smb-dotnet10.md |
 | G1 | shell, Connect (all 3 modes), Explore with the description engine, Copy SDDL, Effective access | G0. **Partly built in the thin console** ([smb-gui-console.md](smb-gui-console.md)): Explore with the description engine, through `inspect`; Connect, Copy SDDL and Effective access are not |

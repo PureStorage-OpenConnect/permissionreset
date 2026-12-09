@@ -6,7 +6,7 @@ Status: **implementation done; hardware qualification accepted for DACL runs on 
 The window has three tabs: **Explore** (the copy-permissions flow, section below), **Preview/Run**
 (this console) and **Results** (G-1.1: every record of the check, filters, the CLI's `dacl_change`). The apply bar sits under all three tabs once a check has finished.
 It is not the full Explore / Target ACL / Results GUI of that plan, and the look is the Everpure brand theme with Pure Sans
-embedded (plan-smb-gui.md, section 12). G-1.1 is implementation done, qualification pending. Until `smb-v0.3.0` is tagged and published, no release
+embedded (plan-smb-gui.md, section 12). G-1.1 is lab-checked (private lab record): a lab demo run passed, and it found that spec rules matched the base name only, which the path rules (#117) addressed. Until `smb-v0.3.0` is tagged and published, no release
 zip contains it yet.
 
 ## What it is
@@ -31,7 +31,7 @@ missing tool disables every step). `--tools DIR` points it at another directory.
 
 Out of scope, on purpose: an ACL editor, effective access, identity switching, pause of an apply,
 owner or group rules. A `schema 3` plan (any rule sets `sacl:`) runs since G-2, with its own gates
-([The audit-entries console](#the-audit-entries-console-g-2)); it is built, not qualified.
+([The audit-entries console](#the-audit-entries-console-g-2)); it is lab-qualified on FlashArray (private lab record). FlashBlade is display-checked only: FlashBlade SMB apply and a written `sacl_change` on FlashBlade are not qualified.
 
 ## Gates
 
@@ -90,6 +90,8 @@ and what is left. **Leave this run** goes on; **Stay here** changes nothing. Nei
 run's folder, which stays under All runs and can be opened again. The warning and the list of all runs are
 dialogs (G-1.2, 7.9.1); the window never resizes itself and the Run page has no left rail: the inputs are a
 form before the plan and one line after it.
+
+The G-1.2 changes of this and the next paragraph (plan-smb-gui.md, 7.9) are built and lab-qualified (private lab record).
 
 In **Explore** the right column has three numbered sections (Sources, Preview, Target), each with a tick and a
 one-line summary once done. **Check target** and **Use in run** sit in a footer that does not scroll. The spec
@@ -209,8 +211,7 @@ inspect output.
 ## The audit-entries console (G-2)
 
 The console runs `schema 3` plans (DACL plus `sacl:`) as well as `schema 2`. It adds no write path: it
-passes the CLI's own options and shows what the CLI wrote. Implementation done; qualification pending
-(needs a lab check on a real share, see the PR for the list).
+passes the CLI's own options and shows what the CLI wrote. Implementation done; lab-qualified on FlashArray (private lab record). FlashBlade is display-checked only: FlashBlade SMB apply and a written `sacl_change` on FlashBlade are not qualified.
 
 - **Privilege chip.** Always shown in the Run header, read from `permissionreset-smb privileges`. A `schema 3`
   plan is refused just before Check and Validate when `SeSecurityPrivilege` is not enabled, with the
@@ -293,7 +294,7 @@ candidate that produced it (MAINTAINERS.md, section 4).
 
 Not qualified, and not claimed:
 
-- **SACL plans.** The console runs schema 3 plans since G-2; that path is built, not qualified.
+- **SACL plans on FlashBlade.** The console runs schema 3 plans since G-2. On FlashArray they are lab-qualified (private lab record); FlashBlade is display-checked only, and FlashBlade SMB apply and a written `sacl_change` on FlashBlade are not qualified.
 - **FlashBlade over SMB.**
 - **Multi-monitor window sizing.** The window grows to the primary monitor's work area; behavior on
   a second monitor, mixed DPI or a changed taskbar was not tested.
