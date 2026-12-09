@@ -91,6 +91,8 @@ run's folder, which stays under All runs and can be opened again. The warning an
 dialogs (G-1.2, 7.9.1); the window never resizes itself and the Run page has no left rail: the inputs are a
 form before the plan and one line after it.
 
+The G-1.2 changes of this and the next paragraph (plan-smb-gui.md, 7.9) are built and lab-qualified (private lab record).
+
 In **Explore** the right column has three numbered sections (Sources, Preview, Target), each with a tick and a
 one-line summary once done. **Check target** and **Use in run** sit in a footer that does not scroll. The spec
 preview opens in the wide middle pane, as a tab beside the selected object, and lists the accounts as a table

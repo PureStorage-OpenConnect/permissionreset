@@ -1,6 +1,6 @@
 # Plan: permissionreset-smb Windows GUI
 
-Status: **plan. Built so far: the DACL run console (lab-accepted for DACL runs, shipping in `smb-v0.3.0`), Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow (#110, #112), and the next console version G-1.1 of section 7.7 (Pure Sans, lazy tree badges, grouped entries, spec preview, Pause for `check` and `validate`, the Results view). G-1.1 is implementation done, qualification pending. See [smb-gui-console.md](smb-gui-console.md), option C. Nothing else here is implemented.** Written against `main` at `626f76a`, updated
+Status: **plan. Built so far: the DACL run console (lab-accepted for DACL runs, shipping in `smb-v0.3.0`), Explore with plain-language ACL descriptions and the "Copy permissions from…" spec flow (#110, #112), and the next console version G-1.1 of section 7.7 (Pure Sans, lazy tree badges, grouped entries, spec preview, Pause for `check` and `validate`, the Results view). G-1.1 is implementation done, qualification pending. G-1.2 (7.9, the attention and scroll fixes) is built and lab-qualified (private lab record). See [smb-gui-console.md](smb-gui-console.md), option C. Nothing else here is implemented.** Written against `main` at `626f76a`, updated
 for `main` at `79e8205`. `smb-v0.2.0` is published; its tag is on `0dee0bb`.
 
 State of the CLI at `smb-v0.2.0`:
