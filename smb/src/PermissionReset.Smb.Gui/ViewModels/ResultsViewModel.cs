@@ -20,17 +20,26 @@ public sealed partial class OutcomeFilter(string name, string label, long count,
 
 // What the detail panel shows for the selected record. The remove/keep/add lists are the CLI's
 // `dacl_change` and nothing more: this class never compares two ACLs.
+// One line of the detail panel: a tag (Remove, Keep, Add) and the entry (7.9.5).
+public sealed record ChangeRow(string Tag, string Text);
+
 public sealed record ResultDetail(string Title, string FormLine, string DifferenceLine, string ProtectedLine, bool HasChange,
     IReadOnlyList<string> Remove, IReadOnlyList<string> Keep, IReadOnlyList<string> Add, string Raw, AuditPart? Audit = null)
 {
     // Two columns, DACL and Audit (SACL), on a schema 3 record; one column otherwise (plan 7.8, 4).
     public bool HasAudit => Audit is not null;
+    public IReadOnlyList<ChangeRow> Rows => ToRows(Remove, Keep, Add);
+    public static IReadOnlyList<ChangeRow> ToRows(IReadOnlyList<string> remove, IReadOnlyList<string> keep, IReadOnlyList<string> add) =>
+        [.. remove.Select(t => new ChangeRow("Remove", t)), .. keep.Select(t => new ChangeRow("Keep", t)), .. add.Select(t => new ChangeRow("Add", t))];
 }
 
 // The audit column of a schema 3 record: the CLI's `sacl_change`, said in plain words. HasChange is false
 // when the record carries no sacl_change (an older CLI, or an audit part that does not change).
 public sealed record AuditPart(string OutcomeLine, string ProtectedLine, bool HasChange,
-    IReadOnlyList<string> Remove, IReadOnlyList<string> Keep, IReadOnlyList<string> Add);
+    IReadOnlyList<string> Remove, IReadOnlyList<string> Keep, IReadOnlyList<string> Add)
+{
+    public IReadOnlyList<ChangeRow> Rows => ResultDetail.ToRows(Remove, Keep, Add);
+}
 
 // One choice of the Part filter: which part of a record would change.
 public sealed record PartChoice(string Key, string Label);

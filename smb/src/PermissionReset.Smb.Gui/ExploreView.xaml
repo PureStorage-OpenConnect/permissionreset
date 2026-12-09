@@ -42,6 +42,50 @@
                    Visibility="{Binding HiddenText, Converter={StaticResource NonEmptyToVis}}"/>
       </StackPanel>
     </HierarchicalDataTemplate>
+
+    <!-- The entries of a spec rule as a table: Type, Who, Rights, Applies to (7.9.3). The columns share their widths. -->
+    <DataTemplate x:Key="AceTable">
+      <StackPanel Grid.IsSharedSizeScope="True" Margin="0,4,0,0">
+        <Grid Margin="8,0,0,2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition SharedSizeGroup="aceType" Width="Auto"/>
+            <ColumnDefinition SharedSizeGroup="aceWho" Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition SharedSizeGroup="aceApplies" Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Type"/>
+          <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Who"/>
+          <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Margin="0,0,16,0" Text="Rights"/>
+          <TextBlock Grid.Column="3" Style="{StaticResource Caption}" Text="Applies to"/>
+        </Grid>
+        <ItemsControl ItemsSource="{Binding}" AutomationProperties.Name="Entries">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Border BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="8,4">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition SharedSizeGroup="aceType" Width="Auto"/>
+                    <ColumnDefinition SharedSizeGroup="aceWho" Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition SharedSizeGroup="aceApplies" Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Grid.Column="0" CornerRadius="4" Padding="7,1" Margin="0,0,16,0" VerticalAlignment="Top" HorizontalAlignment="Left"
+                          Background="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=back}">
+                    <TextBlock Text="{Binding Tag, Converter={StaticResource AceTag}}" FontFamily="{StaticResource Font.Semibold}"
+                               Foreground="{Binding Tag, Converter={StaticResource AceTag}, ConverterParameter=text}"/>
+                  </Border>
+                  <TextBlock Grid.Column="1" Text="{Binding Principal}" FontFamily="{StaticResource Font.Semibold}" Margin="0,0,16,0" MaxWidth="300" TextWrapping="Wrap"/>
+                  <TextBlock Grid.Column="2" Text="{Binding Rights}" TextWrapping="Wrap" Margin="0,0,16,0"/>
+                  <TextBlock Grid.Column="3" Text="{Binding AppliesText}" MaxWidth="260" TextWrapping="Wrap"/>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </DataTemplate>
+
+
   </UserControl.Resources>
   <!-- "Copy permissions from…": explore a share in plain language, pick the folder and the file whose
        permissions are right, preview the spec they make, choose the target, and hand both to the run
@@ -95,8 +139,10 @@
       </Grid>
     </Border>
 
-    <!-- Middle: what the selected object's permissions mean. -->
-    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <!-- Middle: the wide pane, two tabs: the selected object, and the spec preview once a spec is made (7.9.4). -->
+    <TabControl Grid.Column="1" SelectedIndex="{Binding MiddleTab, Mode=TwoWay}" Margin="0,4,0,0" Background="{StaticResource Surface.App}" AutomationProperties.Name="Selected object and spec preview">
+      <TabItem Header="Selected object" AutomationProperties.Name="Selected object">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="20,6,20,20">
         <TextBlock Style="{StaticResource SectionLabel}" Text="Permissions of the selected object"/>
         <TextBlock Style="{StaticResource Caption}" Text="Select a folder or file in the tree. Its permissions are described here in plain words."
@@ -160,36 +206,131 @@
         </StackPanel>
       </StackPanel>
     </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Spec preview" Visibility="{Binding Preview, Converter={StaticResource NullToVis}}" AutomationProperties.Name="Spec preview">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="20,10,20,20" DataContext="{Binding}">
+            <TextBlock Text="What this spec does" FontFamily="{StaticResource Font.Semibold}" FontSize="16"/>
+            <ItemsControl ItemsSource="{Binding Preview.Rules}" Margin="0,6,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                      <TextBlock Text="{Binding Heading}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"/>
+                      <TextBlock Style="{StaticResource Caption}" Text="{Binding RemovalNote}" Margin="0,2,0,2"/>
+                      <ContentControl Content="{Binding Entries}" ContentTemplate="{StaticResource AceTable}"/>
+                      <StackPanel Visibility="{Binding CopiesAudit, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,2" Text="{Binding AuditHeading}"/>
+                        <ContentControl Content="{Binding Audit}" ContentTemplate="{StaticResource AceTable}"/>
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="Not in this spec" FontFamily="{StaticResource Font.Semibold}" Margin="0,6,0,2"/>
+            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{Binding PreviewNotIn}"/>
+            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding PreviewObjectNote}"
+                       Visibility="{Binding PreviewObjectNote, Converter={StaticResource NonEmptyToVis}}"/>
 
-    <!-- Right: what to copy from, the spec preview, the target. -->
+            <!-- The accounts as a table (7.9.3): Account, Written as, Checked. -->
+            <TextBlock Text="Accounts in the spec" FontFamily="{StaticResource Font.Semibold}" FontSize="16" Margin="0,14,0,4"/>
+            <StackPanel Grid.IsSharedSizeScope="True" AutomationProperties.Name="Accounts">
+              <Grid Margin="8,0,0,2">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition SharedSizeGroup="acct" Width="Auto"/>
+                  <ColumnDefinition SharedSizeGroup="written" Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Style="{StaticResource Caption}" Margin="0,0,24,0" Text="Account"/>
+                <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Margin="0,0,24,0" Text="Written as"/>
+                <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="Checked"/>
+              </Grid>
+              <ItemsControl ItemsSource="{Binding Preview.Accounts}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Padding="8,4">
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition SharedSizeGroup="acct" Width="Auto"/>
+                          <ColumnDefinition SharedSizeGroup="written" Width="Auto"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{Binding Display}" FontFamily="{StaticResource Font.Semibold}" Margin="0,0,24,0" MaxWidth="260" TextWrapping="Wrap"/>
+                        <TextBlock Grid.Column="1" Text="{Binding Written}" Style="{StaticResource Mono}" Margin="0,0,24,0" MaxWidth="300" TextWrapping="Wrap"/>
+                        <TextBlock Grid.Column="2" Text="{Binding Checked}" TextWrapping="Wrap"/>
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+
+    <!-- Right: three numbered sections (Sources, Preview, Target) in the one scroll region, and a footer that does
+         not scroll, so Check target and Use in run are always in view. -->
     <Border Grid.Column="2" Background="{StaticResource Surface.Panel}" BorderBrush="{StaticResource Border.Default}" BorderThickness="1,0,0,0">
-      <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="20,6,20,20">
-          <TextBlock Style="{StaticResource SectionLabel}" Text="Folders get the permissions of"/>
-          <TextBox Style="{StaticResource Field}" Text="{Binding FolderSource, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Folder to copy permissions from"/>
-          <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="{Binding FolderSourceSummary}" Visibility="{Binding FolderSourceSummary, Converter={StaticResource NonEmptyToVis}}"/>
-          <Button Content="Clear" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
-                  Command="{Binding ClearFolderSourceCommand}" AutomationProperties.Name="Clear the folder to copy permissions from"/>
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20,0,20,16">
+          <DockPanel Margin="0,0,0,6">
+            <Grid DockPanel.Dock="Left" Width="26" VerticalAlignment="Center">
+              <TextBlock Text="1" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Text.Label}"
+                         Visibility="{Binding SourcesDone, Converter={StaticResource InvBoolToVis}}"/>
+              <TextBlock Text="✓" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Ok.Text}"
+                         Visibility="{Binding SourcesDone, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Done"/>
+            </Grid>
+            <TextBlock Text="Sources" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Text.Label}" VerticalAlignment="Center"/>
+            <TextBlock Style="{StaticResource Caption}" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                       Text="{Binding SourcesSummary}" ToolTip="{Binding SourcesSummary}"/>
+          </DockPanel>
+          <TextBlock Text="Folders get the permissions of" FontFamily="{StaticResource Font.Semibold}"/>
+          <TextBox Style="{StaticResource Field}" Margin="0,4,0,0" Text="{Binding FolderSource, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Folder to copy permissions from"/>
+          <DockPanel Margin="0,4,0,0">
+            <Button DockPanel.Dock="Right" Content="Clear" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
+                    Command="{Binding ClearFolderSourceCommand}" AutomationProperties.Name="Clear the folder to copy permissions from"/>
+            <TextBlock Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding FolderSourceSummary}" ToolTip="{Binding FolderSourceSummary}"/>
+          </DockPanel>
 
-          <TextBlock Style="{StaticResource SectionLabel}" Text="Files get the permissions of"/>
-          <TextBox Style="{StaticResource Field}" Text="{Binding FileSource, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="File to copy permissions from"/>
-          <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="{Binding FileSourceSummary}" Visibility="{Binding FileSourceSummary, Converter={StaticResource NonEmptyToVis}}"/>
-          <Button Content="Clear" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,6,0,0"
-                  Command="{Binding ClearFileSourceCommand}" AutomationProperties.Name="Clear the file to copy permissions from"/>
+          <TextBlock Text="Files get the permissions of" FontFamily="{StaticResource Font.Semibold}" Margin="0,10,0,0"/>
+          <TextBox Style="{StaticResource Field}" Margin="0,4,0,0" Text="{Binding FileSource, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="File to copy permissions from"/>
+          <DockPanel Margin="0,4,0,0">
+            <Button DockPanel.Dock="Right" Content="Clear" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
+                    Command="{Binding ClearFileSourceCommand}" AutomationProperties.Name="Clear the file to copy permissions from"/>
+            <TextBlock Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{Binding FileSourceSummary}" ToolTip="{Binding FileSourceSummary}"/>
+          </DockPanel>
 
-          <CheckBox Content="Also copy audit entries" IsChecked="{Binding CopyAuditEntries}" Margin="0,14,0,0"
-                    AutomationProperties.Name="Also copy the audit entries of the folder and the file"/>
-          <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
-                     Text="Off by default: the spec then changes access entries only and keeps each object's audit entries. On, it reads them too, which needs SeSecurityPrivilege."/>
+          <CheckBox Content="Also copy audit entries" IsChecked="{Binding CopyAuditEntries}" Margin="0,12,0,0"
+                    AutomationProperties.Name="Also copy the audit entries of the folder and the file"
+                    ToolTip="Off by default: the spec then changes access entries only and keeps each object's audit entries. On, it reads them too, which needs SeSecurityPrivilege."/>
           <Border CornerRadius="10" Padding="9,2" Margin="0,6,0,0" HorizontalAlignment="Left" Background="{StaticResource Muted.Back}"
                   Visibility="{Binding CopyAuditEntries, Converter={StaticResource BoolToVis}}" ToolTip="{Binding Privilege.Tooltip}">
             <TextBlock Text="{Binding Privilege.Text}" Foreground="{StaticResource Muted.Text}" FontFamily="{StaticResource Font.Semibold}"
                        AutomationProperties.Name="Privilege chip"/>
           </Border>
 
-          <Button Content="Preview spec" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,14,0,0"
+          <DockPanel Margin="0,14,0,6">
+            <Grid DockPanel.Dock="Left" Width="26" VerticalAlignment="Center">
+              <TextBlock Text="2" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Text.Label}"
+                         Visibility="{Binding PreviewDone, Converter={StaticResource InvBoolToVis}}"/>
+              <TextBlock Text="✓" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Ok.Text}"
+                         Visibility="{Binding PreviewDone, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Done"/>
+            </Grid>
+            <TextBlock Text="Preview" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Text.Label}" VerticalAlignment="Center"/>
+            <TextBlock Style="{StaticResource Caption}" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                       Text="{Binding PreviewSummary}" ToolTip="{Binding PreviewSummary}"/>
+          </DockPanel>
+          <Button Content="Preview spec" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"
                   Command="{Binding MakeSpecCommand}" AutomationProperties.Name="Preview the spec made from the copied permissions"/>
-          <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="{Binding Status}" Visibility="{Binding Status, Converter={StaticResource NonEmptyToVis}}"/>
+          <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" Text="{Binding Status}" ToolTip="{Binding Status}"
+                     Visibility="{Binding Status, Converter={StaticResource NonEmptyToVis}}"/>
 
           <ItemsControl ItemsSource="{Binding Problems}" Margin="0,6,0,0">
             <ItemsControl.ItemTemplate>
@@ -232,60 +373,22 @@
             </ItemsControl.ItemTemplate>
           </ItemsControl>
 
-          <!-- Spec preview (Next 2): what the spec does, before any run. -->
-          <StackPanel Visibility="{Binding Preview, Converter={StaticResource NullToVis}}">
-            <TextBlock Style="{StaticResource SectionLabel}" Text="What this spec does"/>
-            <ItemsControl ItemsSource="{Binding Preview.Rules}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                  <Border Style="{StaticResource Card}">
-                    <StackPanel>
-                      <TextBlock Text="{Binding Heading}" FontFamily="{StaticResource Font.Semibold}" TextWrapping="Wrap"/>
-                      <TextBlock Style="{StaticResource Caption}" Text="{Binding RemovalNote}" Margin="0,2,0,6"/>
-                      <ItemsControl ItemsSource="{Binding Entries}" ItemTemplate="{StaticResource AceTemplate}"/>
-                      <StackPanel Visibility="{Binding CopiesAudit, Converter={StaticResource BoolToVis}}">
-                        <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,6" Text="{Binding AuditHeading}"/>
-                        <ItemsControl ItemsSource="{Binding Audit}" ItemTemplate="{StaticResource AceTemplate}"/>
-                      </StackPanel>
-                    </StackPanel>
-                  </Border>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <TextBlock Text="Not in this spec" FontFamily="{StaticResource Font.Semibold}" Margin="0,6,0,2"/>
-            <TextBlock Style="{StaticResource Caption}" Text="{Binding PreviewNotIn}"/>
-            <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0" Text="{Binding PreviewObjectNote}"
-                       Visibility="{Binding PreviewObjectNote, Converter={StaticResource NonEmptyToVis}}"/>
-            <TextBlock Text="Accounts in the spec" FontFamily="{StaticResource Font.Semibold}" Margin="0,10,0,4"/>
-            <ItemsControl ItemsSource="{Binding Preview.Accounts}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                  <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,2">
-                    <Run Text="{Binding Display, Mode=OneWay}" FontFamily="{StaticResource Font.Semibold}"/>
-                    <Run Text=" is written as "/><Run Text="{Binding Written, Mode=OneWay}" FontFamily="{StaticResource Font.Mono}"/>
-                    <Run Text="{Binding BothWays, Mode=OneWay}"/>
-                  </TextBlock>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </StackPanel>
-
-          <TextBlock Style="{StaticResource SectionLabel}" Text="Target to reset"/>
+          <DockPanel Margin="0,14,0,6">
+            <Grid DockPanel.Dock="Left" Width="26" VerticalAlignment="Center">
+              <TextBlock Text="3" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Text.Label}"
+                         Visibility="{Binding TargetDone, Converter={StaticResource InvBoolToVis}}"/>
+              <TextBlock Text="✓" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Ok.Text}"
+                         Visibility="{Binding TargetDone, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Done"/>
+            </Grid>
+            <TextBlock Text="Target" FontFamily="{StaticResource Font.Semibold}" Foreground="{StaticResource Text.Label}" VerticalAlignment="Center"/>
+            <TextBlock Style="{StaticResource Caption}" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                       Text="{Binding TargetSummary}" ToolTip="{Binding TargetSummary}"/>
+          </DockPanel>
           <DockPanel>
             <Button DockPanel.Dock="Right" Content="Browse..." Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" Padding="12,0"
                     Click="BrowseTarget_Click" AutomationProperties.Name="Browse for the target share or folder"/>
             <TextBox Style="{StaticResource Field}" Text="{Binding TargetRoot, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Target share or folder"/>
           </DockPanel>
-          <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-            <Button Content="Check target" Style="{StaticResource PrimaryButton}"
-                    Command="{Binding CheckTargetCommand}" AutomationProperties.Name="Check the target against this spec"/>
-            <Button Content="Use in run" Style="{StaticResource SecondaryButton}"
-                    Command="{Binding UseInRunCommand}" AutomationProperties.Name="Use the spec and target in the run console"/>
-          </StackPanel>
-          <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="{Binding UseInRunBlockedReason}"
-                     Visibility="{Binding UseInRunBlockedReason, Converter={StaticResource NonEmptyToVis}}"/>
-          <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0"
-                     Text="The check changes nothing in the tree; with audit entries it makes and removes one probe object. Apply is a separate step, after you review the results." TextWrapping="Wrap"/>
 
           <Expander Header="Commands (exactly what ran)" Margin="0,12,0,0" IsExpanded="False" Visibility="{Binding CommandsText, Converter={StaticResource NonEmptyToVis}}">
             <TextBox Style="{StaticResource CodePane}" Text="{Binding CommandsText, Mode=OneWay}" MinHeight="90" MaxHeight="220" Margin="0,6,0,0"
@@ -296,7 +399,23 @@
           <TextBox Style="{StaticResource CodePane}" Text="{Binding InspectCommandText, Mode=OneWay}" MaxHeight="90"
                    Visibility="{Binding InspectCommandText, Converter={StaticResource NonEmptyToVis}}" AutomationProperties.Name="Command that read the selected object"/>
         </StackPanel>
-      </ScrollViewer>
+        </ScrollViewer>
+
+        <!-- The footer: it does not scroll. The check changes nothing in the tree; with audit entries it makes and removes one probe object. -->
+        <Border Grid.Row="1" BorderBrush="{StaticResource Border.Default}" BorderThickness="0,1,0,0" Background="{StaticResource Surface.Panel}" Padding="20,10" x:Name="ExploreFooter">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal">
+              <Button Content="Check target" Style="{StaticResource PrimaryButton}"
+                      Command="{Binding CheckTargetCommand}" AutomationProperties.Name="Check the target against this spec"
+                      ToolTip="The check changes nothing in the tree; with audit entries it makes and removes one probe object. Apply is a separate step, after you review the results."/>
+              <Button Content="Use in run" Style="{StaticResource SecondaryButton}"
+                      Command="{Binding UseInRunCommand}" AutomationProperties.Name="Use the spec and target in the run console"/>
+            </StackPanel>
+            <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" Text="{Binding UseInRunBlockedReason}" ToolTip="{Binding UseInRunBlockedReason}"
+                       Visibility="{Binding UseInRunBlockedReason, Converter={StaticResource NonEmptyToVis}}"/>
+          </StackPanel>
+        </Border>
+      </Grid>
     </Border>
   </Grid>
 </UserControl>

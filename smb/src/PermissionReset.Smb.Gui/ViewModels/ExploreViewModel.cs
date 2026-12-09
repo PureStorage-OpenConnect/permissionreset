@@ -230,6 +230,35 @@ public sealed partial class ExploreViewModel : ObservableObject
         : "Whether an object blocks inheritance, audit entries, owner and group. Objects keep what they have for these.";
     [ObservableProperty] string status = "";
 
+    // 7.9.4: the wide pane has two tabs, the selected object (0) and the spec preview (1). A made spec opens the
+    // preview; picking an object in the tree goes back to the object.
+    [ObservableProperty] int middleTab;
+
+    // The three sections of the right column, each a number, a tick when it is done and a one-line summary.
+    public bool SourcesDone => FolderSource.Length > 0 && FileSource.Length > 0;
+    public string SourcesSummary => SourcesDone ? "Folder and file chosen"
+        : FolderSource.Length > 0 ? "Choose the file" : FileSource.Length > 0 ? "Choose the folder" : "Not chosen yet";
+    public bool PreviewDone => Preview is not null;
+    public string PreviewSummary
+    {
+        get
+        {
+            string N(int n, string one, string many) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{n} {(n == 1 ? one : many)}");
+            if (Preview is { } p) return $"{N(p.Rules.Count, "rule", "rules")} · {N(p.Accounts.Count, "account", "accounts")} · {N(Problems.Count, "problem", "problems")}";
+            return Problems.Count > 0 ? N(Problems.Count, "problem", "problems") : "Not made yet";
+        }
+    }
+    public bool TargetDone => TargetRoot.Trim().Length > 0;
+    public string TargetSummary => TargetDone ? TargetRoot.Trim() : "Not chosen yet";
+
+    void NotifySections()
+    {
+        foreach (var n in new[] { nameof(SourcesDone), nameof(SourcesSummary), nameof(PreviewDone), nameof(PreviewSummary), nameof(TargetDone), nameof(TargetSummary) })
+            OnPropertyChanged(n);
+    }
+
+    partial void OnPreviewChanged(SpecPreview? value) { NotifySections(); MiddleTab = value is not null ? 1 : 0; }
+
     TreeNode? selected;
     public TreeNode? Selected => selected;
 
@@ -257,7 +286,7 @@ public sealed partial class ExploreViewModel : ObservableObject
         UseAsFileCommand.NotifyCanExecuteChanged();
     }
 
-    partial void OnTargetRootChanged(string value) { UseInRunCommand.NotifyCanExecuteChanged(); CheckTargetCommand.NotifyCanExecuteChanged(); }
+    partial void OnTargetRootChanged(string value) { NotifySections(); UseInRunCommand.NotifyCanExecuteChanged(); CheckTargetCommand.NotifyCanExecuteChanged(); }
     partial void OnSpecPathChanged(string value) { UseInRunCommand.NotifyCanExecuteChanged(); CheckTargetCommand.NotifyCanExecuteChanged(); }
 
     // A new copy-from choice makes the earlier spec stale: it is cleared so "Use in Run" never carries a
@@ -309,6 +338,7 @@ public sealed partial class ExploreViewModel : ObservableObject
     public async Task SelectAsync(TreeNode? node)
     {
         selected = node;
+        if (node is { IsPlaceholder: false }) MiddleTab = 0;
         UseAsFolderCommand.NotifyCanExecuteChanged();
         UseAsFileCommand.NotifyCanExecuteChanged();
         UseAsSourceCommand.NotifyCanExecuteChanged();
@@ -382,8 +412,8 @@ public sealed partial class ExploreViewModel : ObservableObject
         FileSourceSummary = Summarize(counts, FileSource, "Files");
     }
 
-    partial void OnFolderSourceChanged(string value) { ClearSpec(); RefreshSlotSummaries(); }
-    partial void OnFileSourceChanged(string value) { ClearSpec(); RefreshSlotSummaries(); }
+    partial void OnFolderSourceChanged(string value) { ClearSpec(); RefreshSlotSummaries(); NotifySections(); }
+    partial void OnFileSourceChanged(string value) { ClearSpec(); RefreshSlotSummaries(); NotifySections(); }
 
     void UseAsSource()
     {
@@ -421,7 +451,7 @@ public sealed partial class ExploreViewModel : ObservableObject
             }
             else Status = "No spec was made. Nothing was written to the share.";
         }
-        finally { IsBusy = false; }
+        finally { IsBusy = false; NotifySections(); }
     }
 
     void Assign(UnresolvedSidViewModel? item)

@@ -90,6 +90,13 @@ and what is left. **Leave this run** goes on; **Stay here** changes nothing. Nei
 run's folder, which stays under All runs and can be opened again. The warning and the list of all runs are
 dialogs (G-1.2, 7.9.1); the window never resizes itself and the Run page has no left rail: the inputs are a
 form before the plan and one line after it.
+
+In **Explore** the right column has three numbered sections (Sources, Preview, Target), each with a tick and a
+one-line summary once done. **Check target** and **Use in run** sit in a footer that does not scroll. The spec
+preview opens in the wide middle pane, as a tab beside the selected object, and lists the accounts as a table
+(Account, Written as, Checked). In **Results** the filters are a toolbar over the table, and a splitter sets the
+width of the record panel; the console remembers that width per user in a small file under the user's local app
+data (`ui.json`). The record panel lists what apply would remove, keep and add as rows with a tag each.
 Both are disabled while a process is
 running or followed: force stop or wait first.
 

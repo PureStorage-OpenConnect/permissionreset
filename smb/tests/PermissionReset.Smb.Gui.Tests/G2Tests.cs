@@ -405,6 +405,17 @@ public class SaclRunTests
         Assert.True(rig.Vm.ApplyGates.Single(g => g.Key == "Target type").Done);
     }
 
+    // 7.9.3: the reading is a key and a value, with the "hint, not proof" in a tooltip rather than a sentence.
+    [Fact]
+    public async Task TheTargetReading_IsKeyAndValuePairs()
+    {
+        using var rig = await Checked(tune: c => c.TargetArray = "flashblade");
+        Assert.Equal("FlashBlade", rig.Vm.TargetReadingValue);
+        Assert.Contains("maximum name length", rig.Vm.TargetBasisValue);
+        Assert.Contains("not proof", rig.Vm.TargetReadingHint);
+        Assert.DoesNotContain("hint, not proof", rig.Vm.TargetBasisValue);
+    }
+
     [Fact]
     public async Task AFlashBladeReading_ShowsTheWarning_AndNeedsTheTick()
     {

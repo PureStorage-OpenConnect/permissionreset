@@ -50,6 +50,8 @@ public sealed record PreviewRule(bool IsDirectory, string Source, bool ChangesNo
 public sealed record PreviewAccount(string Sid, string Display, string Written, bool SameBothWays)
 {
     public string BothWays => SameBothWays ? " · same SID both ways" : " · not verified";
+    // The accounts table's Checked column (7.9.3).
+    public string Checked => SameBothWays ? "Same SID both ways" : "Not verified";
 }
 public sealed record SpecPreview(IReadOnlyList<PreviewRule> Rules, IReadOnlyList<PreviewAccount> Accounts, bool IncludesAudit = false);
 
