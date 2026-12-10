@@ -19,6 +19,11 @@ after any NFS DACL repair: an `acl:` run without `--sacl` deletes SACLs.
 - SeSecurityPrivilege, and SeBackupPrivilege unless you pass `-NoBackup`. Local Administrators hold both.
 - On FlashArray, the identity also needs the array's audit bypass to keep SACLs. Domain Admins membership
   alone is not enough.
+- On FlashBlade, the file system must use access control style `shared` with Safeguard ACLs enabled. Both are
+  the defaults for a multiprotocol file system, and this is the only configuration the tool is tested on.
+  With Safeguard ACLs disabled, a mode-bit change from an NFS client (`chmod`) removes the existing ACL
+  instead of merging into it, and FlashBlade keeps the audit ACEs in that ACL. Check with
+  `purefs list --multi-protocol`.
 - For `-Spec`, a `build-spec` with `--sacl-plan`. The script uses `-BuildSpec` if given, then
   `build-spec.exe` beside the script, then PATH. Without one, make the plan on another host and pass `-Plan`.
 
