@@ -136,6 +136,9 @@ public sealed partial class MainViewModel : ObservableObject
     public bool AutoValidateAfterApply { get; set; } = true;
 
     public string Identity => identity;
+    /// <summary>"v0.4.0 (77f512f)": the console's own version, read from the assembly. Shown in the header and the window title.</summary>
+    public string VersionLabel { get; init; } = ConsoleVersion.Label(typeof(ConsoleVersion).Assembly);
+    public string WindowTitle => $"permissionreset-smb console {VersionLabel}";
     public bool IsElevated => isElevated;
     public string ElevationText => isElevated ? "elevated" : "not elevated";
 
