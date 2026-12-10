@@ -140,6 +140,8 @@ public sealed class RecordDurabilityTests : IDisposable
         catch (JsonException) { return null; }
     }
 
+    static string ParentOf(string rel) => rel.Contains('/') ? rel[..rel.LastIndexOf('/')] : "";
+
     // The relative path a record line names: "K-ROOT" is "", anything below is "a/b/c".
     static string RelOf(string line)
     {
@@ -151,7 +153,12 @@ public sealed class RecordDurabilityTests : IDisposable
 
     // InvariantCheck: every directory the frozen checkpoint said complete has the record of every
     // object under it inside the durable-bytes prefix of the final record file.
-    static void InvariantCheck(IReadOnlyList<string> doneDirs, string finalRecords, long durableBytes, string what)
+    // subtree: check's checkpoint line says a whole subtree is complete. Apply's done line says less: the
+    // directory's own record and the records of its direct entries (Checker.Run: Done follows the entry
+    // loop, and a subdirectory's contents are its own done lines). The root's line covers the root and its
+    // immediate entries, not the tree; reading it as the whole tree made this test fail whenever the freeze
+    // caught the root's line alone in the checkpoint.
+    static void InvariantCheck(IReadOnlyList<string> doneDirs, string finalRecords, long durableBytes, string what, bool subtree)
     {
         var durablePrefix = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(finalRecords).AsSpan(0, (int)durableBytes));
         var durableLines = durablePrefix.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -162,7 +169,10 @@ public sealed class RecordDurabilityTests : IDisposable
             foreach (var l in finalLines)
             {
                 var rel = RelOf(l);
-                if ((rel == d || d.Length == 0 || rel.StartsWith(d + "/", StringComparison.Ordinal)) && !durableLines.Contains(l))
+                var covered = subtree
+                    ? rel == d || d.Length == 0 || rel.StartsWith(d + "/", StringComparison.Ordinal)
+                    : rel == d || ParentOf(rel) == d;
+                if (covered && !durableLines.Contains(l))
                     missing.Add($"{d}: {l}");
             }
         Assert.True(missing.Count == 0,
@@ -211,7 +221,7 @@ public sealed class RecordDurabilityTests : IDisposable
         var (code, err) = await run;
         Assert.True(code == 0, err);
 
-        InvariantCheck(doneDirs, ReadShared(Path.Combine(dir, "r.jsonl")), durableAtFreeze, $"apply, write #{blockAt}");
+        InvariantCheck(doneDirs, ReadShared(Path.Combine(dir, "r.jsonl")), durableAtFreeze, $"apply, write #{blockAt}", subtree: false);
     }
 
     [Theory]
@@ -262,7 +272,7 @@ public sealed class RecordDurabilityTests : IDisposable
         var (code, err) = await run;
         Assert.True(code == 0, err);
 
-        InvariantCheck(doneDirs, ReadShared(Path.Combine(dir, "records.jsonl")), durableAtFreeze, $"check, write #{blockAt}");
+        InvariantCheck(doneDirs, ReadShared(Path.Combine(dir, "records.jsonl")), durableAtFreeze, $"check, write #{blockAt}", subtree: true);
     }
 
     // ---- the torn record line a hard kill leaves behind -------------------------------------------

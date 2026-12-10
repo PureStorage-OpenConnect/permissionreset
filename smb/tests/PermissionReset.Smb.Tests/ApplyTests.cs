@@ -318,11 +318,24 @@ public class ApplyTests
         var tree = new FakeTree(objs);
         int n = 0;
         tree.AfterWrite = rel => { if (Interlocked.Increment(ref n) == 3) tree.Objs[rel] = tree.Objs[rel] with { Dacl = [] }; };
-        var (recs, s) = Apply(Usual, tree, workers: 4);
+        // The G2 record is emitted after the stop is set (Checker: Stop, then Fail). From that moment no
+        // write may START; only the writes already past their check finish, one per other worker. The
+        // bound is taken from that moment and not from the third write: between the corrupting write
+        // and the stop, the failing worker reads the object back, and a descheduled worker there lets
+        // the others legitimately write any number of objects.
+        var recs = new List<CheckRecord>();
+        int writesAtStop = -1;
+        void Emit(CheckRecord r)
+        {
+            recs.Add(r);
+            if (writesAtStop < 0 && r.Detail?.StartsWith("G2:") == true) lock (tree.Objs) writesAtStop = tree.Writes.Count;
+        }
+        const int workers = 4;
+        var s = new Checker(Usual, tree, "root", _ => null, new WalkOptions(Apply: true)).Run(Emit, workers);
         Assert.StartsWith("G2:", s.Stop);
         Assert.False(s.Complete);
-        // Writes already past their check finish; with four workers that is at most three more.
-        Assert.InRange(tree.Writes.Count, 3, 3 + 3);
+        Assert.True(writesAtStop >= 3, $"the G2 record was emitted after {writesAtStop} writes");
+        Assert.InRange(tree.Writes.Count - writesAtStop, 0, workers - 1);
         Assert.Equal(tree.Writes.Count, recs.Count(r => r.Outcome == Outcome.Written) + recs.Count(r => r.Detail?.StartsWith("G2:") == true));
     }
 
