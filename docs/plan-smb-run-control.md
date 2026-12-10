@@ -1,8 +1,8 @@
 # Plan: run control for permissionreset-smb (state dir, stop, resume, status)
 
 Status: **sections 2 to 7 are built for `check` (not `apply`), and shipped in `smb-v0.2.0`.
-Qualification (section 8) is partially done:** scenario 3 (hard kill) failed at #100 and was fixed
-by #104, which passed hard kill plus resume with 0 records lost; the other scenarios are not run
+Qualification (section 8) is partially done (private lab record):** scenario 3 (hard kill) failed at #100 and was fixed
+by #104, which passed hard kill plus resume with 0 records lost; the console's Force stop and Resume pass on check and apply; scenarios 1 and 2 (STOP file, Ctrl+C) and the torn-line repair are not run
 ([release-notes-smb-v0.2.0.md](release-notes-smb-v0.2.0.md), sections 2 and 4). The record-file
 change of #104 supersedes some text below; those lines carry a note.
 Written against `main` at `2980615`, updated against `main` at `79e8205` (`smb-v0.2.0` is tagged
@@ -248,7 +248,7 @@ Report passed, failed and skipped cases separately.
 
 - Options, files, exit code 3 and the tests in section 7 are in one PR, with `smb/README.md` updated
   (commands, the state dir, exit codes).
-- The qualification in section 8 is requested and reported as pending until it passes.
+- The qualification in section 8 is partly done (private lab record): scenario 3 (hard kill, then `--resume`) passes with 0 records lost; the console's Force stop and Resume pass on `check` and `apply`. Scenarios 1 and 2 (STOP file, Ctrl+C) and the torn-line repair are not run.
 - `DESIGN-write-path.md`, section 3.4, gets a line that points here as the as-built mechanism for
   `check`, to be reused by `apply`.
 

@@ -134,6 +134,8 @@ the exact new candidate, with its exe SHA-256. Record which earlier evidence sti
 
 Until that run passes, label the state as "implementation done, qualification pending".
 
+Result at `2fa0c9c`: 4.2 and 4.3 passed on FlashArray; 4.4 passed in the maintainer's own run (private lab record). `inspect` and `check` only; apply was not run on this build.
+
 ### 4.4 Clean server
 
 On a Windows Server 2022 VM with no .NET installed:
@@ -159,3 +161,4 @@ The exe includes the runtime, so Windows Update and Microsoft Update never patch
 - The docs in 3.5 are updated.
 - Hardware qualification (4.3) is requested with the exact candidate, and is reported as pending
   until it passes.
+  Result at `2fa0c9c`: 4.2 and 4.3 passed on FlashArray; 4.4 passed in the maintainer's own run (private lab record). `inspect` and `check` only; apply was not run on this build.

@@ -156,7 +156,7 @@ where the confirmation lives changed.
 
 ## Copy permissions from… (the Explore tab)
 
-Status: **implementation done; hardware qualification pending.** This is plan-smb-gui.md phases G1
+Status: **implementation done; lab-qualified on FlashArray over SMB for the DACL path (private lab record): pick a folder and a file, make the spec, plan, dry run, apply and validate, with the result read back equal to the expected ACEs. Not run: the unresolved-account prompt and exemplars with only built-in accounts. Audit-entry copying is under the G-2 console.** This is plan-smb-gui.md phases G1
 (Explore, plain-language descriptors) and G2 (spec from a copied folder and file), cut down to what the DACL
 console needs. Out of scope still: Connect modes, Effective access, an ACL editor.
 
@@ -240,7 +240,7 @@ passes the CLI's own options and shows what the CLI wrote. Implementation done; 
 ## The plan preview and path rules
 
 Status: implementation done; qualification pending (a lab check on a real plan and share).
-
+Status: implementation done; reviewed by the maintainer on pack builds; not lab-qualified. No private lab record covers path-rule matching on a share or the plan preview against a CLI dry run.
 - **Preview/Run tab: "What this plan does".** Once Build plan has made a valid plan, the tab shows one card per
   rule, in the plan's order, before any check. The cards are built from Core's `Plan` (the console never
   reads the YAML) and say, in plain words, which objects the rule reaches (the type, the name pattern and
