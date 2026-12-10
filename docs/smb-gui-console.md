@@ -239,8 +239,7 @@ passes the CLI's own options and shows what the CLI wrote. Implementation done; 
 
 ## The plan preview and path rules
 
-Status: implementation done; qualification pending (a lab check on a real plan and share).
-Status: implementation done; reviewed by the maintainer on pack builds; not lab-qualified. No private lab record covers path-rule matching on a share or the plan preview against a CLI dry run.
+Status: implementation done; **lab-qualified on FlashArray over SMB, DACL only (private lab record).** A plan with 10 path rules and a default passed: first match wins, a spec with an outer rule before an inner one is refused at load, and rule matching equalled an independent first-match classifier on all 68,104 objects. The CLI dry run, apply (error 0) and `--validate` passed, and the read-back found 0 mismatches against the expected entries for each rule. The console's dry-run counts and per-object records equalled the CLI's. Not verified: paths that differ only by case, a GUI apply of a path plan, FlashBlade, `--partitions`, and SACL rules combined with path rules. The plan cards show no per-rule match count.
 - **Preview/Run tab: "What this plan does".** Once Build plan has made a valid plan, the tab shows one card per
   rule, in the plan's order, before any check. The cards are built from Core's `Plan` (the console never
   reads the YAML) and say, in plain words, which objects the rule reaches (the type, the name pattern and
