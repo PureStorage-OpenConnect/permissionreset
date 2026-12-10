@@ -16,8 +16,9 @@ targeted because the change after `2e0ad61` only alters how the plan file is rea
 access. Earlier records: `apply` at `e834ac8`
 ([record](../benchmarks/qual-smb-apply-e834ac8-20261119/RESULTS.md)), `inspect` and `check`
 read-only at `700630b` ([results](../benchmarks/qual-smb-check-700630b-20261116/RESULTS.md)).
-Each release is qualified on its own assets. SACL writes (phase 3) are built, and only the combined-write path has a hardware run (#103, #105);
-a change to the write path needs its own hardware run before the next `smb-v*` tag.
+Each release is qualified on its own assets. SACL writes (phase 3) are lab-qualified on FlashArray over SMB (private lab record); the combined write has its own runs (#103, #105).
+Not qualified: an identity that holds the security privilege, and FlashBlade SMB.
+A change to the write path needs its own hardware run before the next `smb-v*` tag.
 
 **`smb-v0.3.0`** is tagged and published (2026-12-03, not marked latest). It adds `permissionreset-smb-gui.exe`,
 a thin WPF run console for DACL resets that only drives this CLI and `build-spec.exe`
@@ -228,7 +229,7 @@ The release exe carries its own .NET runtime (.NET 10 LTS, supported until 2028-
 Update and Microsoft Update never patch it. A release is rebuilt with the patched SDK for each .NET
 security release that applies to the code paths this tool uses, and published as a new patch
 version. `permissionreset-smb version` prints the runtime it carries, for example
-`permissionreset-smb 0.3.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
+`permissionreset-smb 0.4.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
 
 ### The probe must be on ROOT's volume
 
