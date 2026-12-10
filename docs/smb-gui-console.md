@@ -132,6 +132,13 @@ Progress shows a percentage only when `status.json` carries `previous_total`.
 
 ## The Preview/Run and Results tabs (G-1.1)
 
+**The window header** (above the tabs, so on every page) shows the product name, the console's own version
+beside it, and on the right the identity chip. The version reads the assembly's informational version and
+shows the release and the short commit, for example `v0.4.0 (77f512f)`; a build with no commit shows `v0.4.0`.
+It is a quiet caption (the caption style and color of `Theme/Tokens.xaml`, no state color, since it is not
+a status). The window title ends with the same label. `VersionLabelTests` check that it matches the
+assembly. A CLI of another version still raises the version banner, which names both numbers.
+
 The Preview/Run tab is a header, a stepper and one details panel:
 
 - **Header.** The run's name, target and sources, a state chip and one primary action for the state
