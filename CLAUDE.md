@@ -115,7 +115,7 @@ and neither is one whose audit ACEs name nobody or an id >= 1e9 (`ErrUnpreservab
 (`docs/decision-flasharray-smb-20261107.md`). `smb-v0.1.0` is released (tag on `959c505`): `check`
 (writes nothing to the tree's objects) and `apply` (DACL writes, phase 2), qualified on FlashArray
 at `2e0ad61` with targeted reruns at `959c505` and on the released exe (`smb/README.md` status).
-Phase 3 SACL writes are built but not yet qualified. On a plan with a `sacl:` rule, `check` creates
+Phase 3 SACL writes are lab-qualified on FlashArray over SMB (private lab record), with an identity that lacks the security privilege: SACL-only and Both modes passed `--validate` and read-back. Not qualified: an identity that holds that privilege, and FlashBlade SMB apply or a written `sacl_change` there. On a plan with a `sacl:` rule, `check` creates
 and removes a disposable probe under `--probe-dir` or ROOT to prove the audit bypass, so it is no
 longer read-only on the share (`smb/DESIGN-sacl-write.md` section 6). `apply --checkpoint` writes
 checkpoint v2 (7.1): it records each directory's compare-time SACL before any write in it, `--resume`
