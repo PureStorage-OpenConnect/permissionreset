@@ -698,20 +698,37 @@ public class CheckerTests
             objs[$"d{d}"] = new(true, DirInherited, false);
             for (int f = 0; f < 10; f++) objs[$"d{d}/f{f}"] = new(false, FileInherited, false);
         }
-        int emitted = 0;
+        // The fault is raised by the emit of d3. Core sets the stop after that emit throws, which is
+        // a moment later: until then the other workers go on, however long the throwing thread is
+        // descheduled in between (a count from the fault itself failed 1 in 30,000 under load). So
+        // the count starts when the stop is set, read from the live summary the hooks expose, the
+        // way ApplyTests counts from the G2 record. From then on every worker finishes the entry it
+        // has in hand and checks the stop before the next, so at most workers - 1 more records may
+        // come. How much the run emitted before is scheduling, not the stop. emit runs under
+        // Core's lock, so these plain fields are safe.
+        const int workers = 4;
+        var hooks = new RunHooks();
+        bool faulted = false;
+        int afterStop = 0;
         var checker = new Checker(Usual, new FakeTree(objs), "root", _ => null);
         var run = Task.Run(() => checker.Run(r =>
         {
-            emitted++;
-            if (r.Path == "d3") throw new InvalidOperationException("boom");
-        }, workers: 4));
+            if (hooks.Summary is { } live && Volatile.Read(ref live.Stop) is not null) afterStop++;
+            if (r.Path == "d3")
+            {
+                faulted = true;
+                throw new InvalidOperationException("boom");
+            }
+        }, workers: workers, hooks: hooks));
         // A regression that hangs fails here instead of hanging the suite.
         var done = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(30)));
         Assert.Same(run, done);
         var s = await run;
         Assert.Contains("boom", s.Stop);
         Assert.False(s.Complete);
-        Assert.True(emitted < objs.Count, $"the walk went on after the fault ({emitted} of {objs.Count} emitted)");
+        Assert.True(faulted);
+        Assert.True(afterStop <= workers - 1,
+            $"the walk went on after the stop ({afterStop} records after it; at most {workers - 1} were in flight)");
     }
 
     [Fact]
