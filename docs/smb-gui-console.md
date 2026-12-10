@@ -1,7 +1,7 @@
 # permissionreset-smb run console (thin DACL GUI)
 
 Status: **implementation done; hardware qualification accepted for DACL runs on FlashArray over SMB (see
-[Qualification](#qualification)); ships in the `smb-v0.3.0` release zip once that tag is cut.** This is the thin first piece of
+[Qualification](#qualification)); ships in the release zip from `smb-v0.3.0` on (published 2026-12-03); `smb-v0.4.0` is the next version.** This is the thin first piece of
 [plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
 The window has three tabs: **Explore** (the copy-permissions flow, section below), **Preview/Run**
 (this console) and **Results** (G-1.1: every record of the check, filters, the CLI's `dacl_change`). The apply bar sits under all three tabs once a check has finished.
@@ -298,7 +298,7 @@ Not qualified, and not claimed:
 - **Multi-monitor window sizing.** The window grows to the primary monitor's work area; behavior on
   a second monitor, mixed DPI or a changed taskbar was not tested.
 - **The release assets themselves.** Each release is qualified on its own assets
-  (`docs/release-acceptance.md`); the maintainers' acceptance smoke on the exact `smb-v0.3.0` zip comes
+  (`docs/release-acceptance.md`); the maintainers' acceptance smoke on the exact zip of each release comes
   after merge and before the tag is published.
 
 ## Shipping
@@ -335,7 +335,7 @@ a signing decision is made (`plan-smb-gui.md`, open question 4).
 | uncompressed | 140,024,042 bytes | 824 ms | 594 to 617 ms |
 
 Measured before the Runs list was added; the exe grew since and the times were not measured again.
-The packed exe (`smb/release/pack.ps1`, version 0.3.0; two local packs gave the same hash) is 65,012,762 bytes, against
+The packed exe (`smb/release/pack.ps1`, version 0.3.0 when measured; two local packs gave the same hash) is 65,012,762 bytes, against
 64,990,202 in the table (the CLI is 73,895,888 and `build-spec.exe` 5,486,592 in the same zip).
 
 Compression halves the exe and costs about 150 ms per start. The time is from process start to the
