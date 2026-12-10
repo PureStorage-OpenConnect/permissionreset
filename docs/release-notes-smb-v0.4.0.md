@@ -1,9 +1,7 @@
-# permissionreset-smb v0.4.0: draft release notes
+# permissionreset-smb v0.4.0: release notes
 
-Status: **DRAFT. `smb-v0.4.0` is not tagged and nothing is published.** The maintainers decide the tag
-after this change is merged and a lab acceptance smoke has run on the exact assets
-([release-acceptance.md](release-acceptance.md)). The checksum cells in section 5 are empty until that
-tag's workflow has run.
+Status: **`smb-v0.4.0` is tagged on `77f512f` (annotated tag, `permissionreset-smb 0.4.0`) and the tag workflow made a draft release. The release is not published yet.** The lab acceptance smoke on the exact assets
+([release-acceptance.md](release-acceptance.md)) is pending, and the maintainers decide when to publish.
 
 The release record that [MAINTAINERS.md](../MAINTAINERS.md) section 5 asks for is assembled here:
 candidate revision, artifacts, qualification, limitations, compatibility. Lab results are cited as
@@ -14,7 +12,7 @@ candidate revision, artifacts, qualification, limitations, compatibility. Lab re
 | | |
 |---|---|
 | Base | `smb-v0.3.0` (tag on `a416089`) |
-| Candidate revision | public `main` after the merge of this change (fill in the commit when the tag is cut) |
+| Candidate revision | public `main` at `77f512f` (the tag points at it) |
 | Version | `0.4.0` (`smb/Directory.Build.props`; `pack.ps1` refuses a tag whose X.Y.Z differs) |
 | Release workflow | `.github/workflows/release-smb.yml`, tag `smb-v0.4.0`, draft release only |
 
@@ -56,7 +54,7 @@ tag workflow has run.
     counts and per-object records equalled the CLI's.
 - **Done (offline):** the `pack.ps1` smoke on the extracted zip and the CI test suites. This does not
   click through a run.
-- **Pending (before the tag is published):** the acceptance smoke on the exact `smb-v0.4.0` assets
+- **Pending (before the release is published):** the acceptance smoke on the exact `smb-v0.4.0` assets
   against `SHA256SUMS`.
 - **Not qualified:**
   - **FlashBlade over SMB.** FlashBlade SMB apply and a written `sacl_change` there were not run; the
@@ -73,14 +71,14 @@ tag workflow has run.
 
 ## 5. Artifact checksums
 
-Filled in from the tag workflow's draft release after the tag (the maintainers push it).
+From the draft release the tag workflow made (run 48582464076), downloaded and hashed again by hand; the exe lines match `SHA256SUMS` after unzipping. `SHA256SUMS` itself is `c6e4656c409ee38fd19a8fe3890623b16faa051e01cd1caa2c2effe76e43ade6` (499 bytes).
 
 | File | SHA-256 | Size |
 |---|---|---|
-| `permissionreset-smb_v0.4.0_windows_amd64.zip` | TBD | TBD |
-| `permissionreset-smb.exe` | TBD | TBD |
-| `permissionreset-smb-gui.exe` | TBD | TBD |
-| `build-spec.exe` | TBD | TBD |
+| `permissionreset-smb_v0.4.0_windows_amd64.zip` | `5a24093f5031590514b8261c621c08b6d27b323ece11e5fe116ccf66ce1a747a` | 95,194,730 |
+| `permissionreset-smb.exe` | `695574ed989b5ce98261fa4304d0bcb3c086929cf389c64dfeba2059a262147d` | 73,955,280 |
+| `permissionreset-smb-gui.exe` | `7abfd12e8b063e670e3859a8e50f62547cf6a75a17277aba8f2cf43235fca2ea` | 65,488,822 |
+| `build-spec.exe` | `50c941eb1ab1f1a14e9d3f907d6633f047bbb41e651806cac2cc7885df976786` | 4,913,664 |
 
 ## 6. Release text (proposed)
 
