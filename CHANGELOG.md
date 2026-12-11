@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `--restore-from` documents and prints, in one clearer NOTE, that an NFS ACL restore cannot keep the
+  Windows inheritance link: written objects are protected from inheritance over SMB, so later
+  parent changes do not reach them, with the Windows remedy (reset inheritance; it replaces explicit
+  ACEs) in `docs/limitations.md`. Tested on FlashBlade only; the SMB-side fix is tracked in #137.
 - permissionreset-smb: `apply` now writes a two-part object (its DACL and SACL both differ) in one
   combined `SetKernelObjectSecurity(DACL|SACL)` call by default, instead of PR #103's opt-in
   `--combined-write`. It passed lab qualification on FlashArray over SMB (#103 at `24345f4`,

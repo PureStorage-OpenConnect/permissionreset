@@ -127,12 +127,17 @@ SMB client.
   transport and its flags. Linux, kernel transport only.
 - **Not FlashArray SMB-written data**: an NFS write flattens its inheritance (RISKS.md #11). Use
   `permissionreset-smb` for those trees.
-- **SMB inheritance is not restored on FlashBlade either.** An object the restore writes loses the
-  SMB INHERITED flag on its ACEs: they read back over SMB as explicit, with the same masks and
-  principals. The NFS bytes carry no such flag, so `--validate` reports these objects `SAME`. Objects
-  already byte-identical are not written and keep it. One lab check, Purity//FB 4.8.7
-  (`benchmarks/restore-fb-20261117/`). This is a documented limit, not a refusal: `--apply` prints
-  a NOTE saying so, once per run.
+- **An NFS restore cannot keep the Windows inheritance link.** An object the restore writes comes
+  back over SMB with its ACEs explicit and its DACL protected from inheritance. Effective access
+  matches the snapshot, but later changes to the parent folder do not reach it. The NFS bytes carry
+  no inherited flag, so `--validate` reports these objects `SAME`. Objects already byte-identical
+  are not written and keep their link. Tested on FlashBlade only (Purity//FB 4.8.7,
+  `benchmarks/restore-fb-20261117/`, plus a private lab record); FlashArray is not tested. This is a
+  documented limit, not a refusal: `--apply` prints a NOTE saying so, once per run. To restore the
+  link, reset inheritance on the affected objects from Windows (`icacls <path> /reset /T`, or
+  Explorer's "Replace all child object permissions with inheritable permissions from this object"),
+  which **replaces their explicit ACEs**; see [limitations](limitations.md). Tracked in
+  [#137](https://github.com/PureStorage-OpenConnect/permissionreset/issues/137).
 - **Same name, new object.** An object deleted and recreated under the same name since the snapshot
   has a different file id, so it is skipped and counted as `replaced-since` rather than given the
   old object's ACL. A replaced directory is not descended. The ids come from READDIR, and a
