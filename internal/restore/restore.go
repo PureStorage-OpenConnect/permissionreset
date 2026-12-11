@@ -177,11 +177,12 @@ func (r Result) OK() bool {
 const errOutLimit = 20
 
 // smbInheritanceNote is printed once per apply. An ACL written over NFS reads
-// back over SMB with each ACE's INHERITED flag cleared, on FlashArray
-// (RISKS.md #11) and FlashBlade (benchmarks/restore-fb-20261117/), and the
-// NFS bytes carry no such flag, so no restore over NFS can put it back and
-// --validate cannot see it. A documented limit, not a refusal.
-const smbInheritanceNote = "NOTE: objects this restore writes go over NFS; read over SMB, their ACEs come back explicit, not inherited (the NFS ACL carries no inherited flag, so --validate cannot see this). Objects already the same are not written"
+// back over SMB protected from inheritance, with each ACE explicit (FlashArray,
+// RISKS.md #11; FlashBlade, benchmarks/restore-fb-20261117/), and the NFS bytes
+// the restore copies carry no inherited flag, so a restore over NFS cannot put
+// the link back and --validate cannot see it. A documented limit, not a
+// refusal (docs/limitations.md; issue #137).
+const smbInheritanceNote = "NOTE: an NFS ACL restore cannot keep the Windows inheritance link. Objects this restore writes are protected from inheritance over SMB: effective access matches the snapshot, but later changes to a parent folder do not reach them. Objects already the same are not written. To restore the link, reset inheritance on the affected objects from Windows (this replaces their explicit ACEs); see docs/limitations.md"
 
 // Run restores (or compares) Target from Reference. A non-nil error means the
 // run refused to start or could not finish its bookkeeping; per-object failures

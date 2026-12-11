@@ -331,9 +331,19 @@ Where the implementation differs from the text above, and why:
   line also goes to `--log`, or without it, the first 20 to stderr, capped apart from errors: the
   lab found an operator without `--evidence-dir` could not tell which objects kept their new ACL.
   The other skips stay evidence-only.
-- **SMB inheritance is a documented limit.** Read over SMB on FlashBlade, a written object's ACEs
-  lose the INHERITED flag; the NFS bytes carry none, so neither the restore nor `--validate` can act
-  on it (`benchmarks/restore-fb-20261117/`, the SMB view on `cebd265`). The maintainer accepted it as
-  a limit, not a blocker: `--apply` prints one NOTE about it, and nothing is refused.
+- **SMB inheritance is a documented limit.** An NFS ACL restore cannot keep the Windows inheritance
+  link. Read over SMB on FlashBlade, a written object's ACEs lose the INHERITED flag and its DACL is
+  protected from inheritance; the NFS bytes carry no inherited flag, so neither the restore nor
+  `--validate` can act on it (`benchmarks/restore-fb-20261117/`, the SMB view on `cebd265`).
+  Effective access matches the snapshot, but later changes to a parent do not reach the object. A
+  later private lab record (FlashBlade, access control style `shared`, one array and one client)
+  found that the array accepts an NFS ACL write with `ACE4_INHERITED_ACE` (`0x80`) set and keeps the
+  flag over SMB, but the same write sets the protected flag and clears auto-inherited, and two
+  NFS-written children stopped following their parent. So writing the bit over NFS does not remove
+  the limit. FlashBlade only; FlashArray is not tested, nor directories as the written object, nor
+  clearing the protected flag over NFS. The maintainer accepted it as a limit, not a blocker:
+  `--apply` prints one NOTE about it, and nothing is refused. The Windows-side remedy (reset
+  inheritance, which replaces explicit ACEs) is in `docs/limitations.md`. An SMB-side restore is
+  tracked in [#137](https://github.com/PureStorage-OpenConnect/permissionreset/issues/137).
 - **`--allow-high-ids` is refused** with `--restore-from`, not accepted for parity (section 4.4):
   it could lift nothing, and the lab found accepting it misleading.

@@ -141,7 +141,8 @@ such a principal at the write (EINVAL), so the objects naming it fail instead.
   damage.
 - **`--restore-from` has the same flattening, accepted as a known limit.** A restore writes the
   reference's NFS ACL bytes, which carry no inherited flag, so on FlashBlade an object it writes
-  reads back over SMB with `INHERITED_ACE` cleared (1 of 664 objects in the `cebd265` check,
+  reads back over SMB with `INHERITED_ACE` cleared and its DACL protected from inheritance, so later
+  parent changes do not reach it (FlashBlade only, FlashArray not tested; 1 of 664 objects in the `cebd265` check,
   `benchmarks/restore-fb-20261117/`; lab evidence in the private lab repository, PR #150). Masks
   and ACE order match the baseline. Neither the restore nor `--validate` can detect it, `--apply`
   prints a NOTE, and nothing is refused. Not a blocker (maintainer decision, 2026-11-21); see
