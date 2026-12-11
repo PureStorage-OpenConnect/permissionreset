@@ -624,6 +624,72 @@ public class ApplyTests
     static FakeTree ProbeTree() => new(new() { [""] = new(true, DirWant, true) });
 
     static void NoProbeLeft(FakeTree t) => Assert.DoesNotContain(t.Objs.Keys, k => k.Contains(Preflight.Prefix));
+    // ---- F16: the root was written over NFS ---------------------------------------------------
+    // A root a migration wrote over NFS stores a mode-synthesized, protected DACL with no
+    // inheritable ACE (everyone plus the owner's and group's Unix-mapped SIDs). The probe directory
+    // is made under it, so a child made before the probe's DACL write is stored protected and the
+    // write does not clear that. The synthetic ids below stand for any such root.
+
+    static readonly Ace[] NfsRoot =
+    [
+        A(0, "S-1-1-0", 0x1200a9), A(0, "S-1-22-1-7001", 0x1301ff), A(0, "S-1-22-2-7001", 0x1301ff),
+    ];
+
+    static FakeTree NfsRootTree() =>
+        new(new() { [""] = new(true, NfsRoot, true) }) { ProtectUnderNonInheriting = true };
+
+    [Fact]
+    public void ThePreflightPassesOnANfsWrittenRootWhosePlannedDaclInherits()
+    {
+        var t = NfsRootTree();
+        var checker = new Checker(Usual, t, "root", _ => null, new WalkOptions(Apply: true, RootProtected: true));
+        var planned = checker.RootAcl();
+        Assert.Contains(planned, a => (a.Flags & (AceFlags.ObjectInherit | AceFlags.ContainerInherit)) != 0);
+        var r = Preflight.Run(t, "", planned, name: "p");
+        Assert.True(r.Passed, r.Detail);
+        NoProbeLeft(t);
+        // The root itself was only read: its stored DACL is what the migration left.
+        Assert.DoesNotContain(t.Writes, w => w.Rel.Length == 0);
+    }
+
+    [Fact]
+    public void ThePreflightStillRefusesAnArrayThatDoesNotInheritOnANfsWrittenRoot()
+    {
+        var t = NfsRootTree();
+        // An array that passes nothing down at all: the probe's children are protected whatever
+        // the planned DACL says, and the preflight must refuse.
+        t.ArrayInherit = (_, _) => [];
+        var r = Preflight.Run(t, "", DirWant, name: "p");
+        Assert.False(r.Passed);
+        Assert.Contains("probe child p/d", r.Detail);
+        NoProbeLeft(t);
+    }
+
+    [Fact]
+    public void ThePreflightNamesAPlannedRootDaclThatPassesNothingDown()
+    {
+        var t = NfsRootTree();
+        var r = Preflight.Run(t, "", NfsRoot, name: "p");
+        Assert.False(r.Passed);
+        Assert.Contains("the root's planned DACL has no inheritable ACE", r.Detail);
+        Assert.Contains("--probe-dir", r.Detail);
+        NoProbeLeft(t);
+    }
+
+    [Fact]
+    public void AProbeDirOnAnAncestorWithInheritableAcesPassesAPlannedRootThatPassesNothingDown()
+    {
+        var t = new FakeTree(new()
+        {
+            [""] = new(true, NfsRoot, true),
+            ["anc"] = new(true, DirWant, true),
+        }) { ProtectUnderNonInheriting = true };
+        var r = Preflight.Run(t, "anc", NfsRoot, name: "p");
+        Assert.True(r.Passed, r.Detail);
+        Assert.Contains("passes nothing down", r.Detail);
+        NoProbeLeft(t);
+    }
+
 
     [Fact]
     public void ThePreflightPassesAndRemovesItsProbe()
@@ -714,7 +780,8 @@ public class ApplyTests
         int n = 0;
         t.AfterWrite = rel =>
         {
-            if (rel == "p" && ++n == 3) t.Objs["p"] = t.Objs["p"] with { Dacl = [] };
+            // The 4th write on p: the planned DACL before the children (F16), then the probe's two writes, then the cleanup.
+            if (rel == "p" && ++n == 4) t.Objs["p"] = t.Objs["p"] with { Dacl = [] };
         };
         return t;
     }

@@ -321,8 +321,13 @@ models F1-F3. Where it departs from or settles the text above:
 - **Preflight (4, step 2).** The probe directory gets the root's desired ACEs (ID cleared) as a
   protected DACL, and one placeholder audit ACE (Everyone, success and failure, `FILE_READ_DATA`) as
   a protected SACL. It must read back exactly, owner and group unchanged, and keep the audit ACE; its
-  subdirectory and file, created before the write, must hold exactly `inh(…)` as their inherited
-  part. If the root's DACL passes nothing down, that last check only shows nothing was inherited, and
+  subdirectory and file hold exactly `inh(…)` as their inherited part. They are made after that
+  DACL write when it passes something down (F16: a child made under a directory that passes nothing
+  down is stored protected, and a later write to its parent does not clear that, so a root written
+  over NFS, with a mode-synthesized DACL and no inheritable ACE, refused the probe when the children
+  were made first); when it passes nothing down they are made first, so `--probe-dir` on an
+  ancestor with inheritable ACEs still works, and a refusal there names the cause. If the root's
+  DACL passes nothing down, that last check only shows nothing was inherited, and
   the preflight line says so. The subdirectory then takes the write most of the walk makes, an
   unprotected DACL (one explicit `OWNER RIGHTS` read-and-execute ACE, then its inherited part, `D:AI`
   set per F5), and must pass G2's own read-back comparison, so an array that drops, reorders or

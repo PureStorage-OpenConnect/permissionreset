@@ -580,7 +580,17 @@ public sealed class Checker
         List<Ace> storedSaclAces = [], inheritedSacl = [], parentSaclNow = [], parentSaclCompare = [];
         try
         {
-            if (parent is not null) parentPropagates = Inheritance.Inherit(parent.StoredAcl, isDir);
+            // parentPropagates is only the F2 evidence of what the stored parent passes now. A
+            // stored parent with an inheritable CREATOR OWNER ACE (a root written over NFS, say)
+            // passes the creating account's SID, which a reset cannot know, so there is no evidence
+            // and nothing follows by it; that must not fail the child (F15). What the child will
+            // inherit comes from the parent's desired DACL below, which does fail when it is the
+            // plan that asks for CREATOR OWNER.
+            if (parent is not null)
+            {
+                try { parentPropagates = Inheritance.Inherit(parent.StoredAcl, isDir); }
+                catch (NotSupportedException) { parentPropagates = null; }
+            }
             inherited = parent is null ? StoredInherited(stored) : Inheritance.Inherit(parent.Acl, isDir);
             if (SaclMode)
             {
