@@ -231,6 +231,32 @@ security release that applies to the code paths this tool uses, and published as
 version. `permissionreset-smb version` prints the runtime it carries, for example
 `permissionreset-smb 0.4.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
 
+### A root written over NFS (preflight and `check`)
+
+A root that data was migrated onto over NFS stores a protected, mode-synthesized DACL with no
+inheritable ACE (everyone plus the owner's and group's Unix-mapped SIDs). Three things follow, and
+both are about that stored DACL, not the one the plan will write:
+
+- **The preflight judges the plan's root DACL, not the stored one.** The probe directory is made
+  under the root, so it first takes whatever the root stores. FlashArray stores a child made under a
+  directory that passes nothing down as protected, and a later DACL write to its parent does not
+  clear that. So when the plan's root DACL passes something down (an `acl:` rule with OI or CI
+  ACEs, for example `--root-protected` with an `fd` template), the probe directory gets that DACL
+  before its subdirectory and file are made, and the preflight tests that they inherit it. A share
+  or array that does not pass it down is still refused. Up to 0.4.0 the children were made first
+  and a root written over NFS refused with `probe child …/d is protected; it should inherit`.
+- **Limit: a root DACL that passes nothing down cannot be probed here.** If the plan's root DACL
+  has no OI or CI ACE (or its rule has no `acl:` and the stored DACL has none), the preflight cannot
+  test inheritance and refuses with `the root's planned DACL has no inheritable ACE`. Give the root
+  rule inheritable ACEs, or use `--probe-dir` on a directory of the same volume whose own parent has
+  inheritable ACEs.
+- **`check` no longer reports a false error for a stored CREATOR OWNER.** A root whose stored DACL
+  holds an inheritable `CREATOR OWNER` ACE used to make `check` fail every child with `needs the
+  creating account's SID`, even when the plan's root DACL drops it. What a child inherits is now
+  taken from the root's planned DACL only; the stored one is evidence, not an error. A plan whose
+  own root DACL passes `CREATOR OWNER` down still gets that error: a reset cannot know the creating
+  account. The same stored-ACE case in an audit (`sacl:`) ACL is unchanged.
+
 ### The probe must be on ROOT's volume
 
 The audit bypass is a property of the file server, so a probe elsewhere proves nothing about the target.

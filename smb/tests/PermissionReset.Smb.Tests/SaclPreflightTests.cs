@@ -132,10 +132,15 @@ public partial class SaclPreflightTests : IDisposable
         // Design 6 step 6 / K2: the SACL steps must leave owner, group, DACL bytes and DACL
         // control bits alone. Here a SACL write flips D:P on the probe dir.
         var tree = Tree();
+        bool flipped = false;
         tree.AfterWrite = rel =>
         {
-            if (rel == "px" && tree.Objs[rel].SaclEverWritten)
-                tree.Objs[rel] = tree.Objs[rel] with { Protected = true };
+            // The probe directory is protected by now (the planned DACL went on before the children); a SACL write clears it.
+            if (rel == "px" && tree.Objs[rel].SaclEverWritten && !flipped)
+            {
+                flipped = true;
+                tree.Objs[rel] = tree.Objs[rel] with { Protected = false };
+            }
         };
         var r = Preflight.Run(tree, "", RootDacl, new SaclProbe(() => [], ProbeMode.Apply), name: "px");
         Assert.False(r.Passed);
@@ -209,9 +214,9 @@ public partial class SaclPreflightTests : IDisposable
         Assert.Contains(events, e => e.Kind == "remove" && e.Rel == "px/f");
         Assert.Contains(events, e => e.Kind == "remove" && e.Rel == "px/d");
         Assert.Contains(events, e => e.Kind == "remove" && e.Rel == "px");
-        // Step 1 (win01-lab's #93 probe, finding b): the three creations come first, in order.
-        Assert.Equal([("create", "px"), ("create", "px/d"), ("create", "px/f")],
-            events.Take(3).Select(e => (e.Kind, e.Rel)).ToList());
+        // Step 1 (a probe finding of the lab run): the three creations are recorded in order. The root's planned DACL is written to the probe directory between the first and the second, so the children inherit it when they are made (F16).
+        Assert.Equal([("create", "px"), ("write", "px"), ("create", "px/d"), ("create", "px/f")],
+            events.Take(4).Select(e => (e.Kind, e.Rel)).ToList());
         Assert.Equal(3, events.Count(e => e.Kind == "create"));
         Assert.StartsWith("PROBE-CREATE: px: step 1:", ProbeShard.Line(events[0]));
         Assert.All(events.Where(e => e.Kind == "write"), e => Assert.False(string.IsNullOrEmpty(e.AfterB64)));

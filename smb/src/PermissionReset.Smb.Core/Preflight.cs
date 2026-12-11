@@ -33,7 +33,8 @@ public sealed record SaclProbe(Func<List<Ace>> RootSacl, ProbeMode Mode, Action<
 //     data);
 //   - the SACL was kept: the identity can read and write audit ACEs on this array (on FlashArray,
 //     the audit bypass), which every G2 read in the walk needs;
-//   - its two children, created before the write, now hold exactly Inheritance.Inherit of those
+//   - its two children (made after the DACL write when it passes something down, F16; before it
+//     otherwise) hold exactly Inheritance.Inherit of those
 //     ACEs as their inherited part (G1 on known data, and F3's propagation);
 //   - an unprotected write to the subdirectory, one explicit ACE followed by its inherited part,
 //     reads back exactly and with D:AI set (G2 on the write most of the walk makes, F5).
@@ -93,6 +94,16 @@ public static class Preflight
             t.CreateDirectory(dir);
             made = true;
             sink?.Invoke(ProbeEvent.Of("create", dir, detail: "step 1: created the probe directory"));
+            // F16: a child made under a directory that passes nothing down is stored protected on
+            // FlashArray, and a later write to its parent does not clear that. The probe directory
+            // takes what its own parent stores, which on a root written over NFS is a mode-
+            // synthesized DACL with no inheritable ACE. So when the root's planned DACL passes
+            // something down, the probe directory holds it before its children are made, and they
+            // inherit it at creation, as every object does that the walk makes under a written
+            // root. When it passes nothing down, the children are made first, as before: they
+            // take what the probe's own parent passes (--probe-dir on an ancestor with inheritable
+            // ACEs), and the planned write then has to clear it.
+            if (sacl?.Mode != ProbeMode.Check && PassesSomethingDown(aces)) PreWrite(t, dir, aces, sink);
             t.CreateDirectory(sub);
             sink?.Invoke(ProbeEvent.Of("create", sub, detail: "step 1: created the probe subdirectory"));
             t.CreateFile(file);
@@ -119,6 +130,21 @@ public static class Preflight
             ? $"preflight passed: probe {dir} kept a SACL write, so the audit bypass is proven on data that is not the tree's (K5; design 6, steps 1, 2 and 7's cleanup), and the probe was removed"
             : $"preflight passed: probe {dir} kept a SACL write, so the audit bypass is proven, the root's desired audit ACEs flowed to the probe's children exactly as the walk's inheritance computes, the S:AI rule held across protected, unprotected and AI-clear writes (K11; design 4.3), SA-only, FA-only and present-empty SACLs read back exactly (K9), owner, group and DACL stayed unchanged across the SACL steps (K2), the phase 2 DACL steps passed, and the probe was removed",
             dir);
+    }
+
+    static bool PassesSomethingDown(IReadOnlyList<Ace> aces) =>
+        Inheritance.Inherit(aces, true).Count + Inheritance.Inherit(aces, false).Count > 0;
+
+    // PreWrite gives the probe directory the root's planned DACL, protected, before its children
+    // exist. Check's own write and read-back of the same DACL follow, so nothing is judged here.
+    static void PreWrite(IWritableTree t, string dir, List<Ace> aces, Action<ProbeEvent>? sink)
+    {
+        var rawBefore = t.Read(dir, withSacl: false).Descriptor;
+        var before = Descriptor.Decode(rawBefore);
+        t.Write(dir, SecurityInformation.Dacl | SecurityInformation.ProtectedDacl,
+            DescriptorBuilder.Build((ushort)(Control.DaclProtected | (before.Control & Control.DaclAutoInherited)), null, null, null, aces));
+        sink?.Invoke(ProbeEvent.Of("write", dir, rawBefore, t.Read(dir, withSacl: false).Descriptor,
+            "step 1: the root's planned DACL, protected, before the probe's children are made"));
     }
 
     static ProbeResult Phase2Passed(string dir, List<Ace> aces)
@@ -156,9 +182,13 @@ public static class Preflight
             var rawChild = t.Read(rel, withSacl: false).Descriptor;
             sink?.Invoke(ProbeEvent.Of("read", rel, null, rawChild, "the phase 2 children's inheritance check"));
             var c = Descriptor.Decode(rawChild);
-            if ((c.Control & Control.DaclProtected) != 0) return $"probe child {rel} is protected; it should inherit";
-            var got = (c.Dacl?.Aces ?? []).Select(Ace.FromView).Where(a => a is null || a.Value.Inherited).ToList();
             var wantInh = Inheritance.Inherit(aces, isDir);
+            if ((c.Control & Control.DaclProtected) != 0)
+                return PassesSomethingDown(aces)
+                    ? $"probe child {rel} is protected; it should inherit"
+                    : $"probe child {rel} is protected, and the root's planned DACL has no inheritable ACE (no OI or CI), so the probe cannot test inheritance on this root; " +
+                      "give the root rule inheritable ACEs, or run with --probe-dir on a directory of the same volume whose own parent has inheritable ACEs";
+            var got = (c.Dacl?.Aces ?? []).Select(Ace.FromView).Where(a => a is null || a.Value.Inherited).ToList();
             if (got.Count != wantInh.Count || got.Zip(wantInh).Any(p => p.First != p.Second))
                 return $"probe child {rel} inherited [{string.Join(", ", got.Select(a => a?.ToString() ?? "unmodelled"))}], " +
                     $"the walk computes [{string.Join(", ", wantInh)}]: the inheritance function disagrees with this array";

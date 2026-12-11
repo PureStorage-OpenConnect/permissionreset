@@ -38,6 +38,7 @@ public class CheckerTests
         public Action<string>? BeforeRead;                     // runs at the start of every read (run-control stop hooks)
         public readonly List<string> SaclReads = [];
         public Func<IReadOnlyList<Ace>, bool, List<Ace>> ArrayInherit = Inheritance.Inherit;
+        public bool ProtectUnderNonInheriting;
         public bool DropSacl;                                  // accept SACL writes, keep nothing
         public readonly HashSet<byte> DropSaclAceTypes = [];   // accept SACL writes, silently drop these ACE types (K13)
         public Action<string>? AfterWrite;                     // runs after each write, to corrupt it
@@ -224,7 +225,10 @@ public class CheckerTests
                 // never ACL-written, so it follows later parent changes (K10, K18). A parent that
                 // passes nothing down leaves a never-written SACL (null: S:AI empty, K9).
                 var sacl = ArrayInherit(p.Sacl ?? [], isDir);
-                Objs[rel] = new Obj(isDir, ArrayInherit(p.Dacl ?? [], isDir).ToArray(), false, Owner: Users,
+                // F16: FlashArray stores a child created under a parent that passes nothing down
+                // protected, and a later write to the parent does not clear it. Off by default.
+                bool noneFromParent = ArrayInherit(p.Dacl ?? [], isDir).Count == 0;
+                Objs[rel] = new Obj(isDir, ArrayInherit(p.Dacl ?? [], isDir).ToArray(), ProtectUnderNonInheriting && noneFromParent, Owner: Users,
                     Sacl: sacl.Count > 0 ? sacl.ToArray() : null, ExtraControl: Control.SaclAutoInherited);
             }
         }
@@ -683,6 +687,39 @@ public class CheckerTests
         Assert.Contains(recs, r => r.Path == "keepme" && r.Outcome == Outcome.Error && r.Detail!.Contains("DACL is absent"));
         Assert.DoesNotContain(recs, r => r.Path == "keepme/f.txt");
         Assert.Equal(1, s.NotProcessed);
+    }
+
+    // ---- F15: check under a root whose stored DACL has CREATOR OWNER --------------------------
+    // A root written over NFS can store an inheritable CREATOR OWNER ACE. What a child will inherit
+    // comes from the root's planned DACL, so a plan whose root template drops it has no error
+    // there; only the stored parent's F2 evidence cannot be computed, and that is not an error.
+
+    static readonly Ace CreatorOwnerInheritable = A(OI | CI | AceFlags.InheritOnly, "S-1-3-0", 0x1f01ff);
+
+    static FakeTree CreatorOwnerRoot() => new(new()
+    {
+        [""] = new(true, [.. DirWant, CreatorOwnerInheritable], true),
+        ["a"] = new(true, [.. DirInherited], false),
+        ["a/f.txt"] = new(false, FileInherited, false),
+    });
+
+    [Fact]
+    public void CheckDoesNotFailTheTreeForAStoredCreatorOwnerWhenThePlanDropsIt()
+    {
+        var (recs, _) = Run(Usual, CreatorOwnerRoot());
+        Assert.DoesNotContain(recs, r => r.Detail is not null && r.Detail.Contains("creating account"));
+        Assert.DoesNotContain(recs, r => r.Outcome == Outcome.Error);
+        // The root differs from its template (the stored CREATOR OWNER ACE), so it is a write.
+        Assert.Equal(Outcome.Write, At(recs, "").Outcome);
+        Assert.Equal(Outcome.Ok, At(recs, "a").Outcome);
+    }
+
+    [Fact]
+    public void CheckStillRefusesAPlanThatPassesCreatorOwnerDown()
+    {
+        var plan = MakePlan(Rule("rule[0]", "directory", "", [.. DirWant, CreatorOwnerInheritable]), Rule("rule[1]", "file", "", FileWant));
+        var (recs, _) = Run(plan, CreatorOwnerRoot());
+        Assert.Contains(recs, r => r.Path == "a" && r.Outcome == Outcome.Error && r.Detail!.Contains("creating account"));
     }
 
     // ---- a fault in the walk itself -----------------------------------------------------------
