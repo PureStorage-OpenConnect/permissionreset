@@ -319,7 +319,7 @@ public class ScreenshotTests
         explore.UseAsSourceCommand.Execute(null);
 
         var vm = new MainViewModel(rig.Host, ToolPaths.In(Path.Combine(rig.Temp, "bin")), () => RunFolder.Create(rig.RunRoot, DateTime.UtcNow), false,
-            "EXAMPLE\\alice", rig.GuiVersion, _ => Task.FromResult<string?>("permissionreset-smb 0.4.0 (.NET 10)"), explore) { PollInterval = TimeSpan.FromMilliseconds(5), RunsRoot = rig.RunRoot };
+            "EXAMPLE\\alice", rig.GuiVersion, _ => Task.FromResult<string?>("permissionreset-smb 0.4.1 (.NET 10)"), explore) { PollInterval = TimeSpan.FromMilliseconds(5), RunsRoot = rig.RunRoot };
         vm.SpecPath = rig.Spec; vm.Root = rig.DataRoot;
         await vm.InitializeAsync(); await vm.BuildPlanAsync(); await vm.CheckAsync();
 
