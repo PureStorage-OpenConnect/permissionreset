@@ -1,7 +1,7 @@
 # permissionreset-smb v0.4.0: release notes
 
-Status: **`smb-v0.4.0` is tagged on `77f512f` (annotated tag, `permissionreset-smb 0.4.0`) and the release was published on 2026-12-10.** The record of the lab acceptance smoke on the exact assets
-([release-acceptance.md](release-acceptance.md)) is not in this file (section 4 still lists it as pending, as drafted).
+Status: **`smb-v0.4.0` is tagged on `77f512f` (annotated tag, `permissionreset-smb 0.4.0`) and the release was published on 2026-12-10.** The lab acceptance smoke on the exact assets
+([release-acceptance.md](release-acceptance.md)) passed on 2026-12-10 before it was published (section 4).
 
 The release record that [MAINTAINERS.md](../MAINTAINERS.md) section 5 asks for is assembled here:
 candidate revision, artifacts, qualification, limitations, compatibility. Lab results are cited as
@@ -54,8 +54,12 @@ tag workflow has run.
     counts and per-object records equalled the CLI's.
 - **Done (offline):** the `pack.ps1` smoke on the extracted zip and the CI test suites. This does not
   click through a run.
-- **Pending (before the release is published):** the acceptance smoke on the exact `smb-v0.4.0` assets
-  against `SHA256SUMS`.
+- **Done (acceptance smoke, 2026-12-10, private lab record):** run on the exact draft zip (SHA-256 `5a24093f…a747a`, section 5), FlashArray over SMB, DACL only. **Passed, no failures.** Scope: one share, one client, structural DACL agreement only.
+  - The CLI prints `permissionreset-smb 0.4.0`, and both exes carry product version `0.4.0+77f512f`.
+  - The release smoke steps (dry run, perturb, apply, re-plan with 0 changes, `check --validate` with 0 errors) passed, as for `smb-v0.3.0`.
+  - Path rules: the release `build-spec` builds a plan byte-identical to the pre-release build. A misordered spec is refused, naming both rules. The CLI dry run had 0 errors and wrote nothing, and its rule labels matched an independent classifier on every object.
+  - The console, run from the asset directory, builds the path-rules plan as valid, and its dry-run check matches the CLI counts and records.
+- **Not verified in the acceptance smoke:** a visible version label in the console (there is none in 0.4.0; #132 adds it in 0.4.1); the console apply, validate, Pause, Resume and Results tab; a path-plan apply (the smoke ran the dry run only; the pre-release pack applied it and read back clean, see above).
 - **Not qualified:**
   - **FlashBlade over SMB.** FlashBlade SMB apply and a written `sacl_change` there were not run; the
     console's SACL display on FlashBlade is display-checked only.
