@@ -1,7 +1,7 @@
 # permissionreset-smb run console (thin DACL GUI)
 
 Status: **implementation done; hardware qualification accepted for DACL runs on FlashArray over SMB (see
-[Qualification](#qualification)); ships in the release zip from `smb-v0.3.0` on (published 2026-12-03); `smb-v0.4.0` was published 2026-12-10 and `smb-v0.4.1` is the next version.** This is the thin first piece of
+[Qualification](#qualification)); ships in the release zip from `smb-v0.3.0` on (published 2026-12-03); `smb-v0.4.0` was published 2026-12-10 and `smb-v0.4.1` was published 2026-12-12.** This is the thin first piece of
 [plan-smb-gui.md](plan-smb-gui.md) (option C: the run console, in parallel with G0 and the Go work).
 The window has three tabs: **Explore** (the copy-permissions flow, section below), **Preview/Run**
 (this console) and **Results** (G-1.1: every record of the check, filters, the CLI's `dacl_change`). The apply bar sits under all three tabs once a check has finished.
