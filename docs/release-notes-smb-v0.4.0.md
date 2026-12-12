@@ -1,7 +1,7 @@
 # permissionreset-smb v0.4.0: release notes
 
-Status: **`smb-v0.4.0` is tagged on `77f512f` (annotated tag, `permissionreset-smb 0.4.0`) and the tag workflow made a draft release. The release is not published yet.** The lab acceptance smoke on the exact assets
-([release-acceptance.md](release-acceptance.md)) is pending, and the maintainers decide when to publish.
+Status: **`smb-v0.4.0` is tagged on `77f512f` (annotated tag, `permissionreset-smb 0.4.0`) and the release was published on 2026-12-10.** The record of the lab acceptance smoke on the exact assets
+([release-acceptance.md](release-acceptance.md)) is not in this file (section 4 still lists it as pending, as drafted).
 
 The release record that [MAINTAINERS.md](../MAINTAINERS.md) section 5 asks for is assembled here:
 candidate revision, artifacts, qualification, limitations, compatibility. Lab results are cited as
