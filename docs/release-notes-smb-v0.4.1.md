@@ -1,8 +1,7 @@
-# permissionreset-smb v0.4.1: draft release notes
+# permissionreset-smb v0.4.1: release notes
 
-Status: **DRAFT. `smb-v0.4.1` is not tagged and nothing is published.** The maintainers decide the tag
-and the publication. The lab acceptance smoke on the exact assets ([release-acceptance.md](release-acceptance.md))
-comes after the tag workflow has made the draft release.
+Status: **`smb-v0.4.1` is tagged on `48da762` (annotated tag, `permissionreset-smb 0.4.1`) and the tag workflow made a draft release. The release is not published yet.** The lab acceptance smoke on the exact assets
+([release-acceptance.md](release-acceptance.md)) is pending, and the maintainers decide when to publish.
 
 This is a patch release on `smb-v0.4.0`: two field findings (F16, F15), a version label in the console,
 and test changes. The release record that [MAINTAINERS.md](../MAINTAINERS.md) section 5 asks for is
@@ -14,7 +13,7 @@ identity or lab PR.
 | | |
 |---|---|
 | Base | `smb-v0.4.0` (tag on `77f512f`) |
-| Candidate revision | public `main` after the version-bump PR merges (filled in when tagged) |
+| Candidate revision | public `main` at `48da762` (the tag points at it) |
 | Version | `0.4.1` (`smb/Directory.Build.props`; `pack.ps1` refuses a tag whose X.Y.Z differs) |
 | Release workflow | `.github/workflows/release-smb.yml`, tag `smb-v0.4.1`, draft release only |
 
@@ -36,7 +35,7 @@ the `check` and `apply` behavior for roots that already passed are not changed.
 
 Same three exes as `smb-v0.4.0`: `permissionreset-smb.exe`, `permissionreset-smb-gui.exe` and
 `build-spec.exe`, with `smb-gui-console.md`, `README.md` and `LICENSE`. `SHA256SUMS` lists the zip and each
-exe by its path inside the unzipped folder. File sizes are not recorded here until the tag workflow has run.
+exe by its path inside the unzipped folder.
 
 ## 4. Qualification state
 
@@ -65,14 +64,14 @@ exe by its path inside the unzipped folder. File sizes are not recorded here unt
 
 ## 5. Artifact checksums
 
-TBD: filled in after the tag workflow has made the draft release.
+From the draft release the tag workflow made (run 48926815707, attempt 2; attempt 1 failed in a flaky test and nothing was built), downloaded and hashed again by hand; the exe lines match `SHA256SUMS` after unzipping. `SHA256SUMS` itself is `a0234ccfe01e36cb997acd13a7d96c589654cf4c88e8407e21154973d9da42b1` (499 bytes).
 
 | File | SHA-256 | Size |
 |---|---|---|
-| `permissionreset-smb_v0.4.1_windows_amd64.zip` | TBD | TBD |
-| `permissionreset-smb.exe` | TBD | TBD |
-| `permissionreset-smb-gui.exe` | TBD | TBD |
-| `build-spec.exe` | TBD | TBD |
+| `permissionreset-smb_v0.4.1_windows_amd64.zip` | `c0094aa92f749403c2355815572267e5ae54834a241de30ab8484d0e58ef807a` | 95,197,377 |
+| `permissionreset-smb.exe` | `8399aeb734b737b70c95c3121b2750a2ac1e401d40c921e3e7d7a7ca58cbe440` | 73,959,376 |
+| `permissionreset-smb-gui.exe` | `edfffedbd2c2f4ee9ea5d8d7e76ce88056540f4b904fe03494ead9009bc42f62` | 65,489,838 |
+| `build-spec.exe` | `62f27a8acfc1b1e27a91ace99bdc7b5c541cad3cc89a77d4bf8856d6fe9d4936` | 4,913,664 |
 
 ## 6. Release text (proposed)
 
