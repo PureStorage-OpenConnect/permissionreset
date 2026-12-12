@@ -229,7 +229,7 @@ The release exe carries its own .NET runtime (.NET 10 LTS, supported until 2028-
 Update and Microsoft Update never patch it. A release is rebuilt with the patched SDK for each .NET
 security release that applies to the code paths this tool uses, and published as a new patch
 version. `permissionreset-smb version` prints the runtime it carries, for example
-`permissionreset-smb 0.4.0 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
+`permissionreset-smb 0.4.1 (.NET 10.0.15)`, so a binary and a scanner report can be tied to it.
 
 ### A root written over NFS (preflight and `check`)
 
@@ -243,7 +243,7 @@ both are about that stored DACL, not the one the plan will write:
   clear that. So when the plan's root DACL passes something down (an `acl:` rule with OI or CI
   ACEs, for example `--root-protected` with an `fd` template), the probe directory gets that DACL
   before its subdirectory and file are made, and the preflight tests that they inherit it. A share
-  or array that does not pass it down is still refused. Up to 0.4.0 the children were made first
+  or array that does not pass it down is still refused. Up to `smb-v0.4.0` the children were made first (fixed in 0.4.1)
   and a root written over NFS refused with `probe child …/d is protected; it should inherit`.
 - **Limit: a root DACL that passes nothing down cannot be probed here.** If the plan's root DACL
   has no OI or CI ACE (or its rule has no `acl:` and the stored DACL has none), the preflight cannot
