@@ -1,7 +1,7 @@
 # permissionreset-smb v0.4.1: release notes
 
-Status: **`smb-v0.4.1` is tagged on `48da762` (annotated tag, `permissionreset-smb 0.4.1`) and the tag workflow made a draft release. The release is not published yet.** The lab acceptance smoke on the exact assets
-([release-acceptance.md](release-acceptance.md)) is pending, and the maintainers decide when to publish.
+Status: **`smb-v0.4.1` is tagged on `48da762` (annotated tag, `permissionreset-smb 0.4.1`) and was published on 2026-12-12.** The lab acceptance smoke on the exact assets
+([release-acceptance.md](release-acceptance.md)) passed before it was published (section 4).
 
 This is a patch release on `smb-v0.4.0`: two field findings (F16, F15), a version label in the console,
 and test changes. The release record that [MAINTAINERS.md](../MAINTAINERS.md) section 5 asks for is
@@ -43,8 +43,8 @@ exe by its path inside the unzipped folder.
 - **Done (lab, FlashArray over SMB, private lab record):** F16 and F15 as in section 2, on a root written
   over NFS. Everything `smb-v0.4.0` lists as lab-qualified is not re-run for this patch.
 - **Done (offline):** the CI test suites, including the new F16 and F15 tests with synthetic SIDs.
-- **Pending (before the release is published):** the acceptance smoke on the exact `smb-v0.4.1` assets
-  against `SHA256SUMS`.
+- **Done (acceptance smoke, private lab record):** run on the exact draft zip (SHA-256 `c0094aa9…ef807a`, section 5), FlashArray over SMB, DACL only. **Passed.** The release was then published on 2026-12-12.
+  - The console window title showed `v0.4.1`. The console header text was not verified.
 - **Not qualified:**
   - **The refusal on an array that does not inherit** (the preflight on a share that ignores the planned
     root DACL): unit tests only, not hardware.
