@@ -136,6 +136,14 @@ before anything else (so it runs after the checkpoint close) and puts the manife
 `Result.Evidence`. Every record goes there -- per-object lines from `writeAudit` and the `ERR:`
 lines `writeLog` also sends to `Config.Log` -- so the evidence is one ordered stream.
 
+When a checkpoint and the sink both exist, `Run` wires `ckpt.SetBarrier(cfg.Evidence.Sync)`
+(`internal/restore` does the same): `writeAudit` only queues, so without the barrier the 5 s
+flusher can fsync a "directory done" whose evidence records are still in the sink, and a kill
+makes that evidence unrecoverable while `--resume` counts the directory done. The checkpoint
+close defer runs first (evidence's is registered earlier), so even the final flush barriers
+against a live sink. Proof: `TestCheckpointNeverLeadsDurableEvidence` (kill simulation against
+a fake shard file whose bytes are durable only at `Sync`).
+
 A refused `Sink.Write` or a failed `Config.Log` write sets `stopMutations`. All three write sites
 consult it: `walk.PrepassOptions.Stop` (no further readdir, fix or fused READDIR+SETATTR), the
 main loop (drains the channel, counts `NotAttempted`) and `processBatch` (skips `ProcessPath`).

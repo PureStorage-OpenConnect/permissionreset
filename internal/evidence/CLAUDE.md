@@ -28,7 +28,27 @@ evidence is complete. Operator-facing description: `docs/evidence.md`.
 ## Not promised
 
 No per-record fsync. A crash loses whatever sat in the queue and buffers, and every record in a
-shard not yet rotated may be unsynced. Durable recovery evidence is PS-17.
+shard not yet rotated may be unsynced — unless a caller asked `Sync` for a durability barrier and
+that barrier had returned. Durable recovery evidence is PS-17.
+
+## Sync (durability barrier)
+
+`Sync()` sends a barrier through the queue: the writer flushes buffered bytes (gzip sync-flush
+when compressed, so durable bytes decode), fsyncs the current shard, and answers. Returns after
+every record enqueued before the call is durable. Queue FIFO order is the whole guarantee. A
+cleanly closed sink returns nil (Close already synced and closed the shard); a failed sink returns
+its error, before or after close, never a hang. A `Sync` arriving after Close claimed the queue but
+before the writer finished draining waits for the drain (`<-s.done`) and reports its outcome — answering
+with the pre-drain nil would let a checkpoint persist completions whose shard fsync then fails.
+`internal/checkpoint.Flush` consults it through
+`SetBarrier` so a checkpoint never records a directory done before its evidence is durable
+(`internal/run/durability_test.go`).
+
+File fsync does not persist the directory entry that names a new shard, so the writer tracks
+`dirDirty` (set at every create, including rotations) and fsyncs the evidence directory (`dirSyncFn`,
+once per dirty batch) in `syncCurrent` and in `closeShard` — after the shard's bytes sync and before
+the barrier ack or the manifest. A directory fsync failure fails the sink like a shard fsync failure.
+`dirSyncFn` is an unexported var seam; the directory is real even when `Create` returns a fake file.
 
 ## Test seam
 

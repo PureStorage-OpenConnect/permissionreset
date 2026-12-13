@@ -204,6 +204,15 @@ func Run(ctx context.Context, cfg Config, out, errOut io.Writer) (res Result, ru
 			noInoLister = true
 		}
 	}
+	// The durability invariant, same as run.go's: a completion must never
+	// reach the checkpoint before its evidence is fsynced, and every record
+	// is written (queued, in truth) before its completion is reported. The
+	// checkpoint's own Close runs after this function's evidence Close, and
+	// Sync on a cleanly closed sink is nil, so the final flush still holds
+	// the order: everything durable first, checkpoint records second.
+	if cfg.Checkpoint != nil && cfg.Evidence != nil {
+		cfg.Checkpoint.SetBarrier(cfg.Evidence.Sync)
+	}
 	e := &engine{cfg: cfg, ctx: ctx, errOut: errOut, refusedBy: map[string]int64{}}
 	reachedEnd := false
 	defer func() {

@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose saved value differs, so completed partitions are never skipped across a change of
   boundary.
 
+- A checkpoint no longer records a directory as done before the evidence records for it are
+  durable. Before, the checkpoint was fsynced every 5 seconds while evidence was fsynced only when a
+  shard closed, so a kill could leave a directory marked done with its records lost, and `--resume`
+  skipped it. Each checkpoint flush now first makes the evidence sink flush and fsync its current
+  shard. Applies to `--evidence-dir` with `--checkpoint`, including `--restore-from`
+  (partitioned runs are not separately tested). Offline kill-simulation test; not hardware-qualified (`docs/evidence.md`).
+
 ### Added
 
 - `match.path` on spec rules scopes a rule to a path relative to the run root (`/`-separated
