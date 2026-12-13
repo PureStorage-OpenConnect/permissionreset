@@ -332,19 +332,19 @@ func TestRunHashBindsExcludePatterns(t *testing.T) {
 	if err := os.WriteFile(specPath, []byte("protocol: posix\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	base, err := RunHash(specPath, "/mnt/t", "posix", "1.0", nil)
+	base, err := RunHash(specPath, "/mnt/t", "posix", "1.0", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	withOne, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{".snapshot"})
+	withOne, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{".snapshot"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	withTwo, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{".snapshot", "*.tmp"})
+	withTwo, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{".snapshot", "*.tmp"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reordered, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{"*.tmp", ".snapshot"})
+	reordered, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{"*.tmp", ".snapshot"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,12 +373,66 @@ func TestRunHashBindsExcludePatterns(t *testing.T) {
 		t.Errorf("refusal message should name the binding, got: %v", err)
 	}
 
-	again, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{".snapshot", "*.tmp"})
+	again, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{".snapshot", "*.tmp"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if again != withTwo {
 		t.Error("RunHash must be stable for the same exclude list")
+	}
+}
+
+// --one-filesystem is part of the run binding for the same reason the excludes
+// are: it changes what "complete" means, because other-filesystem children
+// count as done unwalked when it is set.
+func TestRunHashBindsOneFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	specPath := filepath.Join(dir, "spec.yaml")
+	if err := os.WriteFile(specPath, []byte("protocol: posix\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	all, err := RunHash(specPath, "/mnt/t", "posix", "1.0", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := RunHash(specPath, "/mnt/t", "posix", "1.0", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all == one {
+		t.Error("RunHash must differ: --one-filesystem off vs on")
+	}
+	again, err := RunHash(specPath, "/mnt/t", "posix", "1.0", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != one {
+		t.Error("RunHash must be stable for the same --one-filesystem value")
+	}
+
+	// An exclude pattern must not collide with the flag's encoding.
+	tricky, err := RunHash(specPath, "/mnt/t", "posix", "1.0", []string{"one-filesystem"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tricky == one {
+		t.Error("an exclude pattern must not collide with the --one-filesystem field")
+	}
+
+	// Verify resume is actually refused when the flag changes.
+	path := filepath.Join(dir, "ckpt-ofs.bin")
+	c, err := Open(path, one, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if _, err := Open(path, all, true); err == nil {
+		t.Error("Open with a different --one-filesystem value must refuse resume")
+	} else if !strings.Contains(err.Error(), "run binding changed") {
+		t.Errorf("refusal message should name the binding, got: %v", err)
+	}
+	if _, err := Open(path, one, true); err != nil {
+		t.Errorf("resume under the same --one-filesystem value must be accepted: %v", err)
 	}
 }
 

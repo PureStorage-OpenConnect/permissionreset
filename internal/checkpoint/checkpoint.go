@@ -39,9 +39,9 @@ func hash128(path string) [16]byte {
 }
 
 // RunHash computes a SHA-256 over the spec file contents and run-binding
-// parameters (target path, protocol, tool version, effective exclude patterns).
-// Changing any of these invalidates a checkpoint on resume, preventing
-// accidental cross-run reuse.
+// parameters (target path, protocol, tool version, effective exclude patterns,
+// --one-filesystem). Changing any of these invalidates a checkpoint on resume,
+// preventing accidental cross-run reuse.
 //
 // The exclude list is part of the binding because it changes what "complete"
 // means. A directory recorded complete under one exclude set was walked with
@@ -50,7 +50,11 @@ func hash128(path string) [16]byte {
 // are hashed in their effective order, not sorted: reordering them can change
 // nothing observable today, but pinning the order costs nothing and keeps the
 // binding honest if precedence ever matters.
-func RunHash(specPath, target, protocol, toolVersion string, excludes []string) ([32]byte, error) {
+//
+// --one-filesystem is part of the binding for the same reason: it changes what
+// a complete directory means, because other-filesystem children count as done
+// unwalked when it is set. See RestoreHash.
+func RunHash(specPath, target, protocol, toolVersion string, excludes []string, oneFilesystem bool) ([32]byte, error) {
 	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return [32]byte{}, err
@@ -63,6 +67,14 @@ func RunHash(specPath, target, protocol, toolVersion string, excludes []string) 
 	h.Write([]byte(protocol))
 	h.Write([]byte("\x00"))
 	h.Write([]byte(toolVersion))
+	h.Write([]byte("\x00"))
+	// Written before the excludes, each field separated by its own "\x00", so an
+	// exclude pattern containing "one-filesystem" cannot collide with this field.
+	ofs := "all-filesystems"
+	if oneFilesystem {
+		ofs = "one-filesystem"
+	}
+	h.Write([]byte(ofs))
 	for _, p := range excludes {
 		h.Write([]byte("\x00"))
 		h.Write([]byte(p))
@@ -232,7 +244,7 @@ func (c *Checkpoint) load(path string, specHash [32]byte) error {
 	copy(savedHash[:], hdr[8:40])
 	if savedHash != specHash {
 		f.Close()
-		return fmt.Errorf("run binding changed since checkpoint was created (spec, target, protocol, tool version, or exclude list); delete the checkpoint file to start fresh")
+		return fmt.Errorf("run binding changed since checkpoint was created (spec, target, protocol, tool version, exclude list, or --one-filesystem); delete the checkpoint file to start fresh")
 	}
 
 	// Read records, truncate partial trailing record

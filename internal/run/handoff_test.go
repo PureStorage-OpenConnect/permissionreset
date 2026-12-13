@@ -122,13 +122,36 @@ func TestHandoffIsPartOfTheCheckpointBinding(t *testing.T) {
 
 	// And a run with neither handoff nor anchoring hashes what it always did.
 	var h *handoffSet
-	plain, err := checkpoint.RunHash(specPath, root, "posix", "v", h.binding([]string{"*.tmp"}, false, ""))
+	plain, err := checkpoint.RunHash(specPath, root, "posix", "v", h.binding([]string{"*.tmp"}, false, ""), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, _ := checkpoint.RunHash(specPath, root, "posix", "v", []string{"*.tmp"})
+	legacy, _ := checkpoint.RunHash(specPath, root, "posix", "v", []string{"*.tmp"}, false)
 	if plain != legacy {
 		t.Error("an unpartitioned run's checkpoint binding changed")
+	}
+}
+
+// TestResumeRefusesToggledOneFilesystem: --one-filesystem changes what a
+// completed directory means, so a checkpoint written under one value must be
+// refused on resume under the other.
+func TestResumeRefusesToggledOneFilesystem(t *testing.T) {
+	root := handoffTree(t)
+	specPath, s := writeSpec(t, posixSpec)
+	ckpt := filepath.Join(t.TempDir(), "ckpt")
+	cfg := Config{
+		Root: root, SpecPath: specPath, Spec: s, Transport: "kernel", Workers: 2, BatchSize: 1,
+		Apply: true, Quiet: true, CheckpointPath: ckpt, OneFilesystem: true,
+	}
+	var out, errOut strings.Builder
+	cfg.ErrOut = &errOut
+	if _, err := Run(context.Background(), cfg, &out); err != nil {
+		t.Fatalf("first run: %v\n%s", err, errOut.String())
+	}
+	cfg.OneFilesystem, cfg.Resume = false, true
+	errOut.Reset()
+	if _, err := Run(context.Background(), cfg, &out); err == nil || !strings.Contains(errOut.String(), "run binding changed") {
+		t.Fatalf("resume with --one-filesystem toggled: err=%v stderr=%q, want a binding refusal", err, errOut.String())
 	}
 }
 

@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `--resume` now refuses a checkpoint made with a different `--one-filesystem` setting. Resuming
+  without the flag a run that was started with it could skip directories whose other-filesystem
+  children were never walked. Checkpoints written by an earlier build are refused as well, as they
+  already are on any tool-version change. Delete the checkpoint to start fresh.
+
 ### Added
 
 - `match.path` on spec rules scopes a rule to a path relative to the run root (`/`-separated

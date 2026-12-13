@@ -799,7 +799,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 
 	var ckpt *checkpoint.Checkpoint
 	if cfg.CheckpointPath != "" {
-		specHash, err := checkpoint.RunHash(cfg.SpecPath, cfg.Root, cfg.Spec.Protocol, cfg.Version, handoff.binding(effectiveExcludes, excludeRoot != cfg.Root, excludeRoot))
+		specHash, err := checkpoint.RunHash(cfg.SpecPath, cfg.Root, cfg.Spec.Protocol, cfg.Version, handoff.binding(effectiveExcludes, excludeRoot != cfg.Root, excludeRoot), cfg.OneFilesystem)
 		if err != nil {
 			fmt.Fprintf(errOut, "ERROR: hash spec file: %v\n", err)
 			return result, errRunFailed
