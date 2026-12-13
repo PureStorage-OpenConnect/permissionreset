@@ -671,6 +671,15 @@ func (c *Checkpoint) markComplete(dirPath string) {
 	c.mu.Unlock()
 }
 
+// ErrBarrier wraps the error a Flush returns when the durability barrier
+// fails: the completions were not persisted because the evidence they cover
+// is not known durable. The caller that paired the checkpoint with an
+// evidence sink classifies that as an evidence failure (its own close will
+// report the sink error), not as "the checkpoint went stale on an otherwise
+// good run" — a barrier failure is the evidence breaking, and conflating the
+// two would print "repair succeeded" over incomplete evidence.
+var ErrBarrier = errors.New("checkpoint durability barrier failed")
+
 // SetBarrier installs a durability barrier consulted before completion records
 // are persisted: the checkpoint must never record a directory as done before
 // the barrier says the evidence for it is durable. A caller pairs a checkpoint
@@ -699,7 +708,8 @@ func (c *Checkpoint) SetBarrier(f func() error) {
 //
 // A barrier error means the evidence for the snapshot is not known durable,
 // so nothing is persisted: the snapshot goes back onto completions for a retry
-// and the error is returned. A checkpoint write or fsync error is different in
+// and the error is returned wrapped in ErrBarrier, which identifies it as an
+// evidence failure rather than a checkpoint one. A checkpoint write or fsync error is different in
 // kind: those records are gone from the queue and possibly from the file, so
 // the first one is latched (ioErr) and every later Flush — and Close — keeps
 // returning it, because the file can no longer be trusted for --resume. The
@@ -734,7 +744,7 @@ func (c *Checkpoint) Flush() error {
 			c.mu.Lock()
 			c.completions = append(snap, c.completions...)
 			c.mu.Unlock()
-			return err
+			return fmt.Errorf("%w: %w", ErrBarrier, err)
 		}
 	}
 

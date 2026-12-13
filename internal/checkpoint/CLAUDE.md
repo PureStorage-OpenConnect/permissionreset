@@ -65,7 +65,9 @@ then re-locks and writes exactly the snapshot to `bufW` and fsyncs. The barrier 
 `mu` held — workers call EntryDone/DirApplyDone, and markComplete takes `mu`, so holding it across
 a slow fsync stalls the whole tree. Entries completed during the barrier stay pending for the next
 flush (the barrier already ran and cannot cover their evidence). A barrier error persists nothing and
-returns the error (snapshot goes back onto `completions`). A checkpoint write/fsync error is latched
+returns the error wrapped in `ErrBarrier` (snapshot goes back onto `completions`); run.go matches it
+with `errors.Is` and lets the evidence sink's close classify the run (`ErrEvidenceIncomplete`), not
+`ErrCheckpointUnflushed`. A checkpoint write/fsync error is latched
 (`ioErr`, first one wins): the snapshot it consumed is gone, the timer discards tick errors, so Flush
 and Close must keep reporting it — the file can no longer be trusted for `--resume`. `dirty` marks
 un-synced bytes (header of a fresh create counts, and every buffered write): Flush's early return

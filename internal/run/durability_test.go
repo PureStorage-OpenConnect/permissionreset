@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,69 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/evidence"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
 )
+
+// syncFailFile is an evidence shard whose fsync always fails.
+type syncFailFile struct{}
+
+func (syncFailFile) Write(p []byte) (int, error) { return len(p), nil }
+func (syncFailFile) Sync() error                 { return errors.New("injected fsync failure") }
+func (syncFailFile) Close() error                { return nil }
+
+// TestFinalBarrierFailureClassifiesAsEvidenceIncomplete drives run.Run with a
+// checkpoint, an evidence sink, and a shard whose fsync fails: the final
+// flush's barrier is where it first surfaces, at checkpoint Close. The run
+// must be classified ErrEvidenceIncomplete — what actually broke is the
+// evidence — and NOT ErrCheckpointUnflushed, whose "repair succeeded" claim
+// would outrank the sink's own incomplete verdict. The close message is still
+// printed.
+func TestFinalBarrierFailureClassifiesAsEvidenceIncomplete(t *testing.T) {
+	root := t.TempDir()
+	for d := range 3 {
+		dir := filepath.Join(root, fmt.Sprintf("d%d", d))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for fn := range 5 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d", fn)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	specPath, loadedSpec := writeSpec(t, posixSpec)
+	ev := newEvidence(t, evidence.Options{
+		Create: func(string) (evidence.File, error) { return syncFailFile{}, nil },
+	})
+	ckptPath := filepath.Join(t.TempDir(), "ckpt.bin")
+
+	var out, errOut strings.Builder
+	res, err := Run(context.Background(), Config{
+		Root: root, SpecPath: specPath, Spec: loadedSpec,
+		Transport: "kernel", Workers: 1, BatchSize: 8,
+		Apply: true, Quiet: true,
+		CheckpointPath: ckptPath, Evidence: ev, ErrOut: &errOut,
+	}, &out)
+	if !errors.Is(err, ErrEvidenceIncomplete) {
+		t.Fatalf("Run error = %v, want it to classify as ErrEvidenceIncomplete", err)
+	}
+	if errors.Is(err, ErrCheckpointUnflushed) {
+		t.Fatalf("a barrier failure must not claim ErrCheckpointUnflushed (\"repair succeeded\") while the evidence is incomplete: %v", err)
+	}
+	if !strings.Contains(errOut.String(), "close checkpoint") {
+		t.Errorf("stderr lost the checkpoint-close message: %s", errOut.String())
+	}
+	if res.Evidence == nil || res.Evidence.Status != evidence.StatusIncomplete {
+		t.Fatalf("manifest = %+v, want incomplete", res.Evidence)
+	}
+	// The completion records stopped at the failed barrier: the checkpoint
+	// file holds its header and nothing else.
+	st, err := os.Stat(ckptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() != 48 {
+		t.Fatalf("checkpoint holds %d bytes beyond the 48-byte header although the barrier failed", st.Size()-48)
+	}
+}
 
 // killableFile is an evidence.File whose bytes become durable only at Sync.
 // Write lands in a volatile buffer that a simulated kill destroys, which is

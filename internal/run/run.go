@@ -853,6 +853,16 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			if runErr != nil {
 				return
 			}
+			if errors.Is(err, checkpoint.ErrBarrier) {
+				// The final flush died at the evidence barrier: the
+				// evidence is what failed, and the evidence Close
+				// registered earlier (so it runs after this defer) turns
+				// that into ErrEvidenceIncomplete. Labeling it
+				// ErrCheckpointUnflushed here would classify the run as
+				// "repair succeeded, checkpoint stale" while the sink's
+				// own verdict — incomplete evidence — is the true one.
+				return
+			}
 			runErr = fmt.Errorf("%w: %w", ErrCheckpointUnflushed, err)
 		}()
 		if cfg.Resume {
