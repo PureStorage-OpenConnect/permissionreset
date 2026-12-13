@@ -27,17 +27,20 @@ const (
 )
 
 // flushInterval is how often the background flusher persists completions.
-// A var so tests and benchmarks can shorten it; see SetFlushInterval.
-var flushInterval = 5 * time.Second
+// Atomic so tests and benchmarks can shorten it (SetFlushInterval) race-free:
+// a Checkpoint whose Close is never called — a simulated kill, or a test that
+// leaks one — leaves its flusher goroutine reading this between tests, which
+// the race detector sees against the next SetFlushInterval.
+var flushInterval atomic.Int64 // nanoseconds
+
+func init() { flushInterval.Store(int64(5 * time.Second)) }
 
 // SetFlushInterval overrides the background flusher's interval for Checkpoints
 // opened from here on, returning a func that restores the previous value.
-// Intended for tests and benchmarks only: it is process-global and not
-// synchronized against Checkpoints being opened concurrently.
+// Intended for tests and benchmarks only: it is process-global.
 func SetFlushInterval(d time.Duration) (restore func()) {
-	prev := flushInterval
-	flushInterval = d
-	return func() { flushInterval = prev }
+	prev := flushInterval.Swap(int64(d))
+	return func() { flushInterval.Store(prev) }
 }
 
 // hash128 produces a 128-bit hash of a path using two independent FNV-64 seeds.
@@ -789,7 +792,7 @@ func (c *Checkpoint) Close() error {
 
 func (c *Checkpoint) flusher() {
 	defer close(c.flushDone)
-	ticker := time.NewTicker(flushInterval)
+	ticker := time.NewTicker(time.Duration(flushInterval.Load()))
 	defer ticker.Stop()
 	for {
 		select {
