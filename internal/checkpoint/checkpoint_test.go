@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -433,6 +434,44 @@ func TestRunHashBindsOneFilesystem(t *testing.T) {
 	}
 	if _, err := Open(path, one, true); err != nil {
 		t.Errorf("resume under the same --one-filesystem value must be accepted: %v", err)
+	}
+}
+
+// RunHash's byte stream is versioned with a leading "binding-v2" field. Without
+// it, the one-filesystem field sits exactly where an old-format first exclude
+// pattern sat, so an OLD checkpoint made with --exclude all-filesystems and the
+// NEW default flags would hash identically whenever both builds report the same
+// tool version (dev builds do), and the old checkpoint would resume as if the
+// flag had always been in force. The test reproduces the old byte stream inline
+// and requires the new format to differ from it.
+func TestRunHashFormatIsVersioned(t *testing.T) {
+	dir := t.TempDir()
+	specPath := filepath.Join(dir, "spec.yaml")
+	spec := []byte("protocol: posix\n")
+	if err := os.WriteFile(specPath, spec, 0600); err != nil {
+		t.Fatal(err)
+	}
+	target, protocol, toolVersion := "/mnt/t", "posix", "1.0"
+
+	newHash, err := RunHash(specPath, target, protocol, toolVersion, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The old format, byte for byte as it was before the version field: spec
+	// contents, each field separated by "\x00", the one-filesystem encoding
+	// first, then each exclude after its own "\x00".
+	h := sha256.New()
+	h.Write(spec)
+	for _, f := range []string{target, protocol, toolVersion, "all-filesystems"} {
+		h.Write([]byte("\x00"))
+		h.Write([]byte(f))
+	}
+	oldHash := [32]byte{}
+	copy(oldHash[:], h.Sum(nil))
+
+	if newHash == oldHash {
+		t.Error("RunHash output must differ from the old unversioned format for the equivalent inputs")
 	}
 }
 

@@ -40,10 +40,15 @@ type RunFunc func(ctx context.Context, job Job, paths AttemptPaths) (run.Result,
 
 // Options configure Execute.
 type Options struct {
-	Mode        string
-	Resume      bool
-	Only        []string // run only these partitions; the rest are left as they are
-	ToolVersion string
+	Mode   string
+	Resume bool
+	Only   []string // run only these partitions; the rest are left as they are
+	// OneFilesystem is the run's --one-filesystem. It is recorded in the state
+	// and a --resume whose value differs is refused: completed partitions were
+	// skipped on one filesystem boundary, and continuing on another would trust
+	// skips made under different rules.
+	OneFilesystem bool
+	ToolVersion   string
 	// Identities is CheckIdentity's result, or nil on the userspace transport.
 	Identities map[string]Identity
 	Out        io.Writer
@@ -108,7 +113,7 @@ func Execute(ctx context.Context, p *Plan, o Options, runOne RunFunc) (*Report, 
 
 	var st *State
 	if o.Mode == ModeDryRun {
-		st = newState(p, o.Mode, o.ToolVersion, o.Identities)
+		st = newState(p, o.Mode, o.OneFilesystem, o.ToolVersion, o.Identities)
 	} else {
 		if err := os.MkdirAll(p.StateDir, 0o755); err != nil {
 			return nil, err
@@ -208,7 +213,7 @@ func openState(p *Plan, o Options) (*State, error) {
 		if o.Resume {
 			return nil, fmt.Errorf("--resume: no %s; nothing to resume", statePath)
 		}
-		return newState(p, o.Mode, o.ToolVersion, o.Identities), nil
+		return newState(p, o.Mode, o.OneFilesystem, o.ToolVersion, o.Identities), nil
 	}
 	if !o.Resume {
 		return nil, fmt.Errorf("%s already records a partitioned run; pass --resume to continue it, or give the manifest a new state_dir", statePath)
@@ -219,6 +224,12 @@ func openState(p *Plan, o Options) (*State, error) {
 			statePath, prev.ManifestDigest, p.Digest)
 	case prev.Mode != o.Mode:
 		return nil, fmt.Errorf("%s records a %s run; it cannot be resumed as %s", statePath, prev.Mode, o.Mode)
+	case prev.OneFilesystem != o.OneFilesystem:
+		// A state file written before this field existed decodes as false: that
+		// is the legacy meaning (the flag off), so such a state still resumes
+		// with the flag off and is refused with it on.
+		return nil, fmt.Errorf("%s was written with --one-filesystem=%t; it cannot be resumed with --one-filesystem=%t: the partitions recorded complete were skipped on a different filesystem boundary, so give the manifest a new state_dir",
+			statePath, prev.OneFilesystem, o.OneFilesystem)
 	case prev.ToolVersion != o.ToolVersion:
 		return nil, fmt.Errorf("%s was written by permissionreset %s, this is %s; checkpoints are bound to the tool version, so give the manifest a new state_dir",
 			statePath, prev.ToolVersion, o.ToolVersion)

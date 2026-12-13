@@ -54,12 +54,23 @@ func hash128(path string) [16]byte {
 // --one-filesystem is part of the binding for the same reason: it changes what
 // a complete directory means, because other-filesystem children count as done
 // unwalked when it is set. See RestoreHash.
+//
+// The hash is prefixed with a fixed "binding-v2" field before the spec bytes.
+// The one-filesystem field is written exactly where an old-format first exclude
+// pattern sat, so without the prefix an OLD checkpoint made with
+// --exclude all-filesystems and the NEW default flags would hash identically
+// whenever both builds report the same tool version (dev builds do). The
+// version field makes the old and new byte streams disjoint: no old-format
+// input can equal a new-format one, so every checkpoint written before the
+// one-filesystem field existed is refused on resume, which is the safe
+// direction.
 func RunHash(specPath, target, protocol, toolVersion string, excludes []string, oneFilesystem bool) ([32]byte, error) {
 	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return [32]byte{}, err
 	}
 	h := sha256.New()
+	h.Write([]byte("binding-v2\x00"))
 	h.Write(data)
 	h.Write([]byte("\x00"))
 	h.Write([]byte(target))
