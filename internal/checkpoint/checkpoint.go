@@ -230,7 +230,13 @@ var createFile = func(path string) (checkpointFile, error) {
 type Checkpoint struct {
 	file checkpointFile
 	bufW *bufio.Writer
-	mu   sync.Mutex
+	// flushMu serializes Flush calls: a second Flush concurrent with a first
+	// still inside its barrier waits for the first to persist, so Flush's
+	// promise — everything completed before the call is durable when it
+	// returns — holds for both callers. Deliberately NOT mu: workers keep
+	// reporting completions while a barrier or fsync is in flight.
+	flushMu sync.Mutex
+	mu      sync.Mutex
 	// ioErr latches the first checkpoint write or fsync failure. The flusher
 	// discards errors from its timer ticks, so without the latch a failed
 	// flush whose run sees no later completion would let Flush's early return
@@ -704,7 +710,13 @@ func (c *Checkpoint) SetBarrier(f func() error) {
 // An idle tick (nothing pending, nothing dirty, nothing latched) returns
 // without touching the file; a freshly created checkpoint is dirty from its
 // header, so its first Flush — usually Close's — syncs it once.
+//
+// Concurrent Flush calls serialize on flushMu for the whole barrier-plus-
+// persist: whichever caller returns first, every completion recorded before
+// its call is on disk when it does.
 func (c *Checkpoint) Flush() error {
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
 	c.mu.Lock()
 	snap := c.completions
 	barrier := c.barrier

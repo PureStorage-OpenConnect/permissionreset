@@ -185,6 +185,59 @@ func TestFlushSnapshotExcludesSlowBarrier(t *testing.T) {
 	}
 }
 
+// TestConcurrentFlushWaitsForFirstBarrier: Flush means "everything completed
+// before this call is durable now." A second Flush that runs while the first
+// is still inside its barrier must not answer that about the barrier the
+// first one has not finished: it waits, so when it returns the earlier
+// completions are on disk. Serialization is by a dedicated mutex, not c.mu,
+// so completions keep arriving while a barrier is in flight.
+func TestConcurrentFlushWaitsForFirstBarrier(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ckpt.bin")
+	h := specHash(t)
+	c, err := Open(path, h, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	enter := make(chan struct{})
+	release := make(chan struct{})
+	var once, releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseFn() // no failure path may leave Close blocked in the barrier
+	c.SetBarrier(func() error {
+		once.Do(func() { close(enter) })
+		<-release
+		return nil
+	})
+
+	complete(c, "/data/early")
+	doneA := make(chan error, 1)
+	go func() { doneA <- c.Flush() }()
+	<-enter // the first flush is inside the barrier
+
+	doneB := make(chan error, 1)
+	go func() { doneB <- c.Flush() }()
+	select {
+	case err := <-doneB:
+		releaseFn()
+		<-doneA
+		t.Fatalf("second Flush returned %v while the first was still inside its barrier", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	releaseFn()
+	if err := <-doneA; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-doneB; err != nil {
+		t.Fatal(err)
+	}
+	if !resumeCompleted(t, path, h, []string{"/data/early"})["/data/early"] {
+		t.Fatal("both Flushes returned, yet the first flush's completion is not on disk")
+	}
+}
+
 // TestFlushWithoutBarrierUnchanged: no barrier set, the plain path still
 // persists completions at Flush and fsyncs, as it always has.
 func TestFlushWithoutBarrierUnchanged(t *testing.T) {

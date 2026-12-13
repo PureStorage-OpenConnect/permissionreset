@@ -71,8 +71,10 @@ and Close must keep reporting it — the file can no longer be trusted for `--re
 un-synced bytes (header of a fresh create counts, and every buffered write): Flush's early return
 skips only when nothing is pending, dirty, or latched, so idle ticks never fsync (the short-interval
 benchmark stays cheap) while a header-only checkpoint is still synced once at Close. The file handle
-is the `checkpointFile` interface with a `createFile` var seam for fault injection. No barrier set =>
-plain write+flush+fsync.
+is the `checkpointFile` interface with a `createFile` var seam for fault injection. Concurrent `Flush`
+calls serialize on `flushMu` (whole barrier+persist) — a Flush started while another is in its barrier
+returns only after that one's records are on disk; `flushMu` is NOT `mu`, so completions keep arriving.
+No barrier set => plain write+flush+fsync.
 `Close` runs the same barrier path; run.go defers checkpoint close BEFORE evidence `Sink.Close` so
 the final flush barriers against a live sink. `flushInterval` is a var with `SetFlushInterval` (test-only).
 
