@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `--resume` now refuses a checkpoint made with a different `--one-filesystem` setting. Resuming
   without the flag a run that was started with it could skip directories whose other-filesystem
-  children were never walked. Checkpoints written by an earlier build are refused as well, as they
-  already are on any tool-version change. Delete the checkpoint to start fresh. `--partitions`
+  children were never walked. A checkpoint written before this binding existed cannot say which
+  setting it used, so `--resume --one-filesystem` refuses it with a message saying so; resumed
+  without the flag it is accepted as before. New checkpoints are always bound. `--partitions`
   runs are covered too: the partition state records the setting and `--resume` refuses a state
   whose saved value differs, so completed partitions are never skipped across a change of
   boundary.
