@@ -211,11 +211,36 @@ type earlyCompletions struct {
 	self     bool
 }
 
+// checkpointFile is the durable half of a checkpoint: the file completions
+// are appended to. *os.File in production; a test seam (createFile) can hand
+// back a file whose Write or Sync fails, since there is no portable way to
+// make a real fsync fail on demand.
+type checkpointFile interface {
+	Write(p []byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+// createFile opens a new checkpoint file for writing.
+var createFile = func(path string) (checkpointFile, error) {
+	return os.Create(path)
+}
+
 // Checkpoint tracks completed directories for resume support.
 type Checkpoint struct {
-	file      *os.File
-	bufW      *bufio.Writer
-	mu        sync.Mutex
+	file checkpointFile
+	bufW *bufio.Writer
+	mu   sync.Mutex
+	// ioErr latches the first checkpoint write or fsync failure. The flusher
+	// discards errors from its timer ticks, so without the latch a failed
+	// flush whose run sees no later completion would let Flush's early return
+	// and Close both report success over lost completions. Guarded by mu.
+	ioErr error
+	// dirty says bytes have reached the file or its buffer since the last
+	// successful Sync — the header of a freshly created checkpoint counts.
+	// Guarded by mu. Idle flushes (nothing pending, nothing dirty) skip the
+	// fsync entirely, which is what makes a short flushInterval cheap.
+	dirty     bool
 	completed [][16]byte // sorted, read-only after Open
 	pending   sync.Map   // path string -> *dirState
 	// early banks completions that arrive before their directory's
@@ -269,7 +294,7 @@ func OpenResume(path string, specHash, legacyHash [32]byte, acceptLegacy, resume
 			return nil, fmt.Errorf("resume checkpoint: %w", err)
 		}
 	} else {
-		f, err := os.Create(path)
+		f, err := createFile(path)
 		if err != nil {
 			return nil, err
 		}
@@ -278,6 +303,11 @@ func OpenResume(path string, specHash, legacyHash [32]byte, acceptLegacy, resume
 			f.Close()
 			return nil, err
 		}
+		// The header write is not durable yet, and neither is this file's
+		// creation: mark the checkpoint dirty so Close syncs once even if no
+		// completion ever arrives. Idle timer ticks before that still skip
+		// the fsync (Flush's early return).
+		c.dirty = true
 	}
 
 	c.bufW = bufio.NewWriterSize(c.file, 64*1024)
@@ -663,22 +693,31 @@ func (c *Checkpoint) SetBarrier(f func() error) {
 //
 // A barrier error means the evidence for the snapshot is not known durable,
 // so nothing is persisted: the snapshot goes back onto completions for a retry
-// and the error is returned. With no barrier set the behaviour is the plain
-// one — write what is pending, flush the buffered writer, fsync.
+// and the error is returned. A checkpoint write or fsync error is different in
+// kind: those records are gone from the queue and possibly from the file, so
+// the first one is latched (ioErr) and every later Flush — and Close — keeps
+// returning it, because the file can no longer be trusted for --resume. The
+// flusher's timer discards tick errors; the latch is what reaches Close.
+// With no barrier set the behaviour is the plain one — write what is pending,
+// flush the buffered writer, fsync.
+//
+// An idle tick (nothing pending, nothing dirty, nothing latched) returns
+// without touching the file; a freshly created checkpoint is dirty from its
+// header, so its first Flush — usually Close's — syncs it once.
 func (c *Checkpoint) Flush() error {
 	c.mu.Lock()
 	snap := c.completions
 	barrier := c.barrier
-	if len(snap) == 0 {
-		// Nothing completed since the last flush, and bufW holds nothing it
-		// did not just fsync: there is nothing to barrier for or persist.
+	if len(snap) == 0 && !c.dirty {
+		// Nothing to persist; report a latched failure rather than hide it.
+		err := c.ioErr
 		c.mu.Unlock()
-		return nil
+		return err
 	}
 	c.completions = nil
 	c.mu.Unlock()
 
-	if barrier != nil {
+	if len(snap) > 0 && barrier != nil {
 		if err := barrier(); err != nil {
 			c.mu.Lock()
 			c.completions = append(snap, c.completions...)
@@ -689,13 +728,29 @@ func (c *Checkpoint) Flush() error {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for i := range snap {
-		c.bufW.Write(snap[i][:])
+	if len(snap) > 0 {
+		for i := range snap {
+			c.bufW.Write(snap[i][:])
+		}
+		c.dirty = true
 	}
 	if err := c.bufW.Flush(); err != nil {
-		return err
+		return c.latchIOErrLocked(err)
 	}
-	return c.file.Sync()
+	if err := c.file.Sync(); err != nil {
+		return c.latchIOErrLocked(err)
+	}
+	c.dirty = false
+	return c.ioErr
+}
+
+// latchIOErrLocked records the first I/O failure and returns it; later
+// failures keep returning the first, which is the one that lost records.
+func (c *Checkpoint) latchIOErrLocked(err error) error {
+	if c.ioErr == nil {
+		c.ioErr = err
+	}
+	return c.ioErr
 }
 
 // Close stops the background flusher, flushes (through the barrier path if one
