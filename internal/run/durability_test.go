@@ -1,0 +1,245 @@
+package run
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/checkpoint"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/evidence"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
+)
+
+// killableFile is an evidence.File whose bytes become durable only at Sync.
+// Write lands in a volatile buffer that a simulated kill destroys, which is
+// the model of a real file on a real filesystem: the page cache holds writes
+// until fsync. The evidence Sink fsyncs only at shard close, so records it
+// has "written" are not durable until then.
+type killableFile struct {
+	mu       sync.Mutex
+	volatile []byte
+	durable  []byte
+}
+
+func (f *killableFile) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.volatile = append(f.volatile, p...)
+	return len(p), nil
+}
+
+func (f *killableFile) Sync() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.durable = append(f.durable, f.volatile...)
+	f.volatile = f.volatile[:0]
+	return nil
+}
+
+func (f *killableFile) Close() error { return nil }
+
+// synced returns the bytes that survive a kill. An empty string is also the
+// answer for a shard file the writer goroutine has not created yet: nothing
+// is durable either way.
+func (f *killableFile) synced() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return string(f.durable)
+}
+
+// TestCheckpointNeverLeadsDurableEvidence is the durability invariant: a
+// checkpoint must never record a directory as done before the evidence
+// records for it are durable (written, flushed, fsynced). The same rule the
+// SMB tool holds (#104).
+//
+// It drives the real checkpoint and a real evidence Sink the way run.go's
+// apply worker does — writeAudit (Sink.Write) first, then DirApplyDone — and
+// then ckpt.Flush, which is what the 5 s flusher timer does. Then the process
+// dies: the sink is never closed and its 1 MiB buffer and queue are lost, so
+// only the fake file's synced bytes survive. A resumed run reads the
+// checkpoint file as it sits on disk and would skip every directory it
+// reports complete. If such a directory's evidence record is not in the
+// durable bytes, the evidence for a change the tool made is gone forever
+// while the resume counts the directory as done: the invariant is broken.
+//
+// On code where Flush does not push completions through a Sink.Sync barrier
+// this fails: the flush fsyncs the checkpoint while every evidence record
+// still sits unsynced in the sink.
+func TestCheckpointNeverLeadsDurableEvidence(t *testing.T) {
+	const n = 64
+	tmp := t.TempDir()
+	ckptPath := filepath.Join(tmp, "ckpt.bin")
+	var specHash [32]byte
+	copy(specHash[:], "durability-invariant")
+
+	var mu sync.Mutex
+	var file *killableFile
+	ev, err := evidence.Open(evidence.Options{
+		Dir:        filepath.Join(tmp, "evidence"),
+		ShardBytes: -1, // one shard, never rotates, never closes during the test
+		Compress:   false,
+		Create: func(string) (evidence.File, error) {
+			f := &killableFile{}
+			mu.Lock()
+			file = f
+			mu.Unlock()
+			return f, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ckpt, err := checkpoint.Open(ckptPath, specHash, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What run.go must wire whenever a checkpoint and an evidence sink
+	// coexist: before completions are persisted, make everything already
+	// enqueued durable.
+	ckpt.SetBarrier(ev.Sync)
+
+	root := filepath.Join(tmp, "tree")
+	dirs := make([]string, n)
+	for i := range dirs {
+		dirs[i] = filepath.Join(root, fmt.Sprintf("d%03d", i))
+		// The worker's order: the audit record first, then the completion.
+		if !ev.Write("OK: chmod 0755 " + dirs[i]) {
+			t.Fatalf("evidence refused record %d", i)
+		}
+		ckpt.RegisterDir(dirs[i], 0)
+		ckpt.DirApplyDone(dirs[i])
+	}
+
+	// The 5 s timer fires once before the kill.
+	if err := ckpt.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulated kill: nothing more is ever flushed or synced. The sink is
+	// never closed, so its buffer is lost; what survives is the checkpoint
+	// file as it sits on disk and the sink's synced bytes.
+	mu.Lock()
+	var durable string
+	if file != nil {
+		durable = file.synced()
+	}
+	mu.Unlock()
+
+	resumed, err := checkpoint.Open(ckptPath, specHash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var led []string
+	for _, dir := range dirs {
+		if resumed.DirCompleted(dir) && !strings.Contains(durable, "OK: chmod 0755 "+dir+"\n") {
+			led = append(led, dir)
+		}
+	}
+	if len(led) > 0 {
+		t.Fatalf("checkpoint leads durable evidence: --resume would skip %d of %d directories whose evidence records were never fsynced (first: %s); durable evidence bytes: %d",
+			len(led), n, led[0], len(durable))
+	}
+}
+
+// writeSpecB is writeSpec for benchmarks.
+func writeSpecB(b *testing.B, body string) (string, *spec.Spec) {
+	b.Helper()
+	path := filepath.Join(b.TempDir(), "spec.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	loaded, err := spec.Load(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return path, loaded
+}
+
+// benchDurabilityTree creates dirs directories of filesPerDir files under
+// root, all files 0600 so a 0644 spec has real work to do, and returns the
+// object count (files + directories + root).
+func benchDurabilityTree(b *testing.B, root string, dirs, filesPerDir int) int64 {
+	b.Helper()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	for d := range dirs {
+		dir := filepath.Join(root, fmt.Sprintf("d%03d", d))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		for f := range filesPerDir {
+			name := filepath.Join(dir, fmt.Sprintf("f%02d", f))
+			if err := os.WriteFile(name, nil, 0o600); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	return int64(dirs*filesPerDir + dirs + 1)
+}
+
+// BenchmarkRunEvidenceCheckpoint runs internal/run end to end over a fresh
+// tree (200 dirs x 50 files) with the POSIX chmod spec, an on-disk evidence
+// sink and a checkpoint: the shape where the checkpoint can lead the
+// evidence. It reports objects/s for the Run calls themselves (tree building
+// excluded) for the production 5 s flush interval and, in a sub-benchmark, a
+// 1 ms one — short enough that the flusher actually fires during a run this
+// size, which is the interval the durability barrier is paid at.
+func BenchmarkRunEvidenceCheckpoint(b *testing.B) {
+	specPath, loadedSpec := writeSpecB(b, posixSpec)
+	const dirs, filesPerDir = 200, 50
+
+	bench := func(b *testing.B) {
+		base := b.TempDir()
+		var objects int64
+		var elapsed time.Duration
+		for i := range b.N {
+			iter := filepath.Join(base, fmt.Sprintf("iter%d", i))
+			root := filepath.Join(iter, "tree")
+			objects += benchDurabilityTree(b, root, dirs, filesPerDir)
+
+			ev, err := evidence.Open(evidence.Options{Dir: filepath.Join(iter, "evidence")})
+			if err != nil {
+				b.Fatal(err)
+			}
+			start := time.Now()
+			res, err := Run(context.Background(), Config{
+				Root:           root,
+				SpecPath:       specPath,
+				Spec:           loadedSpec,
+				Transport:      "kernel",
+				Workers:        4,
+				BatchSize:      64,
+				Apply:          true,
+				Quiet:          true,
+				CheckpointPath: filepath.Join(iter, "ckpt.bin"),
+				Evidence:       ev,
+			}, io.Discard)
+			elapsed += time.Since(start)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if res.Evidence == nil || res.Evidence.Status != evidence.StatusComplete {
+				b.Fatalf("evidence manifest = %+v", res.Evidence)
+			}
+		}
+		if elapsed <= 0 {
+			b.Fatal("no time elapsed")
+		}
+		b.ReportMetric(float64(objects)/elapsed.Seconds(), "objects/s")
+	}
+
+	b.Run("Flush5s", bench)
+	b.Run("Flush1ms", func(b *testing.B) {
+		restore := checkpoint.SetFlushInterval(time.Millisecond)
+		defer restore()
+		bench(b)
+	})
+}

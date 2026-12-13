@@ -232,6 +232,12 @@ func (s *Sink) Write(rec string) bool {
 	return true
 }
 
+// Sync is the durability barrier a checkpoint pairs with this sink through
+// checkpoint.SetBarrier: it must return only after every record enqueued
+// before the call is durable. It is a stub today — the sink only fsyncs at
+// shard close, which is the gap internal/run/durability_test.go demonstrates.
+func (s *Sink) Sync() error { return nil }
+
 // Failed reports whether the sink has refused, or will refuse, records.
 func (s *Sink) Failed() bool { return s.failed.Load() }
 

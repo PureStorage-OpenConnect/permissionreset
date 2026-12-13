@@ -16,16 +16,29 @@ import (
 )
 
 const (
-	headerSize    = 48
-	recordSize    = 16
-	magic         = "CKPT"
-	version       = uint16(1)
-	flushInterval = 5 * time.Second
+	headerSize = 48
+	recordSize = 16
+	magic      = "CKPT"
+	version    = uint16(1)
 
 	// loadChunkRecords is how many records resume reads per call: 64 KiB, so a
 	// resume makes one read per 4,096 directories rather than one per directory.
 	loadChunkRecords = 4096
 )
+
+// flushInterval is how often the background flusher persists completions.
+// A var so tests and benchmarks can shorten it; see SetFlushInterval.
+var flushInterval = 5 * time.Second
+
+// SetFlushInterval overrides the background flusher's interval for Checkpoints
+// opened from here on, returning a func that restores the previous value.
+// Intended for tests and benchmarks only: it is process-global and not
+// synchronized against Checkpoints being opened concurrently.
+func SetFlushInterval(d time.Duration) (restore func()) {
+	prev := flushInterval
+	flushInterval = d
+	return func() { flushInterval = prev }
+}
 
 // hash128 produces a 128-bit hash of a path using two independent FNV-64 seeds.
 func hash128(path string) [16]byte {
@@ -217,8 +230,11 @@ type Checkpoint struct {
 	// writing a checkpoint whose meaning it can no longer vouch for.
 	duplicates atomic.Int64
 	dupSample  atomic.Value // string: the first offending path, for the report
-	stopFlush  chan struct{}
-	flushDone  chan struct{}
+	// barrier, if set, is consulted by Flush before completion records are
+	// persisted; see SetBarrier. Guarded by mu.
+	barrier   func() error
+	stopFlush chan struct{}
+	flushDone chan struct{}
 }
 
 // ErrLegacyOneFilesystem is returned by OpenResume when a checkpoint was
@@ -609,6 +625,20 @@ func (c *Checkpoint) markComplete(dirPath string) {
 	h := hash128(dirPath)
 	c.mu.Lock()
 	c.bufW.Write(h[:])
+	c.mu.Unlock()
+}
+
+// SetBarrier installs a durability barrier consulted before completion records
+// are persisted: the checkpoint must never record a directory as done before
+// the barrier says the evidence for it is durable. A caller pairs a checkpoint
+// with an evidence Sink by passing Sink.Sync. With no barrier set behaviour is
+// unchanged.
+//
+// It is stored here but Flush does not consult it yet; the invariant test in
+// internal/run/durability_test.go demonstrates the gap this seam closes.
+func (c *Checkpoint) SetBarrier(f func() error) {
+	c.mu.Lock()
+	c.barrier = f
 	c.mu.Unlock()
 }
 
