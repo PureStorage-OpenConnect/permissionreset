@@ -28,7 +28,18 @@ evidence is complete. Operator-facing description: `docs/evidence.md`.
 ## Not promised
 
 No per-record fsync. A crash loses whatever sat in the queue and buffers, and every record in a
-shard not yet rotated may be unsynced. Durable recovery evidence is PS-17.
+shard not yet rotated may be unsynced — unless a caller asked `Sync` for a durability barrier and
+that barrier had returned. Durable recovery evidence is PS-17.
+
+## Sync (durability barrier)
+
+`Sync()` sends a barrier through the queue: the writer flushes buffered bytes (gzip sync-flush
+when compressed, so durable bytes decode), fsyncs the current shard, and answers. Returns after
+every record enqueued before the call is durable. Queue FIFO order is the whole guarantee. A
+cleanly closed sink returns nil (Close already synced and closed the shard); a failed sink returns
+its error, before or after close, never a hang. `internal/checkpoint.Flush` consults it through
+`SetBarrier` so a checkpoint never records a directory done before its evidence is durable
+(`internal/run/durability_test.go`).
 
 ## Test seam
 

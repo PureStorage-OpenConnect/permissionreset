@@ -55,10 +55,24 @@ reports both counts for tests.
 `SkipCompleted` is the resume `SkipDir` hook: DirCompleted plus a ChildDirDone to the parent, so a
 skipped subtree still lets its parent complete.
 
+## Durability barrier (evidence ordering)
+
+A checkpoint must never record a directory done before the evidence records for it are durable
+(same rule as the SMB tool's #104). run.go pairs the two with `SetBarrier(sink.Sync)` whenever a
+checkpoint and an evidence sink coexist. Completions accumulate in `completions` (guarded by mu),
+NOT straight into `bufW`. `Flush`: snapshots `completions` under mu, RELEASES mu, runs the barrier,
+then re-locks and writes exactly the snapshot to `bufW` and fsyncs. The barrier must run without
+`mu` held — workers call EntryDone/DirApplyDone, and markComplete takes `mu`, so holding it across
+a slow fsync stalls the whole tree. Entries completed during the barrier stay pending for the next
+flush (the barrier already ran and cannot cover their evidence). A barrier error persists nothing and
+returns the error (snapshot goes back onto `completions`). No barrier set => plain write+flush+fsync.
+`Close` runs the same barrier path; run.go defers checkpoint close BEFORE evidence `Sink.Close` so
+the final flush barriers against a live sink. `flushInterval` is a var with `SetFlushInterval` (test-only).
+
 ## Gotchas
 
 - `hash128` uses two independent FNV-64 hashes (FNV-64a + FNV-64), not a cryptographic hash. Collision probability is acceptable for checkpoint skip decisions.
-- Background flusher runs every 5s, fsync on flush. Close stops flusher and does final flush.
+- Background flusher runs every `flushInterval` (5s default; `SetFlushInterval` overrides for tests), fsync on flush. Close stops flusher and does final flush.
 - `parentPath` is string manipulation (finds last `/`), not `filepath.Dir` — no cleaning.
 - `DuplicateCompletions()` returns count + first offending path. Non-zero is always an internal error, never a tree property.
 - Run binding includes excludes because they change what "complete" means — a directory completed under one exclude set was walked with pruned subtrees.

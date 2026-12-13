@@ -7,9 +7,10 @@
 // false) so the caller can stop mutating; and the manifest's status is
 // "complete" only when every submitted record reached a closed, synced shard.
 //
-// What it does not promise: that a record survives a crash. Records sit in the
-// queue and in buffers until a shard rotates or the sink closes, and nothing
-// is fsynced per record. See docs/evidence.md for the crash-loss window.
+// What it does not promise: that a record survives a crash on its own.
+// Records sit in the queue and in buffers until a shard rotates, the sink
+// closes, or a caller asks Sync for a durability barrier and waits for it.
+// Without such a call the crash-loss window is docs/evidence.md's.
 package evidence
 
 import (
@@ -133,10 +134,19 @@ type Manifest struct {
 	Shards          []Shard `json:"shards"`
 }
 
+// queueItem is one element of the sink's queue: a record, or, when ack is
+// non-nil, a durability barrier request from Sync. Both travel through the
+// same channel because its FIFO order is the whole guarantee: a barrier
+// received is behind every record enqueued before the barrier was.
+type queueItem struct {
+	rec string
+	ack chan error
+}
+
 // Sink is safe for concurrent Write calls from many goroutines.
 type Sink struct {
 	opts  Options
-	queue chan string
+	queue chan queueItem
 	done  chan struct{}
 
 	// closeMu orders Write against Close: Write holds it shared while it
@@ -192,7 +202,7 @@ func Open(o Options) (*Sink, error) {
 	}
 	s := &Sink{
 		opts:  o,
-		queue: make(chan string, o.QueueRecords),
+		queue: make(chan queueItem, o.QueueRecords),
 		done:  make(chan struct{}),
 	}
 	go s.run()
@@ -221,22 +231,87 @@ func (s *Sink) Write(rec string) bool {
 		s.dropped.Add(1)
 		return false
 	}
+	item := queueItem{rec: rec}
 	select {
-	case s.queue <- rec:
+	case s.queue <- item:
 	default:
 		s.stalls.Add(1)
 		t := time.Now()
-		s.queue <- rec
+		s.queue <- item
 		s.stallNanos.Add(int64(time.Since(t)))
 	}
 	return true
 }
 
-// Sync is the durability barrier a checkpoint pairs with this sink through
-// checkpoint.SetBarrier: it must return only after every record enqueued
-// before the call is durable. It is a stub today — the sink only fsyncs at
-// shard close, which is the gap internal/run/durability_test.go demonstrates.
-func (s *Sink) Sync() error { return nil }
+// Sync is a durability barrier: it returns after every record enqueued
+// before the call has reached the shard file and been fsynced. The
+// checkpoint pairs with it through checkpoint.SetBarrier so a "directory
+// done" record can never be persisted before the evidence records for that
+// directory survive a kill.
+//
+// The barrier travels through the queue, so "enqueued before the call" and
+// "answered by the writer" share one FIFO order: everything the writer sees
+// ahead of the barrier is already its problem. When compression is on the
+// barrier gzip-sync-flushes the stream first, so the durable bytes decode.
+//
+// A cleanly closed sink has already made everything durable through shard
+// close, so Sync returns nil then; a failed sink returns its error, before
+// or after close. It cannot deadlock with Close or a stalled queue: it is
+// enqueued and answered under the same closeMu protocol as Write, the
+// writer drains and answers barriers even after failing, and a barrier
+// enqueued before Close is answered during Close's drain.
+func (s *Sink) Sync() error {
+	if s.failed.Load() {
+		return s.Err()
+	}
+	ack := make(chan error, 1)
+	s.closeMu.RLock()
+	if s.closed {
+		s.closeMu.RUnlock()
+		return s.Err()
+	}
+	select {
+	case s.queue <- queueItem{ack: ack}:
+	case <-s.done:
+		// The writer has exited: the queue was closed and drained, so
+		// whatever was enqueued before it is already durable.
+		s.closeMu.RUnlock()
+		return s.Err()
+	}
+	s.closeMu.RUnlock()
+	return <-ack
+}
+
+// syncCurrent makes the current shard's buffered bytes durable without
+// closing the shard. Bytes in rotated shards were synced when those shards
+// closed, so a sink with no shard open has nothing to sync.
+func (s *Sink) syncCurrent() error {
+	sh := s.cur
+	if sh == nil {
+		return nil
+	}
+	if err := sh.flush(); err != nil {
+		s.fail(err)
+		s.dropCurrent()
+		return s.Err()
+	}
+	if sh.gz != nil {
+		// Emit a complete deflate block plus an empty stored block so the
+		// bytes on disk decode while the stream stays open for records that
+		// arrive after the barrier.
+		if err := sh.gz.Flush(); err != nil {
+			s.fail(err)
+			s.dropCurrent()
+			return s.Err()
+		}
+	}
+	if err := sh.file.Sync(); err != nil {
+		s.fail(err)
+		s.dropCurrent()
+		return s.Err()
+	}
+	return nil
+}
 
 // Failed reports whether the sink has refused, or will refuse, records.
 func (s *Sink) Failed() bool { return s.failed.Load() }
@@ -259,15 +334,26 @@ func (s *Sink) fail(err error) {
 
 // run is the writer goroutine. It keeps draining the queue after a failure so
 // Write never blocks forever on a dead sink; those records count as dropped.
+// Barriers are drained and answered after a failure too, or Sync would wait
+// forever on a dead sink: the answer is then the sink's error, since the
+// records the caller asked about are exactly the ones the failure lost.
 func (s *Sink) run() {
 	defer close(s.done)
-	for rec := range s.queue {
+	for item := range s.queue {
+		if item.ack != nil {
+			if s.failed.Load() {
+				item.ack <- s.Err()
+				continue
+			}
+			item.ack <- s.syncCurrent()
+			continue
+		}
 		if s.failed.Load() {
 			s.dropped.Add(1)
 			s.late.Add(1)
 			continue
 		}
-		if err := s.writeRecord(rec); err != nil {
+		if err := s.writeRecord(item.rec); err != nil {
 			s.fail(err)
 			s.dropCurrent()
 			continue

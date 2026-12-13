@@ -230,6 +230,13 @@ type Checkpoint struct {
 	// writing a checkpoint whose meaning it can no longer vouch for.
 	duplicates atomic.Int64
 	dupSample  atomic.Value // string: the first offending path, for the report
+	// completions accumulates the hashes of directories completed since the
+	// last flush's snapshot, guarded by mu. They wait here, rather than
+	// going straight to bufW, so Flush can pair exactly this set of records
+	// with one evidence barrier: the snapshot is what the barrier must cover,
+	// and anything completed after it must wait for a flush whose barrier
+	// covers it. See Flush.
+	completions [][16]byte
 	// barrier, if set, is consulted by Flush before completion records are
 	// persisted; see SetBarrier. Guarded by mu.
 	barrier   func() error
@@ -624,7 +631,7 @@ func parentPath(p string) string {
 func (c *Checkpoint) markComplete(dirPath string) {
 	h := hash128(dirPath)
 	c.mu.Lock()
-	c.bufW.Write(h[:])
+	c.completions = append(c.completions, h)
 	c.mu.Unlock()
 }
 
@@ -633,26 +640,66 @@ func (c *Checkpoint) markComplete(dirPath string) {
 // the barrier says the evidence for it is durable. A caller pairs a checkpoint
 // with an evidence Sink by passing Sink.Sync. With no barrier set behaviour is
 // unchanged.
-//
-// It is stored here but Flush does not consult it yet; the invariant test in
-// internal/run/durability_test.go demonstrates the gap this seam closes.
 func (c *Checkpoint) SetBarrier(f func() error) {
 	c.mu.Lock()
 	c.barrier = f
 	c.mu.Unlock()
 }
 
-// Flush writes buffered data to disk and fsyncs.
+// Flush makes the completed directories since the last flush durable, in the
+// order the durability invariant requires: evidence first, checkpoint second.
+//
+// It takes a snapshot of the pending completions under c.mu, releases the
+// lock, and runs the barrier (if any) before writing. The barrier is the
+// evidence sink's Sync; run.go writes each object's audit record before it
+// reports the completion that put it in this snapshot, so the barrier — which
+// returns once everything enqueued before it is fsynced — covers exactly the
+// evidence for these directories. Workers call EntryDone and DirApplyDone
+// while holding nothing but their own atomics, and markComplete briefly takes
+// c.mu, so Flush must not hold c.mu across the barrier: a slow sink would
+// otherwise stall every completion on the tree. Directories completed after
+// the snapshot are left in completions for a later flush, whose barrier will
+// cover their evidence.
+//
+// A barrier error means the evidence for the snapshot is not known durable,
+// so nothing is persisted: the snapshot goes back onto completions for a retry
+// and the error is returned. With no barrier set the behaviour is the plain
+// one — write what is pending, flush the buffered writer, fsync.
 func (c *Checkpoint) Flush() error {
 	c.mu.Lock()
+	snap := c.completions
+	barrier := c.barrier
+	if len(snap) == 0 {
+		// Nothing completed since the last flush, and bufW holds nothing it
+		// did not just fsync: there is nothing to barrier for or persist.
+		c.mu.Unlock()
+		return nil
+	}
+	c.completions = nil
+	c.mu.Unlock()
+
+	if barrier != nil {
+		if err := barrier(); err != nil {
+			c.mu.Lock()
+			c.completions = append(snap, c.completions...)
+			c.mu.Unlock()
+			return err
+		}
+	}
+
+	c.mu.Lock()
 	defer c.mu.Unlock()
+	for i := range snap {
+		c.bufW.Write(snap[i][:])
+	}
 	if err := c.bufW.Flush(); err != nil {
 		return err
 	}
 	return c.file.Sync()
 }
 
-// Close stops the background flusher, flushes, and closes the file.
+// Close stops the background flusher, flushes (through the barrier path if one
+// is set), and closes the file.
 func (c *Checkpoint) Close() error {
 	close(c.stopFlush)
 	<-c.flushDone

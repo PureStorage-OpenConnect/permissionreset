@@ -819,6 +819,16 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			fmt.Fprintf(errOut, "ERROR: %v\n", err)
 			return result, errRunFailed
 		}
+		// The durability invariant: a checkpoint must never record a
+		// directory as done before the evidence records for it are durable.
+		// The apply workers writeAudit (which only queues) before they report
+		// the completion, so every flush of completions has to push the sink
+		// through Sync first. That is also why the evidence Close is
+		// deferred before this one: it runs after, so even the final flush
+		// at checkpoint close barriers against a still-open sink.
+		if cfg.Evidence != nil {
+			ckpt.SetBarrier(cfg.Evidence.Sync)
+		}
 		// Closing the checkpoint is not advisory: it is the flush that turns
 		// buffered completion records into the file a later --resume reads. If it
 		// fails, the run may well have repaired everything correctly while the
