@@ -153,7 +153,7 @@ func TestIdleFlushesDoNotSync(t *testing.T) {
 	if err := c.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	after := f.syncCount() // 1 for Open's header + this flush's sync, whatever it is
+	after := f.syncCount()             // 1 for Open's header + this flush's sync, whatever it is
 	time.Sleep(150 * time.Millisecond) // many idle ticks
 	if got := f.syncCount(); got != after {
 		t.Fatalf("idle ticks fsynced %d more time(s); nothing was dirty", got-after)
