@@ -126,7 +126,10 @@ Evidence is a record of the run, not a crash-safe journal or a way to undo it.
   of directories the checkpoint does not list; a `--resume` repeats them and writes
   their records into the new run's own evidence directory. Earlier builds could skip a
   directory whose records were still queued or buffered when the run died, leaving no
-  record of it anywhere. The cost is one evidence fsync per checkpoint flush (every
+  record of it anywhere; note that a checkpoint written by such a build is accepted on
+  resume whenever the tool version string matches (which two development builds can
+  do), so this guarantee covers completions recorded by builds that contain it. The
+  cost is one evidence fsync per checkpoint flush (every
   5 seconds, and at the end of the run), not one per object. The same holds for
   `--restore-from`.
 - **No manifest means the run did not finish.** The manifest is written last. A
