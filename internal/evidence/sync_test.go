@@ -255,6 +255,88 @@ func TestSyncConcurrentWithClose(t *testing.T) {
 	}
 }
 
+// blockedSyncFile holds its first Sync — the one Close's drain performs at
+// shard close — until the test releases it, and can be made to fail then. It
+// models the fsync of a shard whose durability is still undetermined while
+// Close is draining.
+type blockedSyncFile struct {
+	entered chan struct{} // closed when the first Sync is inside
+	release chan struct{} // the first Sync returns when this closes
+	once    sync.Once
+	mu      sync.Mutex
+	err     error
+}
+
+func (f *blockedSyncFile) Write(p []byte) (int, error) { return len(p), nil }
+
+func (f *blockedSyncFile) Sync() error {
+	f.once.Do(func() {
+		close(f.entered)
+		<-f.release
+	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.err
+}
+
+func (f *blockedSyncFile) Close() error { return nil }
+
+// TestSyncDuringCloseWaitsForDrain pins the race between a checkpoint's
+// barrier and the evidence close that internal/restore orders first: Close
+// marks the queue closed before its writer finishes draining, and Sync
+// arriving in that gap must not answer from the pre-drain state. Here the
+// drain's shard fsync fails: a Sync that started mid-drain must return that
+// failure, never the nil the sink error still holds at close time.
+func TestSyncDuringCloseWaitsForDrain(t *testing.T) {
+	f := &blockedSyncFile{entered: make(chan struct{}), release: make(chan struct{})}
+	s, err := Open(Options{
+		Dir:        filepath.Join(t.TempDir(), "evidence"),
+		ShardBytes: -1,
+		Create:     func(string) (File, error) { return f, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Write("OK: a") {
+		t.Fatal("refused")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		_, cerr := s.Close(true)
+		closeDone <- cerr
+	}()
+	<-f.entered // Close's drain is inside the shard fsync
+
+	syncDone := make(chan error, 1)
+	go func() { syncDone <- s.Sync() }()
+	select {
+	case err := <-syncDone:
+		close(f.release)
+		<-closeDone
+		t.Fatalf("Sync returned %v while Close's drain was still in flight; it must wait for the drain to finish", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	// Release the drain with a failure: the records the caller asked about
+	// are exactly the ones that fsync was supposed to make durable.
+	f.mu.Lock()
+	f.err = errors.New("fsync failed")
+	f.mu.Unlock()
+	close(f.release)
+
+	select {
+	case err := <-syncDone:
+		if err == nil {
+			t.Fatal("Sync returned nil although the drain's fsync failed")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Sync never returned after the drain finished")
+	}
+	if err := <-closeDone; err == nil {
+		t.Fatal("Close must return the shard fsync failure")
+	}
+}
+
 // With compression on, the durable bytes after Sync — not just after shard
 // close — must decode to the records enqueued before the barrier: a kill
 // after Sync leaves readable evidence behind.

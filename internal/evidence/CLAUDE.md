@@ -37,7 +37,10 @@ that barrier had returned. Durable recovery evidence is PS-17.
 when compressed, so durable bytes decode), fsyncs the current shard, and answers. Returns after
 every record enqueued before the call is durable. Queue FIFO order is the whole guarantee. A
 cleanly closed sink returns nil (Close already synced and closed the shard); a failed sink returns
-its error, before or after close, never a hang. `internal/checkpoint.Flush` consults it through
+its error, before or after close, never a hang. A `Sync` arriving after Close claimed the queue but
+before the writer finished draining waits for the drain (`<-s.done`) and reports its outcome — answering
+with the pre-drain nil would let a checkpoint persist completions whose shard fsync then fails.
+`internal/checkpoint.Flush` consults it through
 `SetBarrier` so a checkpoint never records a directory done before its evidence is durable
 (`internal/run/durability_test.go`).
 

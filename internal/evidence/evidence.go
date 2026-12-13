@@ -256,10 +256,13 @@ func (s *Sink) Write(rec string) bool {
 //
 // A cleanly closed sink has already made everything durable through shard
 // close, so Sync returns nil then; a failed sink returns its error, before
-// or after close. It cannot deadlock with Close or a stalled queue: it is
-// enqueued and answered under the same closeMu protocol as Write, the
-// writer drains and answers barriers even after failing, and a barrier
-// enqueued before Close is answered during Close's drain.
+// or after close. A Sync that arrives while Close is still draining waits
+// for the drain and reports its outcome, never the pre-drain state: the
+// drain's shard fsync is exactly the sync this caller is asking about. It
+// cannot deadlock with Close or a stalled queue: it is enqueued and answered
+// under the same closeMu protocol as Write, the writer drains and answers
+// barriers even after failing, and a barrier enqueued before Close is
+// answered during Close's drain.
 func (s *Sink) Sync() error {
 	if s.failed.Load() {
 		return s.Err()
@@ -268,6 +271,13 @@ func (s *Sink) Sync() error {
 	s.closeMu.RLock()
 	if s.closed {
 		s.closeMu.RUnlock()
+		// Close has claimed the queue but its writer may still be draining:
+		// the shard fsync that decides this caller's records is possibly
+		// still ahead. Answering from the pre-drain error would report nil
+		// for a drain that then fails — and a checkpoint flush that trusts
+		// that nil persists completions whose evidence is lost. Wait for the
+		// writer, then report what the drain found.
+		<-s.done
 		return s.Err()
 	}
 	select {
