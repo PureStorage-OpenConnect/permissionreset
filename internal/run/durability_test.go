@@ -201,14 +201,132 @@ func TestCheckpointNeverLeadsDurableEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var led []string
+	completed := 0
 	for _, dir := range dirs {
-		if resumed.DirCompleted(dir) && !strings.Contains(durable, "OK: chmod 0755 "+dir+"\n") {
+		if !resumed.DirCompleted(dir) {
+			continue
+		}
+		completed++
+		if !strings.Contains(durable, "OK: chmod 0755 "+dir+"\n") {
 			led = append(led, dir)
 		}
+	}
+	if completed == 0 {
+		// The loop above only catches a checkpoint that leads the evidence;
+		// with nothing recorded at all it would pass vacuously — and a bug
+		// that stopped Flush persisting anything is exactly as bad for
+		// --resume.
+		t.Fatal("checkpoint records zero completed directories after flushing 64: the test would pass for the wrong reason")
 	}
 	if len(led) > 0 {
 		t.Fatalf("checkpoint leads durable evidence: --resume would skip %d of %d directories whose evidence records were never fsynced (first: %s); durable evidence bytes: %d",
 			len(led), n, led[0], len(durable))
+	}
+}
+
+// countingFile is an evidence shard that separates written from durable like
+// a real file (Sync is the fsync) and counts how often it was asked.
+type countingFile struct {
+	mu    sync.Mutex
+	syncs int
+}
+
+func (f *countingFile) Write(p []byte) (int, error) { return len(p), nil }
+
+func (f *countingFile) Sync() error {
+	f.mu.Lock()
+	f.syncs++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *countingFile) Close() error { return nil }
+
+func (f *countingFile) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.syncs
+}
+
+// TestBarrierWiringRunsDuringRun proves the PRODUCTION wiring — run.go's
+// ckpt.SetBarrier(cfg.Evidence.Sync) — not a barrier the test installed
+// itself. Delete that line and a checkpoint can again lead durable evidence
+// in every real run while the unit-level tests stay green: this is the test
+// that notices. It drives Run end to end over a tree big enough for the
+// 1 ms flusher to fire repeatedly, with an evidence shard that counts its
+// fsyncs, and requires more syncs than the one shard close performs: the
+// surplus is the durability barriers. It also requires the checkpoint to
+// actually list completed directories — a wiring that never persisted
+// anything would otherwise satisfy the sync count by accident.
+func TestBarrierWiringRunsDuringRun(t *testing.T) {
+	restore := checkpoint.SetFlushInterval(time.Millisecond)
+	defer restore()
+
+	root := t.TempDir()
+	const dirs, filesPerDir = 150, 20
+	for d := range dirs {
+		dir := filepath.Join(root, fmt.Sprintf("d%03d", d))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for fn := range filesPerDir {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%02d", fn)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	specPath, loadedSpec := writeSpec(t, posixSpec)
+
+	var mu sync.Mutex
+	var shard *countingFile
+	ev := newEvidence(t, evidence.Options{ // ShardBytes -1: exactly one shard
+		Create: func(string) (evidence.File, error) {
+			f := &countingFile{}
+			mu.Lock()
+			shard = f
+			mu.Unlock()
+			return f, nil
+		},
+	})
+	ckptPath := filepath.Join(t.TempDir(), "ckpt.bin")
+
+	res, err := Run(context.Background(), Config{
+		Root: root, SpecPath: specPath, Spec: loadedSpec,
+		Transport: "kernel", Workers: 4, BatchSize: 64,
+		Apply: true, Quiet: true,
+		CheckpointPath: ckptPath, Evidence: ev,
+	}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Evidence == nil || res.Evidence.Status != evidence.StatusComplete {
+		t.Fatalf("evidence manifest = %+v", res.Evidence)
+	}
+
+	mu.Lock()
+	syncs := shard.count()
+	mu.Unlock()
+	// One sync is the shard's own close (Close → closeShard → fsync). With
+	// SetBarrier wired, every checkpoint flush during the run added one:
+	// the run is long enough that the 1 ms timer fired many times.
+	if syncs <= 1 {
+		t.Fatalf("evidence shard fsynced %d time(s): with no barrier wired, only shard close syncs; a --resume could skip directories whose evidence was still buffered", syncs)
+	}
+
+	// The checkpoint on disk lists completed directories: recompute the run
+	// binding exactly as run.go does (no handoffs, excludes anchored at the
+	// root, empty tool version).
+	h, err := checkpoint.RunHash(specPath, root, loadedSpec.Protocol, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := checkpoint.Open(ckptPath, h, true)
+	if err != nil {
+		t.Fatalf("resume-open the checkpoint (run binding mismatch?): %v", err)
+	}
+	defer resumed.Close()
+	if resumed.CompletedCount() == 0 {
+		t.Fatal("checkpoint lists no completed directories")
 	}
 }
 
