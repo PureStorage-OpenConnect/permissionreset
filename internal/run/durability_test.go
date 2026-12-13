@@ -316,7 +316,7 @@ func TestBarrierWiringRunsDuringRun(t *testing.T) {
 	// The checkpoint on disk lists completed directories: recompute the run
 	// binding exactly as run.go does (no handoffs, excludes anchored at the
 	// root, empty tool version).
-	h, err := checkpoint.RunHash(specPath, root, loadedSpec.Protocol, "", nil)
+	h, err := checkpoint.RunHash(specPath, root, loadedSpec.Protocol, "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
