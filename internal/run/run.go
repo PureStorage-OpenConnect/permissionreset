@@ -799,12 +799,22 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 
 	var ckpt *checkpoint.Checkpoint
 	if cfg.CheckpointPath != "" {
-		specHash, err := checkpoint.RunHash(cfg.SpecPath, cfg.Root, cfg.Spec.Protocol, cfg.Version, handoff.binding(effectiveExcludes, excludeRoot != cfg.Root, excludeRoot))
+		binding := handoff.binding(effectiveExcludes, excludeRoot != cfg.Root, excludeRoot)
+		specHash, err := checkpoint.RunHash(cfg.SpecPath, cfg.Root, cfg.Spec.Protocol, cfg.Version, binding, cfg.OneFilesystem)
 		if err != nil {
 			fmt.Fprintf(errOut, "ERROR: hash spec file: %v\n", err)
 			return result, errRunFailed
 		}
-		ckpt, err = checkpoint.Open(cfg.CheckpointPath, specHash, cfg.Resume)
+		// A pre-binding-v2 header matches LegacyRunHash. The old stream cannot
+		// say whether the run used --one-filesystem, so when this run sets the
+		// flag the conservative answer is to refuse; without the flag the
+		// checkpoint means exactly what it always did, so it opens as before.
+		legacyHash, err := checkpoint.LegacyRunHash(cfg.SpecPath, cfg.Root, cfg.Spec.Protocol, cfg.Version, binding)
+		if err != nil {
+			fmt.Fprintf(errOut, "ERROR: hash spec file: %v\n", err)
+			return result, errRunFailed
+		}
+		ckpt, err = checkpoint.OpenResume(cfg.CheckpointPath, specHash, legacyHash, !cfg.OneFilesystem, cfg.Resume)
 		if err != nil {
 			fmt.Fprintf(errOut, "ERROR: %v\n", err)
 			return result, errRunFailed

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -39,9 +40,9 @@ func hash128(path string) [16]byte {
 }
 
 // RunHash computes a SHA-256 over the spec file contents and run-binding
-// parameters (target path, protocol, tool version, effective exclude patterns).
-// Changing any of these invalidates a checkpoint on resume, preventing
-// accidental cross-run reuse.
+// parameters (target path, protocol, tool version, effective exclude patterns,
+// --one-filesystem). Changing any of these invalidates a checkpoint on resume,
+// preventing accidental cross-run reuse.
 //
 // The exclude list is part of the binding because it changes what "complete"
 // means. A directory recorded complete under one exclude set was walked with
@@ -50,7 +51,61 @@ func hash128(path string) [16]byte {
 // are hashed in their effective order, not sorted: reordering them can change
 // nothing observable today, but pinning the order costs nothing and keeps the
 // binding honest if precedence ever matters.
-func RunHash(specPath, target, protocol, toolVersion string, excludes []string) ([32]byte, error) {
+//
+// --one-filesystem is part of the binding for the same reason: it changes what
+// a complete directory means, because other-filesystem children count as done
+// unwalked when it is set. See RestoreHash.
+//
+// The hash is prefixed with a fixed "binding-v2" field before the spec bytes.
+// The one-filesystem field is written exactly where an old-format first exclude
+// pattern sat, so without the prefix an OLD checkpoint made with
+// --exclude all-filesystems and the NEW default flags would hash identically
+// whenever both builds report the same tool version (dev builds do). The
+// version field makes the old and new byte streams disjoint: no old-format
+// input can equal a new-format one, so no checkpoint written before the
+// one-filesystem field existed can be mistaken for a new-format one. Such an
+// OLD checkpoint is matched on resume via LegacyRunHash instead: it is refused
+// only when --one-filesystem is set (the old stream cannot say which value the
+// run used, so the conservative answer is to refuse), and accepted as before
+// when it is not. See OpenResume.
+func RunHash(specPath, target, protocol, toolVersion string, excludes []string, oneFilesystem bool) ([32]byte, error) {
+	data, err := os.ReadFile(specPath)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	h := sha256.New()
+	h.Write([]byte("binding-v2\x00"))
+	h.Write(data)
+	h.Write([]byte("\x00"))
+	h.Write([]byte(target))
+	h.Write([]byte("\x00"))
+	h.Write([]byte(protocol))
+	h.Write([]byte("\x00"))
+	h.Write([]byte(toolVersion))
+	h.Write([]byte("\x00"))
+	// Written before the excludes, each field separated by its own "\x00", so an
+	// exclude pattern containing "one-filesystem" cannot collide with this field.
+	ofs := "all-filesystems"
+	if oneFilesystem {
+		ofs = "one-filesystem"
+	}
+	h.Write([]byte(ofs))
+	for _, p := range excludes {
+		h.Write([]byte("\x00"))
+		h.Write([]byte(p))
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out, nil
+}
+
+// LegacyRunHash is the pre-binding-v2 RunHash: it produces exactly the old
+// byte stream, sha256 of the spec bytes, \x00, target, \x00, protocol, \x00,
+// toolVersion, then for each exclude "\x00"+pattern -- no "binding-v2" prefix
+// and no one-filesystem field. It is never used to WRITE a checkpoint; it
+// exists so OpenResume can recognize a checkpoint file written before the
+// one-filesystem field joined the binding.
+func LegacyRunHash(specPath, target, protocol, toolVersion string, excludes []string) ([32]byte, error) {
 	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return [32]byte{}, err
@@ -166,17 +221,28 @@ type Checkpoint struct {
 	flushDone  chan struct{}
 }
 
-// Open creates or resumes a checkpoint file.
-// If resume is true, loads existing completed directories and validates the spec hash.
-// If resume is false, creates a new file (truncating any existing one).
-func Open(path string, specHash [32]byte, resume bool) (*Checkpoint, error) {
+// ErrLegacyOneFilesystem is returned by OpenResume when a checkpoint was
+// written before --one-filesystem was part of the run binding (its header
+// carries the LegacyRunHash value) and the resuming run has --one-filesystem
+// set. The old header cannot say which value the run used, so the conservative
+// answer is to refuse.
+var ErrLegacyOneFilesystem = errors.New("checkpoint written before --one-filesystem was part of the run binding")
+
+// OpenResume creates or resumes a checkpoint file. If resume is true, loads
+// existing completed directories and validates the header hash against
+// specHash; legacyHash (when non-zero) is accepted as the pre-binding-v2
+// RunHash value. acceptLegacy decides what happens when the header matches
+// legacyHash: true opens the file as before, false returns an error wrapping
+// ErrLegacyOneFilesystem. If resume is false, creates a new file (truncating
+// any existing one) and the hashes' only role is what goes in the header.
+func OpenResume(path string, specHash, legacyHash [32]byte, acceptLegacy, resume bool) (*Checkpoint, error) {
 	c := &Checkpoint{
 		stopFlush: make(chan struct{}),
 		flushDone: make(chan struct{}),
 	}
 
 	if resume {
-		if err := c.load(path, specHash); err != nil {
+		if err := c.load(path, specHash, legacyHash, acceptLegacy); err != nil {
 			return nil, fmt.Errorf("resume checkpoint: %w", err)
 		}
 	} else {
@@ -196,6 +262,13 @@ func Open(path string, specHash [32]byte, resume bool) (*Checkpoint, error) {
 	return c, nil
 }
 
+// Open creates or resumes a checkpoint file, without legacy-header acceptance.
+// If resume is true, loads existing completed directories and validates the spec hash.
+// If resume is false, creates a new file (truncating any existing one).
+func Open(path string, specHash [32]byte, resume bool) (*Checkpoint, error) {
+	return OpenResume(path, specHash, [32]byte{}, false, resume)
+}
+
 func (c *Checkpoint) writeHeader(specHash [32]byte) error {
 	var hdr [headerSize]byte
 	copy(hdr[0:4], magic)
@@ -207,7 +280,7 @@ func (c *Checkpoint) writeHeader(specHash [32]byte) error {
 	return err
 }
 
-func (c *Checkpoint) load(path string, specHash [32]byte) error {
+func (c *Checkpoint) load(path string, specHash, legacyHash [32]byte, acceptLegacy bool) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -231,8 +304,15 @@ func (c *Checkpoint) load(path string, specHash [32]byte) error {
 	var savedHash [32]byte
 	copy(savedHash[:], hdr[8:40])
 	if savedHash != specHash {
-		f.Close()
-		return fmt.Errorf("run binding changed since checkpoint was created (spec, target, protocol, tool version, or exclude list); delete the checkpoint file to start fresh")
+		if legacyHash != ([32]byte{}) && savedHash == legacyHash {
+			if !acceptLegacy {
+				f.Close()
+				return fmt.Errorf("%w: it cannot be resumed with --one-filesystem; resume without the flag or delete the checkpoint file to start fresh", ErrLegacyOneFilesystem)
+			}
+		} else {
+			f.Close()
+			return fmt.Errorf("run binding changed since checkpoint was created (spec, target, protocol, tool version, exclude list, or --one-filesystem); delete the checkpoint file to start fresh")
+		}
 	}
 
 	// Read records, truncate partial trailing record

@@ -265,6 +265,73 @@ func TestResumeRefusesAChangedBinding(t *testing.T) {
 	}
 }
 
+// TestResumeRefusesAToggledOneFilesystem: --one-filesystem changes what a
+// completed partition means (other-filesystem children count as done unwalked
+// when it is set), so a state must not be resumed across a change. Before this
+// was bound, a run completed with the flag on and resumed without it skipped
+// every completed partition outright.
+func TestResumeRefusesAToggledOneFilesystem(t *testing.T) {
+	p := loadTree(t)
+	f := &fakeRunner{fail: map[string]bool{"b": true}}
+	if _, err := Execute(context.Background(), p, Options{Mode: ModeApply, OneFilesystem: true, ToolVersion: "v1"}, f.run); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("first run: %v", err)
+	}
+
+	// Resumed with the flag off is refused, before anything runs.
+	_, err := Execute(context.Background(), p, Options{Mode: ModeApply, Resume: true, ToolVersion: "v1"}, (&fakeRunner{}).run)
+	if err == nil || !strings.Contains(err.Error(), "--one-filesystem") {
+		t.Errorf("resume with the flag off: err = %v, want an --one-filesystem refusal", err)
+	}
+
+	// Resumed with the same value is accepted, and completed partitions are
+	// still skipped.
+	f2 := &fakeRunner{}
+	if _, err := Execute(context.Background(), p, Options{Mode: ModeApply, Resume: true, OneFilesystem: true, ToolVersion: "v1"}, f2.run); err != nil {
+		t.Fatalf("resume with the same flag: %v", err)
+	}
+	if !reflect.DeepEqual(f2.ran, []string{"b"}) {
+		t.Errorf("resume ran %v, want only [b]", f2.ran)
+	}
+}
+
+// TestLegacyStateWithoutOneFilesystemField: a state file written before the
+// field existed decodes as false, which is the legacy meaning (the flag off), so
+// such a state still resumes with the flag off and is refused with it on.
+func TestLegacyStateWithoutOneFilesystemField(t *testing.T) {
+	p := loadTree(t)
+	st := newState(p, ModeApply, false, "v1", nil)
+	st.Partitions[0].Status = StatusComplete
+	st.Partitions[0].Attempts = []Attempt{{N: 1, HandedOff: []string{"/data/a", "/data/b", "/data/c"}}}
+	if err := os.MkdirAll(p.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.save(p.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(p.StateDir, StateName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "one_filesystem") {
+		t.Fatalf("state written with the flag off must not carry the field:\n%s", data)
+	}
+
+	// Flag on: refused.
+	if _, err := Execute(context.Background(), p, Options{Mode: ModeApply, Resume: true, OneFilesystem: true, ToolVersion: "v1"}, (&fakeRunner{}).run); err == nil || !strings.Contains(err.Error(), "--one-filesystem") {
+		t.Errorf("legacy state resumed with the flag on: err = %v, want an --one-filesystem refusal", err)
+	}
+
+	// Flag off: accepted; the completed partition is still skipped.
+	f := &fakeRunner{}
+	rep, err := Execute(context.Background(), p, Options{Mode: ModeApply, Resume: true, OneFilesystem: false, ToolVersion: "v1"}, f.run)
+	if err != nil {
+		t.Fatalf("legacy state resumed with the flag off: %v (%v)", err, rep.Reasons)
+	}
+	if !reflect.DeepEqual(f.ran, []string{"a", "b", "c"}) {
+		t.Errorf("resume ran %v, want [a b c]", f.ran)
+	}
+}
+
 // TestUnreachedPartitionRootIsIncomplete: a partition beneath something the
 // residual stopped at (a mount boundary, an unreadable directory) is not part
 // of the walked tree, however clean its own run.
@@ -291,7 +358,7 @@ func TestOnlyRunsTheNamedPartitions(t *testing.T) {
 
 func TestDriverCrashMidPartitionIsRetried(t *testing.T) {
 	p := loadTree(t)
-	st := newState(p, ModeApply, "v1", nil)
+	st := newState(p, ModeApply, false, "v1", nil)
 	st.Partitions[0].Status = StatusComplete
 	st.Partitions[0].Attempts = []Attempt{{N: 1, HandedOff: []string{"/data/a", "/data/b", "/data/c"}}}
 	st.Partitions[1].Status = StatusRunning

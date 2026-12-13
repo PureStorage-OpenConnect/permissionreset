@@ -32,10 +32,16 @@ type State struct {
 	ManifestDigest string `json:"manifest_sha256"`
 	// Mode is "apply" or "validate". A state belongs to one: a validate that
 	// resumed an apply's state would report repairs as verified.
-	Mode        string              `json:"mode"`
-	ToolVersion string              `json:"tool_version"`
-	Identities  map[string]Identity `json:"identities,omitempty"`
-	Partitions  []PartState         `json:"partitions"`
+	Mode string `json:"mode"`
+	// OneFilesystem records the run's --one-filesystem, which changes what a
+	// completed partition means (other-filesystem children count as done
+	// unwalked when it is set). A state file written before this field existed
+	// decodes as false, which is the legacy meaning (flag off): such a state
+	// still resumes with the flag off and is refused with it on.
+	OneFilesystem bool                `json:"one_filesystem,omitempty"`
+	ToolVersion   string              `json:"tool_version"`
+	Identities    map[string]Identity `json:"identities,omitempty"`
+	Partitions    []PartState         `json:"partitions"`
 }
 
 // PartState is one partition's progress.
@@ -112,10 +118,10 @@ func (s *State) part(name string) *PartState {
 	return nil
 }
 
-func newState(p *Plan, mode, toolVersion string, ids map[string]Identity) *State {
+func newState(p *Plan, mode string, oneFilesystem bool, toolVersion string, ids map[string]Identity) *State {
 	s := &State{
 		Version: stateVersion, ManifestDigest: p.Digest, Mode: mode,
-		ToolVersion: toolVersion, Identities: ids,
+		OneFilesystem: oneFilesystem, ToolVersion: toolVersion, Identities: ids,
 	}
 	for _, j := range p.Jobs {
 		s.Partitions = append(s.Partitions, PartState{Name: j.Name, Root: j.Root, Status: StatusPending})
