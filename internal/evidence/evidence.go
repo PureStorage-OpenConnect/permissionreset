@@ -167,6 +167,25 @@ type Sink struct {
 	recordBytes int64
 	shards      []Shard
 	cur         *shard
+	// dirDirty says a shard has been created since the evidence directory
+	// was last fsynced, so its name is not yet known durable. syncDir clears
+	// it. See dirSyncFn.
+	dirDirty bool
+}
+
+// dirSyncFn fsyncs the evidence directory so a newly created shard's name
+// survives a power loss. fsync of a file persists its bytes but not the
+// directory entry that names it: a checkpoint on other storage could keep the
+// completions a barrier acknowledged while the shard file's name disappears.
+// A var so tests can count and order the syncs; the directory is always the
+// real one, even when Options.Create hands back a fake file.
+var dirSyncFn = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // Open creates dir (it must not already hold a manifest) and starts the writer.
@@ -320,6 +339,25 @@ func (s *Sink) syncCurrent() error {
 		s.dropCurrent()
 		return s.Err()
 	}
+	if err := s.syncDir(); err != nil {
+		s.fail(err)
+		s.dropCurrent()
+		return s.Err()
+	}
+	return nil
+}
+
+// syncDir fsyncs the evidence directory once if a shard was created since the
+// last sync, clearing the dirty flag only when the sync succeeded so a failure
+// is retried by the next barrier or shard close. Writer goroutine only.
+func (s *Sink) syncDir() error {
+	if !s.dirDirty {
+		return nil
+	}
+	if err := dirSyncFn(s.opts.Dir); err != nil {
+		return fmt.Errorf("evidence: sync directory: %w", err)
+	}
+	s.dirDirty = false
 	return nil
 }
 
@@ -426,6 +464,7 @@ func (s *Sink) openShard() error {
 	if err != nil {
 		return fmt.Errorf("evidence: create shard %s: %w", name, err)
 	}
+	s.dirDirty = true
 	sh := &shard{name: name, file: f, sum: sha256.New()}
 	sh.counted = &countingWriter{w: io.MultiWriter(f, sh.sum)}
 	var w io.Writer = sh.counted
@@ -450,6 +489,12 @@ func (s *Sink) closeShard() error {
 	}
 	if err := sh.file.Sync(); err != nil {
 		return fmt.Errorf("evidence: sync %s: %w", sh.name, err)
+	}
+	// The manifest is this shard's acknowledgment, and a manifest that lists
+	// a name the directory has not durably gained is a lie on other storage:
+	// make the entry durable before the bytes are called kept.
+	if err := s.syncDir(); err != nil {
+		return err
 	}
 	if err := sh.file.Close(); err != nil {
 		s.cur = nil // already closed; dropCurrent must not close it again

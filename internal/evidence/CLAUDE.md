@@ -44,6 +44,12 @@ with the pre-drain nil would let a checkpoint persist completions whose shard fs
 `SetBarrier` so a checkpoint never records a directory done before its evidence is durable
 (`internal/run/durability_test.go`).
 
+File fsync does not persist the directory entry that names a new shard, so the writer tracks
+`dirDirty` (set at every create, including rotations) and fsyncs the evidence directory (`dirSyncFn`,
+once per dirty batch) in `syncCurrent` and in `closeShard` — after the shard's bytes sync and before
+the barrier ack or the manifest. A directory fsync failure fails the sink like a shard fsync failure.
+`dirSyncFn` is an unexported var seam; the directory is real even when `Create` returns a fake file.
+
 ## Test seam
 
 `Options.Create` replaces the shard file opener; `internal/run` tests use it too.
