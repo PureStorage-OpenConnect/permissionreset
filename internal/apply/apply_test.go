@@ -2,6 +2,7 @@ package apply
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -78,6 +79,16 @@ type recordingTransport struct {
 	// and then assert on what the read-back actually contains, the way
 	// ProbePreflight's retention check does.
 	echoACLOnGet bool
+
+	// dacl-mode fields, for the applyNFSv4DACL tests: what GetDACL reports,
+	// what SetDACL was asked to write, and how often. Adding the DACL methods
+	// to this fake is safe for the attribute-12 tests: transport.DACLTransport
+	// is optional, so nothing in the attribute-12 path type-asserts for it.
+	daclGet      nfs4acl.DACL
+	daclGetErr   error
+	daclGetCalls int
+	daclSetCalls []nfs4acl.DACL
+	daclSetErr   error
 }
 
 func (r *recordingTransport) Root() (transport.Ref, error) { return transport.Ref{Path: "/"}, nil }
@@ -128,6 +139,28 @@ func (r *recordingTransport) GetACLBatch(refs []transport.Ref) ([][]byte, error)
 		out[i] = acl
 	}
 	return out, nil
+}
+
+// SupportsDACL reports the fake's fixed answer. It is part of the optional
+// transport.DACLTransport interface, so the attribute-12 tests never reach it.
+func (r *recordingTransport) SupportsDACL(context.Context) (bool, error) { return true, nil }
+
+func (r *recordingTransport) GetDACL(transport.Ref) (nfs4acl.DACL, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.daclGetCalls++
+	return r.daclGet, r.daclGetErr
+}
+
+func (r *recordingTransport) SetDACL(ref transport.Ref, d nfs4acl.DACL) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.daclSetErr != nil {
+		return r.daclSetErr
+	}
+	aces := append([]nfs4acl.ACE(nil), d.ACEs...)
+	r.daclSetCalls = append(r.daclSetCalls, nfs4acl.DACL{Flags: d.Flags, ACEs: aces})
+	return nil
 }
 
 func (r *recordingTransport) Chmod(ref transport.Ref, mode uint32) error {

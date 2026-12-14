@@ -99,3 +99,11 @@ from a missing or failed read to a SetACL call.
   `keepAllowDeny` helper anymore; one split/join implementation means the probe's prediction of
   what `applyKeepDACL` will do (`attemptsWrite` in `ProbePreflight`) and what it actually does agree
   by construction.
+
+## dacl mode (Options.DACLMode, stage 2a)
+
+- `applyNFSv4DACL` (dispatched from ProcessPath when opts.DACLMode) writes the NFSv4.1 dacl attribute via `transport.DACLTransport`: rule acl: list as the ACE array, dacl_flags: (or the object's current flags word, read first) as the flags word
+- No fallback to attribute 12 anywhere: non-DACLTransport => refusal; ErrDACLNotSupported passes through wrapped
+- sacl: in any form is refused (mode writes only the DACL); no folded directory write in this mode (attribute-12 mechanism; run layer is stage 2b)
+- Failed before-read (needed for the flags word or --compare) blocks the write; `--compare` skips on nfs4acl.DACLEqual (flags word exactly + ordered ACEs, identity-aware); dry run reads and writes nothing, logs "WOULD: setdacl <path>"
+- With DACLMode off, the attribute-12 paths are byte-identical to before — the new Option touches nothing else

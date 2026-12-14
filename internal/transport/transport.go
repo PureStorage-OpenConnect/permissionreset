@@ -7,6 +7,12 @@
 // previously lived in internal/apply and internal/nfs4acl, not a reimplementation.
 package transport
 
+import (
+	"context"
+
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs4acl"
+)
+
 // Ref identifies an object to the transport.
 //
 // Path is always set. It is not redundant with FH: it drives spec matching,
@@ -117,6 +123,30 @@ type InoLister interface {
 // handed on, and a retry would hand them on twice).
 type DirBatcher interface {
 	ReadDirBatches(ref Ref, n int, fn func([]Dirent) error) (delivered bool, err error)
+}
+
+// DACLTransport is the optional ability to read and write the NFSv4.1 dacl
+// attribute (RFC 8881 attribute 58) as structured nfs4acl.DACL values.
+//
+// It is deliberately NOT part of Transport: the kernel transport goes through
+// setxattr on the system.nfs4_acl attribute, which carries attribute 12 and
+// has no way to express the dacl attribute's flags word, so it cannot
+// implement these methods honestly. A caller that needs the dacl attribute
+// type-asserts this interface and refuses objects whose transport lacks it
+// rather than falling back to attribute 12, which would lose exactly the flag
+// information this interface exists to carry.
+type DACLTransport interface {
+	// SupportsDACL reports whether the server behind this transport offers
+	// the NFSv4.1 dacl attribute. A false return carries an error explaining
+	// why.
+	SupportsDACL(ctx context.Context) (bool, error)
+
+	// GetDACL reads one object's dacl attribute, decoded.
+	GetDACL(Ref) (nfs4acl.DACL, error)
+
+	// SetDACL writes one object's dacl attribute: the flags word and the
+	// ordered ACE list, exactly as given.
+	SetDACL(Ref, nfs4acl.DACL) error
 }
 
 // Transport is the complete set of filesystem operations permissionreset performs.

@@ -12,6 +12,11 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
+// Compile-time assertion that the userspace client satisfies the optional
+// dacl-attribute transport interface. The kernel transport does not implement
+// it, which is why it is not part of transport.Transport itself.
+var _ transport.DACLTransport = (*Client)(nil)
+
 // ErrDACLNotSupported is returned when the server does not offer the NFSv4.1
 // dacl attribute (RFC 8881 attribute 58), whether because FATTR4_SUPPORTED_ATTRS
 // lacks the bit or because the server answered a SETATTR or GETATTR of the

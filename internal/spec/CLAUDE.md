@@ -82,3 +82,11 @@ guard and is never reported by `MissingSACL`.
 - `EncodedACL()` fallback encode is deliberately uncached — avoids lock overhead on the hot path for Load-built specs.
 - `KnownFields(true)` rejects unknown YAML keys, catching typos before traversal.
 - `validatePerms` prints NOTE to stderr for owner/group fields (side effect during validation).
+
+## dacl_flags (dacl mode, stage 2a)
+
+- `RulePerms.DaclFlags *[]string` (yaml `dacl_flags:`, same level as acl:/sacl:) — presence-sensitive like Sacl: key absent = keep the object's current flags word; `[]` = explicit clear of all three flags
+- Names: auto_inherit, protected, defaulted (nfs4acl.ACL4Flag*); unknown names, duplicates, missing acl:, and non-nfsv4 protocols are all refused in validatePerms
+- `(*RulePerms).DACLFlags() (flags uint32, set bool)` is the accessor; `Spec.UsesDACLFlags()` tells run whether a spec is dacl-mode-only (stage 2b wires the refusal)
+- Never reuse the `dacl:` key — that one is the SMB rule's ACE list
+- `RulePerms.aclACEs` / `ACLACEs()` mirror saclACEs/SaclACEs: parsed once in validatePerms, so the dacl apply path never re-parses per object
