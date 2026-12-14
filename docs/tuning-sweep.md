@@ -123,6 +123,16 @@ four copies an aborted run leaves behind. `--force` sweeps a tree `permissionres
 generated: it downgrades those refusals to warnings and authorizes a read-only local entry count
 when no usable manifest count exists. It never authorizes generation, replacement or removal.
 
+"Read-only" here means the tree's lifecycle: reuse and `--force` never remove, replace, or generate
+files. It does not mean the trials themselves are read-only. Each trial runs the real repair path
+against the tree, so it **rewrites the ACLs** of the objects it touches. Point the sweeper at a tree
+that is also shared over SMB and an `nfsv4` trial will do what any `permissionreset` apply does there:
+write the NFSv4 ACL attribute, which leaves each object it writes protected from inheritance, breaking
+the Windows inheritance link (`docs/limitations.md`). Sweep deliberately prints no apply NOTE about
+this — its usual target is a throwaway scratch tree it generated itself, where the link is nobody's
+concern — so the silence is not a claim that the writes are harmless. Sweep a scratch tree meant only
+for tuning, or one you are content to re-inherit afterward; do not tune against a live SMB share's data.
+
 A reused or forced tree is never calibrated, so nothing knows how long a trial over it lasts until
 one has run. The 10-second floor is therefore enforced *after* the opening baseline, and a tree too
 small to carry signal is refused without modification. The same refusal applies to an explicit

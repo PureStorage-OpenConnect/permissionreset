@@ -16,6 +16,12 @@ import (
 // --sacl.
 const nfsv4ApplySpec = "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCy\"\n"
 
+// applyNoteFirstSentence is the exact opening sentence of the apply NOTE, typed
+// here rather than reused from applyInheritanceNote. Counting this pins the
+// words an operator reads; counting the production constant would move with any
+// silent reword and prove nothing about what the run actually said.
+const applyNoteFirstSentence = "NOTE: this tool writes the NFSv4 acl attribute, which does not keep the Windows inheritance link."
+
 // passPreflight replaces runPreflight with a stub that passes, for a test
 // that must reach the code past a passing preflight -- the walk, and the
 // apply NOTE just before it. A real preflight cannot pass offline: the
@@ -52,7 +58,7 @@ func runForNote(t *testing.T, cfg Config, specBody string) (string, error) {
 func TestApplyPrintsTheInheritanceNoteOnce(t *testing.T) {
 	passPreflight(t)
 	stderr, _ := runForNote(t, Config{Apply: true}, nfsv4ApplySpec)
-	if got := strings.Count(stderr, applyInheritanceNote); got != 1 {
+	if got := strings.Count(stderr, applyNoteFirstSentence); got != 1 {
 		t.Errorf("stderr carries the inheritance NOTE %d times, want 1\n%s", got, stderr)
 	}
 }
@@ -76,7 +82,7 @@ func TestInheritanceNoteNotPrintedForDryRunValidateOrPosix(t *testing.T) {
 	} {
 		passPreflight(t)
 		stderr, err := runForNote(t, tc.cfg, tc.spec)
-		if got := strings.Count(stderr, applyInheritanceNote); got != 0 {
+		if got := strings.Count(stderr, applyNoteFirstSentence); got != 0 {
 			t.Errorf("%s: stderr carries the inheritance NOTE %d times, want 0\n%s", name, got, stderr)
 		}
 		if name == "posix apply" && err != nil {
@@ -110,26 +116,27 @@ func TestInheritanceNoteNotPrintedWhenRunRefusesBeforeWriting(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: Run succeeded, want a refusal before any write\n%s", name, stderr)
 		}
-		if got := strings.Count(stderr, applyInheritanceNote); got != 0 {
+		if got := strings.Count(stderr, applyNoteFirstSentence); got != 0 {
 			t.Errorf("%s: refused run carries the inheritance NOTE %d times, want 0\n%s", name, got, stderr)
 		}
 	}
 }
 
-// TestInheritanceNotedFlagPrintsOnceAcrossRuns: the flag --partitions and
-// sweep share across the Runs of one invocation. First Run wins the CAS and
-// prints; the second finds it set and stays quiet. A nil flag (the single
-// Run of an ordinary invocation) prints every time, which
-// TestApplyPrintsTheInheritanceNoteOnce already shows.
+// TestInheritanceNotedFlagPrintsOnceAcrossRuns: the flag --partitions shares
+// across the Runs of one invocation. First Run wins the CAS and prints; the
+// second finds it set and stays quiet. A nil flag (the single Run of an
+// ordinary invocation) prints every time, which
+// TestApplyPrintsTheInheritanceNoteOnce already shows. (Sweep does not use
+// this flag: it suppresses the NOTE outright via NoInheritanceNote.)
 func TestInheritanceNotedFlagPrintsOnceAcrossRuns(t *testing.T) {
 	passPreflight(t)
 	noted := new(atomic.Bool)
 	first, _ := runForNote(t, Config{Apply: true, InheritanceNoted: noted}, nfsv4ApplySpec)
-	if got := strings.Count(first, applyInheritanceNote); got != 1 {
+	if got := strings.Count(first, applyNoteFirstSentence); got != 1 {
 		t.Fatalf("first run carries the NOTE %d times, want 1\n%s", got, first)
 	}
 	second, _ := runForNote(t, Config{Apply: true, InheritanceNoted: noted}, nfsv4ApplySpec)
-	if got := strings.Count(second, applyInheritanceNote); got != 0 {
+	if got := strings.Count(second, applyNoteFirstSentence); got != 0 {
 		t.Errorf("second run of the same invocation carries the NOTE %d times, want 0\n%s", got, second)
 	}
 }
@@ -142,11 +149,11 @@ func TestInheritanceNotedFlagPrintsOnceAcrossRuns(t *testing.T) {
 func TestNoInheritanceNoteFlagStopsTheNote(t *testing.T) {
 	passPreflight(t)
 	stderr, _ := runForNote(t, Config{Apply: true, NoInheritanceNote: true}, nfsv4ApplySpec)
-	if got := strings.Count(stderr, applyInheritanceNote); got != 0 {
+	if got := strings.Count(stderr, applyNoteFirstSentence); got != 0 {
 		t.Errorf("NoInheritanceNote apply carries the NOTE %d times, want 0\n%s", got, stderr)
 	}
 	control, _ := runForNote(t, Config{Apply: true}, nfsv4ApplySpec)
-	if got := strings.Count(control, applyInheritanceNote); got != 1 {
+	if got := strings.Count(control, applyNoteFirstSentence); got != 1 {
 		t.Errorf("control apply (no flag) carries the NOTE %d times, want 1\n%s", got, control)
 	}
 }

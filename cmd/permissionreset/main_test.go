@@ -2034,13 +2034,14 @@ func assertGatedSetMatches(t *testing.T, gated map[string]bool) {
 }
 
 // TestNoInheritanceNoteFlagReachesTheConfig: --no-inheritance-note must land in
-// run.Config.NoInheritanceNote on the ordinary single-TARGET path, and an apply
-// that reaches it says nothing about inheritance. runCommand is replaced with a
-// stand-in that mirrors the NOTE print run.Run makes from the config, so the
-// silence here is the flag's doing: drop the mapping in buildConfig and the
-// stand-in prints the NOTE and this test fails. The control run, same command
-// line minus the flag, prints it once. --restore-from keeps its own NOTE and is
-// unaffected; the flag is not listed in restoreConflicts and is ignored there.
+// run.Config.NoInheritanceNote on the ordinary single-TARGET path. Real CLI flag
+// parsing runs (runWithFlagSet through buildConfig); runCommand is a stand-in
+// that only reports the bit it received. Drop the mapping in buildConfig and the
+// flagged case reports false here. This asserts the wiring only; that a config
+// carrying the bit makes a real run.Run stay silent is pinned by internal/run's
+// TestNoInheritanceNoteFlagStopsTheNote, which drives the actual NOTE print.
+// --restore-from keeps its own NOTE and is unaffected: the flag is not listed in
+// restoreConflicts and is ignored there.
 func TestNoInheritanceNoteFlagReachesTheConfig(t *testing.T) {
 	requireKernelTransport(t)
 	old := runCommand
@@ -2058,12 +2059,6 @@ func TestNoInheritanceNoteFlagReachesTheConfig(t *testing.T) {
 			var sawConfig, carried bool
 			runCommand = func(ctx context.Context, cfg runpkg.Config, o io.Writer) (runpkg.Result, error) {
 				sawConfig, carried = true, cfg.NoInheritanceNote
-				// Mirror the NOTE print run.Run makes from the config, the
-				// NoInheritanceNote term included.
-				if cfg.Apply && !cfg.DryRun && !cfg.Validate && !cfg.NoInheritanceNote &&
-					cfg.Spec != nil && cfg.Spec.Protocol == "nfsv4" {
-					fmt.Fprintln(cfg.ErrOut, runpkg.ApplyInheritanceNote)
-				}
 				return runpkg.Result{}, nil
 			}
 			var out, errOut bytes.Buffer
@@ -2077,13 +2072,6 @@ func TestNoInheritanceNoteFlagReachesTheConfig(t *testing.T) {
 			}
 			if carried != tc.want {
 				t.Errorf("run.Config.NoInheritanceNote = %v, want %v", carried, tc.want)
-			}
-			wantPrints := 0
-			if !tc.want {
-				wantPrints = 1
-			}
-			if got := strings.Count(errOut.String(), runpkg.ApplyInheritanceNote); got != wantPrints {
-				t.Errorf("stderr carries the inheritance NOTE %d times, want %d\n%s", got, wantPrints, errOut.String())
 			}
 		})
 	}

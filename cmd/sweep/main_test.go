@@ -17,6 +17,7 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/cmdflags/cmdflagstest"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/platform"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/stats"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/treegen"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/tuning"
 )
@@ -50,13 +51,6 @@ type scriptedRunner struct {
 	failOnCall map[int]error
 	forbid     bool
 
-	// noteOn makes the double reproduce run.Run's apply inheritance NOTE from
-	// the config it was built with, writing to cfg.ErrOut exactly as Run would.
-	// TestSweepPrintsNoInheritanceNote sets it to show the NOTE never appears:
-	// baseConfig suppresses it (Config.NoInheritanceNote), so the faithful
-	// condition stays false. Drop that suppression and the NOTE reappears here.
-	noteOn bool
-
 	// cfg is the run.Config execute built for this runner. Recorded because the
 	// configuration is the whole point of the trial adapter: a sweep of the wrong
 	// root, or of a config that is not the real repair path, measures nothing an
@@ -79,18 +73,6 @@ func (r *scriptedRunner) Trial(ctx context.Context, params tuning.Params) (float
 	r.expectedHistory = append(r.expectedHistory, r.expectedPaths)
 	if r.onCall != nil {
 		r.onCall(r.calls)
-	}
-	// Reproduce run.Run's apply NOTE decision, so a sweep that failed to
-	// suppress it would print the NOTE here (see noteOn). A trial forces the
-	// real repair path -- trial.go sets Apply=true, DryRun=false, Validate=false
-	// -- so the decision uses those effective values, not the captured baseConfig
-	// (whose Apply is still false). The only thing that can silence it is
-	// baseConfig's Config.NoInheritanceNote.
-	if r.noteOn && !r.cfg.NoInheritanceNote &&
-		r.cfg.Spec != nil && r.cfg.Spec.Protocol == "nfsv4" &&
-		(r.cfg.InheritanceNoted == nil || r.cfg.InheritanceNoted.CompareAndSwap(false, true)) &&
-		r.cfg.ErrOut != nil {
-		fmt.Fprintln(r.cfg.ErrOut, run.ApplyInheritanceNote)
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -1265,31 +1247,52 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 	})
 }
 
-// TestSweepPrintsNoInheritanceNote: a sweep writes only the scratch trees it
-// generates, so the apply NOTE that warns about losing the Windows inheritance
-// link never belongs in its output. baseConfig suppresses it via
-// Config.NoInheritanceNote. The double reproduces run.Run's NOTE rule from the
-// config (scriptedRunner.noteOn), so this fails if that suppression is dropped:
-// with it, the faithful condition stays false and the NOTE text appears nowhere.
-func TestSweepPrintsNoInheritanceNote(t *testing.T) {
+// TestSweepTrialsHandRunTheSuppressingConfig: a sweep writes only the scratch
+// trees it generates, so the apply NOTE about losing the Windows inheritance
+// link must not print. This drives the real runTrialRunner (cmd/sweep/trial.go)
+// end to end and captures the run.Config each runner hands run.Run through the
+// runOnce seam -- the same path an operator's trials take -- rather than
+// restating run.Run's NOTE condition in a double. Trial forces Apply=true; the
+// NOTE is then silenced only because baseConfig set NoInheritanceNote and left
+// InheritanceNoted nil. Drop either and the captured config shows it. What a
+// real run.Run does with such a config (says nothing) is pinned in internal/run
+// by TestNoInheritanceNoteFlagStopsTheNote.
+func TestSweepTrialsHandRunTheSuppressingConfig(t *testing.T) {
 	var saved tuning.File
-	baseline := &scriptedRunner{t: t, name: "baseline", queue: []float64{100, 100}, noteOn: true}
-	trials := &scriptedRunner{t: t, name: "search", repeat: 180, noteOn: true}
-	deps := fixtureDeps(t, &saved, baseline, trials)
-	var out, errOut bytes.Buffer
-	if code := execute(context.Background(), validArgs(t), deps, &out, &errOut); code != 0 {
-		t.Fatalf("execute = %d; stderr = %q", code, errOut.String())
+	deps := fixtureDeps(t, &saved)
+	deps.newRunner = newRunTrialRunner
+
+	// Capture every config a real runner passes to run.Run. The stub returns a
+	// complete, successful run so the runner records a rate and the search
+	// proceeds past each candidate; the slow rate keeps the duration floor from
+	// asking to grow the tree.
+	var captured []run.Config
+	prev := runOnce
+	runOnce = func(_ context.Context, cfg run.Config, _ io.Writer) (run.Result, error) {
+		captured = append(captured, cfg)
+		return run.Result{Elapsed: time.Minute, Stats: stats.Snapshot{Applied: fixtureTrialFiles}}, nil
 	}
-	for _, r := range []*scriptedRunner{baseline, trials} {
-		if !r.configured {
-			t.Fatalf("%s runner was never configured", r.name)
-		}
-		if !r.cfg.NoInheritanceNote {
-			t.Errorf("%s baseConfig has NoInheritanceNote = false, want true: sweep must suppress the apply NOTE", r.name)
-		}
+	t.Cleanup(func() { runOnce = prev })
+
+	if code := execute(context.Background(), validArgs(t), deps, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("execute = %d, want 0", code)
 	}
-	if combined := out.String() + errOut.String(); strings.Contains(combined, run.ApplyInheritanceNote) {
-		t.Errorf("sweep output carries the apply inheritance NOTE:\n%s", combined)
+	// Both runners reach run.Run: the opening/closing baseline (one) and the
+	// search's candidate trials (the other), so >= 2 captures means the configs
+	// checked below came off both runners, not one.
+	if len(captured) < 2 {
+		t.Fatalf("captured %d run.Configs, want >= 2 (a baseline run and a search trial)", len(captured))
+	}
+	for i, cfg := range captured {
+		if !cfg.Apply {
+			t.Errorf("config %d: Apply = false, want true: a trial forces the real repair path", i)
+		}
+		if !cfg.NoInheritanceNote {
+			t.Errorf("config %d: NoInheritanceNote = false, want true: a sweep must suppress the apply NOTE", i)
+		}
+		if cfg.InheritanceNoted != nil {
+			t.Errorf("config %d: InheritanceNoted is non-nil, want nil: sweep suppresses the NOTE outright, not once per sweep", i)
+		}
 	}
 }
 
