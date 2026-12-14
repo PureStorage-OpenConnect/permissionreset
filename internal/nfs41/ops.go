@@ -14,15 +14,17 @@ import (
 // NFSv4 attribute numbers. Aliased from the generated XDR, which declares them
 // as FATTR4_* constants; do not hand-write the numbers.
 const (
-	fattr4Type        = uint32(xdr.FATTR4_TYPE)        // 1
-	fattr4Size        = uint32(xdr.FATTR4_SIZE)        // 4
-	fattr4FSID        = uint32(xdr.FATTR4_FSID)        // 8
-	fattr4ACL         = uint32(xdr.FATTR4_ACL)         // 12
-	fattr4Filehandle  = uint32(xdr.FATTR4_FILEHANDLE)  // 19
-	fattr4MaxFileSize = uint32(xdr.FATTR4_MAXFILESIZE) // 27
-	fattr4Mode        = uint32(xdr.FATTR4_MODE)        // 33
-	fattr4Owner       = uint32(xdr.FATTR4_OWNER)       // 36
-	fattr4OwnerGroup  = uint32(xdr.FATTR4_OWNER_GROUP) // 37
+	fattr4Type           = uint32(xdr.FATTR4_TYPE)            // 1
+	fattr4Size           = uint32(xdr.FATTR4_SIZE)            // 4
+	fattr4SupportedAttrs = uint32(xdr.FATTR4_SUPPORTED_ATTRS) // 0
+	fattr4FSID           = uint32(xdr.FATTR4_FSID)            // 8
+	fattr4ACL            = uint32(xdr.FATTR4_ACL)             // 12
+	fattr4Filehandle     = uint32(xdr.FATTR4_FILEHANDLE)      // 19
+	fattr4DACL           = uint32(xdr.FATTR4_DACL)            // 58
+	fattr4MaxFileSize    = uint32(xdr.FATTR4_MAXFILESIZE)     // 27
+	fattr4Mode           = uint32(xdr.FATTR4_MODE)            // 33
+	fattr4Owner          = uint32(xdr.FATTR4_OWNER)           // 36
+	fattr4OwnerGroup     = uint32(xdr.FATTR4_OWNER_GROUP)     // 37
 )
 
 const nfsMinorVersion = uint32(1)
@@ -195,6 +197,18 @@ func OpSetAttr(bits []uint32, values [][]byte) xdr.Nfs_argop4 {
 // opaque wrapper.
 func OpSetACL(acl []byte) xdr.Nfs_argop4 {
 	return OpSetAttr([]uint32{fattr4ACL}, [][]byte{acl})
+}
+
+// OpSetDACL sets FATTR4_DACL (RFC 8881 attribute 58) using the anonymous
+// stateid. It is OpSetACL for the dacl attribute: same stateid handling, same
+// single-value fattr4 shape.
+//
+// dacl is already the complete XDR encoding of nfsacl41 — the aclflag4 word
+// followed by the count-prefixed ACE array, as nfs4acl.EncodeDACL produces. It
+// is passed through byte-for-byte; marshaling xdr.Fattr4 supplies the single
+// outer attrlist4 opaque wrapper.
+func OpSetDACL(dacl []byte) xdr.Nfs_argop4 {
+	return OpSetAttr([]uint32{fattr4DACL}, [][]byte{dacl})
 }
 
 // OpCreateDir creates a directory relative to the current filehandle with
@@ -434,6 +448,9 @@ func encodedAttributeLength(attr uint32, b []byte) (int, error) {
 	case uint32(xdr.FATTR4_ACL):
 		return encodedACLLength(attr, b)
 
+	case uint32(xdr.FATTR4_DACL):
+		return encodedDACLLength(attr, b)
+
 	case uint32(xdr.FATTR4_TIME_ACCESS_SET),
 		uint32(xdr.FATTR4_TIME_MODIFY_SET):
 		return encodedSettimeLength(attr, b)
@@ -484,6 +501,30 @@ func encodedACLLength(attr uint32, b []byte) (int, error) {
 	}
 	count := binary.BigEndian.Uint32(b[:4])
 	off := 4
+	for i := uint32(0); i < count; i++ {
+		if len(b)-off < 16 {
+			return 0, fmt.Errorf("nfs41: attribute %d ACE %d is truncated", attr, i)
+		}
+		whoLen := uint64(binary.BigEndian.Uint32(b[off+12 : off+16]))
+		aceLen := uint64(16) + whoLen + xdrPadding(whoLen)
+		if aceLen > uint64(len(b)-off) {
+			return 0, fmt.Errorf("nfs41: attribute %d ACE %d is truncated", attr, i)
+		}
+		off += int(aceLen)
+	}
+	return off, nil
+}
+
+// encodedDACLLength measures a FATTR4_DACL value: an aclflag4 word, then the
+// same count-prefixed ACE array FATTR4_ACL carries. It walks the ACEs exactly
+// as encodedACLLength does, from offset 4 instead of 0; an attrlist4 shorter
+// than the flags word is truncated outright.
+func encodedDACLLength(attr uint32, b []byte) (int, error) {
+	if len(b) < 4 {
+		return 0, fmt.Errorf("nfs41: attribute %d is truncated before its aclflag4 word", attr)
+	}
+	count := binary.BigEndian.Uint32(b[4:8])
+	off := 8
 	for i := uint32(0); i < count; i++ {
 		if len(b)-off < 16 {
 			return 0, fmt.Errorf("nfs41: attribute %d ACE %d is truncated", attr, i)

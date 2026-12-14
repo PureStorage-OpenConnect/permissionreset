@@ -170,3 +170,23 @@ overrides both. Platform recorded as `PlatformFlashBlade` or `PlatformFlashArray
 - `"." / ".."` entries from READDIR are skipped before cookie bookkeeping —
   os.ReadDir never returns them, so kernel path is structurally immune.
 - `fhCache` must not be seeded by READDIR (was the cause of O(tree) memory).
+
+## The NFSv4.1 dacl attribute (stage 1, #137)
+
+- `dacl.go`: `Client.GetDACL` / `Client.SetDACL` (attribute 58, same
+  anonymous-stateid handling as GetACL/SetACL) and `Client.SupportsDACL(ctx)`,
+  which reads FATTR4_SUPPORTED_ATTRS (attr 0) once, caches it in
+  `Client.daclCap`, and tests bit 58 — never ACLSUPPORT. No batch read, no
+  folded-directory write in this stage.
+- `OpSetDACL` mirrors `OpSetACL`; the value is a complete nfsacl41 encoding
+  (`nfs4acl.EncodeDACL` output: flags word then the ACE array).
+- A server without bit 58 yields `ErrDACLNotSupported` (errors.go) with zero
+  SETATTRs sent; NFS4ERR_ATTRNOTSUPP on a GETATTR/SETATTR of 58 maps to the
+  same error. There is no fallback to attribute 12, ever.
+- Both decoders know attr 58: the reference decoder via
+  `encodedDACLLength` in `ops.go` (flags word, then the ACE walk), the fast
+  decoder via a `fattr4DACL` case in `fastdecode.go` (skip 4, then
+  `skipACEs`). Parity test: `TestFastDecodeSkipsDACLAttribute`.
+- `FATTR4_DACL = 58` lives in the xdr package; because goxdr was unreachable
+  offline, the constant was hand-applied to `xdr_generated.go` as well as
+  `nfs4.x` — see `internal/nfs41/xdr/PROVENANCE.md`, modification 2b.

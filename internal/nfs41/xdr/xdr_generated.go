@@ -823,6 +823,15 @@ const FATTR4_TIME_MODIFY_SET = 54
 
 const FATTR4_MOUNTED_ON_FILEID = 55
 
+/*
+ * Everpure addition. The upstream .x stops the recommended attributes at 55;
+ * RFC 5661 section 5.2 numbers the DACL attribute 58 (bitmap4 word 1, bit 26).
+ * Only the constant is needed: the client encodes and decodes the nfsacl41
+ * value (aclflag4 followed by the same ACE array as FATTR4_ACL) itself, and no
+ * SACL (59) writing is done.
+ */
+const FATTR4_DACL = 58
+
 type Attrlist4 = []byte
 
 /*

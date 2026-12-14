@@ -317,6 +317,11 @@ type Client struct {
 
 	retry RetryPolicy
 
+	// daclMu guards daclCap, the once-read FATTR4_SUPPORTED_ATTRS answer
+	// SupportsDACL caches. See dacl.go.
+	daclMu  sync.Mutex
+	daclCap *daclCapability
+
 	closeOnce sync.Once
 	closeDone chan struct{}
 	closeErr  error

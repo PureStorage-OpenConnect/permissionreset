@@ -99,6 +99,10 @@ type fakeEntry struct {
 	// ACL is the complete XDR encoding of fattr4_acl, as OpSetACL takes and
 	// ACLFor returns. Nil means "no ACL set yet", reported as an empty ACL.
 	ACL []byte
+	// DACL is the complete XDR encoding of FATTR4_DACL (nfsacl41: aclflag4 word
+	// then the ACE array), as OpSetDACL takes and DACLFor returns. Nil means
+	// "no DACL set yet", reported as flags 0 with an empty ACE array.
+	DACL []byte
 	// Size is reported as FATTR4_SIZE.
 	Size uint64
 
@@ -174,6 +178,15 @@ func withRequiredBackChannelAttrs() fakeOpt {
 // not happen.
 func withSilentSetAttr(attr uint32) fakeOpt {
 	return func(s *fakeServer) { s.silentSetAttrs = append(s.silentSetAttrs, attr) }
+}
+
+// withDACLDisabled makes the fake a server without the NFSv4.1 dacl
+// capability: FATTR4_SUPPORTED_ATTRS comes back without bit 58, a GETATTR
+// asking for the attribute is refused with NFS4ERR_ATTRNOTSUPP, and a SETATTR
+// writing it is refused the same way. The default fake offers the attribute,
+// which is the shape the DACL tests need.
+func withDACLDisabled() fakeOpt {
+	return func(s *fakeServer) { s.daclEnabled = false }
 }
 
 // withImplID makes the fake return an eir_server_impl_id in its EXCHANGE_ID
@@ -320,6 +333,14 @@ type fakeServer struct {
 	// would still be accepted and the override would prove nothing.
 	fhOverridden map[string]bool
 	acls         map[string][]byte
+	// dacls records FATTR4_DACL values the same way acls records FATTR4_ACL
+	// ones: keyed by filehandle, seeded from fakeEntry.DACL, written by
+	// SETATTR, read by GETATTR and DACLFor.
+	dacls map[string][]byte
+	// daclEnabled models whether the server offers the NFSv4.1 dacl attribute.
+	// It defaults to TRUE so the DACL tests have a capable server; withDACLDisabled
+	// opts out for the refusal tests.
+	daclEnabled bool
 	// modes records FATTR4_MODE writes, so a SETATTR of mode is observable
 	// through GETATTR rather than silently dropped.
 	modes map[string]uint32
@@ -442,6 +463,8 @@ func startFakeServer(t *testing.T, opts ...fakeOpt) *fakeServer {
 		byFH:             make(map[string]fhTarget),
 		fhOverridden:     make(map[string]bool),
 		acls:             make(map[string][]byte),
+		dacls:            make(map[string][]byte),
+		daclEnabled:      true,
 		modes:            make(map[string]uint32),
 		conns:            make(map[int]*fakeConn),
 		perConn:          make(map[int]int),
@@ -945,6 +968,9 @@ func (s *fakeServer) AddTree(t map[string][]fakeEntry) {
 			if e.ACL != nil {
 				s.acls[fh] = bytes.Clone(e.ACL)
 			}
+			if e.DACL != nil {
+				s.dacls[fh] = bytes.Clone(e.DACL)
+			}
 			if e.IsDir {
 				if _, ok := s.tree[p]; !ok {
 					s.tree[p] = nil
@@ -972,6 +998,20 @@ func (s *fakeServer) ACLFor(fh string) []byte {
 		return nil
 	}
 	return bytes.Clone(acl)
+}
+
+// DACLFor returns the FATTR4_DACL value last stored for fh, or nil. Nil with
+// daclEnabled true means "the object carries no DACL yet": GETATTR answers
+// with flags 0 and an empty ACE array, mirroring a server that accepted a
+// dacl write of zero ACEs rather than one that never heard of the attribute.
+func (s *fakeServer) DACLFor(fh string) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dacl, ok := s.dacls[fh]
+	if !ok {
+		return nil
+	}
+	return bytes.Clone(dacl)
 }
 
 // CallCount reports how many times op was attempted. It counts attempts, not
@@ -1165,6 +1205,16 @@ func clearBitmapBits(bitmap []uint32, drop map[uint32]bool) []uint32 {
 		}
 	}
 	return out
+}
+
+// bitmapRequestsBit reports whether a GETATTR attr_request bitmap names attr.
+// It is the same word/bit unpacking attrsFor does to decide what to answer,
+// kept separate because the one caller that must reject rather than answer --
+// a GETATTR of an attribute the fake has disabled -- needs the test before any
+// value could be built.
+func bitmapRequestsBit(bitmap []uint32, attr uint32) bool {
+	word := int(attr / 32)
+	return word < len(bitmap) && bitmap[word]&(uint32(1)<<(attr%32)) != 0
 }
 
 // ChangeVerifierAfter changes the cookie verifier after n READDIR replies, so
@@ -1593,6 +1643,11 @@ func (s *fakeServer) runOp(opnum uint32, d *wireDecoder, st *compoundState) (xdr
 		args.XdrMarshal(xdr.XdrIn{In: &decoderReader{d: d}}, "")
 		if !st.haveFH {
 			return errResult(opnum, errNoFilehandle), errNoFilehandle
+		}
+		if !s.daclEnabled && bitmapRequestsBit(args.Attr_request, fattr4DACL) {
+			// What a server without the attribute answers: the whole GETATTR
+			// fails, because it cannot produce the one value it was asked for.
+			return errResult(opnum, errAttrNotSupp), errAttrNotSupp
 		}
 		r := xdr.Nfs_resop4{Resop: xdr.OP_GETATTR}
 		r.Opgetattr().Status = xdr.NFS4_OK
@@ -2245,6 +2300,8 @@ func (s *fakeServer) attrsFor(fh string, request []uint32) xdr.Fattr4 {
 
 	s.mu.Lock()
 	acl := s.acls[fh]
+	dacl, haveDACL := s.dacls[fh]
+	daclEnabled := s.daclEnabled
 	mode, haveMode := s.modes[fh]
 	maxFileSize := s.maxFileSize
 	s.mu.Unlock()
@@ -2296,6 +2353,25 @@ func (s *fakeServer) attrsFor(fh string, request []uint32) xdr.Fattr4 {
 	}
 	add(fattr4FSID, append(be64(fsidMajor), be64(fsidMinor)...))
 	add(fattr4ACL, aclValue(acl))
+	// A bitmap4 of two words: this fake's answer to FATTR4_SUPPORTED_ATTRS.
+	// Word 1 carries bit 26 (attribute 58) only when the fake offers the dacl
+	// attribute; SUPPORTED_ATTRS itself is mandatory, so it is offered either
+	// way. Only the DACL bit is named because it is the only capability
+	// anything in this package asks the fake about; a test that needs another
+	// bit named extends this word pair.
+	daclBit := uint32(0)
+	if daclEnabled {
+		daclBit = 1 << (fattr4DACL - 32)
+	}
+	supportedAttrs := append(be32(2), append(be32(0), be32(daclBit)...)...)
+	add(fattr4SupportedAttrs, supportedAttrs)
+	if daclEnabled {
+		// No DACL stored yet still has a well-formed answer: flags 0, no ACEs.
+		if !haveDACL {
+			dacl = append(be32(0), be32(0)...)
+		}
+		add(fattr4DACL, dacl)
+	}
 	add(fattr4Filehandle, xdrOpaque([]byte(fh)))
 	add(fattr4MaxFileSize, be64(maxFileSize))
 	add(fattr4Mode, be32(mode))
@@ -2317,10 +2393,18 @@ func (s *fakeServer) setAttr(fh string, args xdr.SETATTR4args) (xdr.Nfs_resop4, 
 
 	var set []uint32
 	s.mu.Lock()
+	daclEnabled := s.daclEnabled
 	for attr, value := range decoded {
 		switch attr {
 		case fattr4ACL:
 			s.acls[fh] = bytes.Clone(value)
+			set = append(set, attr)
+		case fattr4DACL:
+			if !daclEnabled {
+				s.mu.Unlock()
+				return errResult(uint32(xdr.OP_SETATTR), errAttrNotSupp), errAttrNotSupp
+			}
+			s.dacls[fh] = bytes.Clone(value)
 			set = append(set, attr)
 		case fattr4Mode:
 			if len(value) >= 4 {
