@@ -267,11 +267,17 @@ type Config struct {
 	// the applyInheritanceNote an nfsv4 apply prints: Run prints the NOTE
 	// only when the flag's CompareAndSwap(false, true) wins. A driver that
 	// runs several Run calls for one operator invocation -- the --partitions
-	// command, sweep -- hands every config the same new(atomic.Bool), so the
+	// command -- hands every config the same new(atomic.Bool), so the
 	// note is said once, at the first run that reaches its writes. Nil means
 	// print every time, which is right for the single Run of an ordinary
 	// invocation.
 	InheritanceNoted *atomic.Bool
+	// NoInheritanceNote is --no-inheritance-note. When true, Run never prints
+	// applyInheritanceNote: the operator says the target is not shared over
+	// SMB, where the lost inheritance link has no effect. Set by the CLI flag
+	// and unconditionally by sweep, whose trials write only scratch trees the
+	// sweep generates.
+	NoInheritanceNote bool
 	// RPCStats adds the write-path report to the summary: achieved gather
 	// depth, arrival rate, client CPU saturation, and the linger verdict. The
 	// counters it reads increment unconditionally, so the flag costs nothing at
@@ -506,7 +512,7 @@ func (w lockedWriter) Write(p []byte) (int, error) {
 // cannot see it. A documented limit, not a refusal (docs/limitations.md;
 // issue #137). The same limit ends --restore-from --apply's writes; that path
 // prints its own variant (restore.smbInheritanceNote).
-const applyInheritanceNote = "NOTE: an NFS ACL write cannot keep the Windows inheritance link. Each object this run writes is protected from inheritance over SMB, with its ACEs explicit: later changes to a parent folder do not reach it. This matters only where the target is also shared over SMB. To restore the link, reset inheritance on the affected objects from Windows (this replaces their explicit ACEs); see docs/limitations.md"
+const applyInheritanceNote = "NOTE: this tool writes the NFSv4 acl attribute, which does not keep the Windows inheritance link. Each object this run writes is protected from inheritance over SMB, with its ACEs explicit: later changes to a parent folder do not reach it. This matters only where the target is also shared over SMB. To restore the link, reset inheritance on the affected objects from Windows (this replaces their explicit ACEs); see docs/limitations.md"
 
 // ApplyInheritanceNote exposes applyInheritanceNote to test doubles that
 // stand in for Run -- the --partitions seam -- so the NOTE's text lives in
@@ -1012,10 +1018,12 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	// writes (high-id, DACL-flattening, traverse-lockout, identity, the
 	// preflight's proof and probe) and before the walk's first live write: a
 	// refused run wrote nothing, and its objects kept their links. A driver
-	// of several Runs in one invocation (the --partitions command, sweep)
-	// shares one InheritanceNoted flag, so the NOTE is said once, at the
-	// first run that reaches here.
-	if cfg.Apply && !cfg.DryRun && !cfg.Validate && cfg.Spec.Protocol == "nfsv4" &&
+	// of several Runs in one invocation (the --partitions command) shares one
+	// InheritanceNoted flag, so the NOTE is said once, at the first run that
+	// reaches here. NoInheritanceNote (--no-inheritance-note, and sweep, which
+	// sets it) skips the NOTE: the target is not shared over SMB, or is not a
+	// target an operator cares about that way, so there is nothing to warn.
+	if cfg.Apply && !cfg.DryRun && !cfg.Validate && !cfg.NoInheritanceNote && cfg.Spec.Protocol == "nfsv4" &&
 		(cfg.InheritanceNoted == nil || cfg.InheritanceNoted.CompareAndSwap(false, true)) {
 		fmt.Fprintln(errOut, applyInheritanceNote)
 	}

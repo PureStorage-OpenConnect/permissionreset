@@ -42,9 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every guard that can refuse the run: an ACL written over NFS cannot keep the Windows inheritance
   link, so each object the run writes reads back over SMB protected from inheritance, with explicit
   ACEs (issue #137). Until now only `--restore-from --apply` said so. It prints once per invocation,
-  including a `--partitions` run and a `sweep` (at the first partition or trial that reaches its
-  writes; an all-complete `--resume` says nothing), and not for a dry run, `--validate` or a
-  `posix` spec. A documented limit, not a refusal (`docs/limitations.md`).
+  including a `--partitions` run (at the first partition that reaches its writes; an all-complete
+  `--resume` says nothing), and not for a dry run, `--validate` or a
+  `posix` spec. A documented limit, not a refusal (`docs/limitations.md`). `sweep` prints nothing:
+  its trials write only the scratch trees the sweep generates, so it sets the suppression below
+  unconditionally.
+
+- `--no-inheritance-note` suppresses that apply NOTE (`run.Config.NoInheritanceNote`), for a target
+  that is not shared over SMB, where the lost Windows inheritance link has no effect. It covers a
+  normal `--apply`, including a `--partitions` run. The `--restore-from` NOTE is separate: a
+  restore run accepts the flag and ignores it.
 
 - `match.path` on spec rules scopes a rule to a path relative to the run root (`/`-separated
   globs, `**` as a whole segment spanning depths, `Finance/**` covering the folder and its

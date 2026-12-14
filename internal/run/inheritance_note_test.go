@@ -133,3 +133,20 @@ func TestInheritanceNotedFlagPrintsOnceAcrossRuns(t *testing.T) {
 		t.Errorf("second run of the same invocation carries the NOTE %d times, want 0\n%s", got, second)
 	}
 }
+
+// TestNoInheritanceNoteFlagStopsTheNote: --no-inheritance-note (Config.NoInheritanceNote)
+// is the operator saying the target is not shared over SMB, so an nfsv4 apply
+// reaches its writes and stays silent. The control -- the same apply without
+// the flag -- prints the NOTE once, so the silence is the flag, not a guard
+// that refused the run first.
+func TestNoInheritanceNoteFlagStopsTheNote(t *testing.T) {
+	passPreflight(t)
+	stderr, _ := runForNote(t, Config{Apply: true, NoInheritanceNote: true}, nfsv4ApplySpec)
+	if got := strings.Count(stderr, applyInheritanceNote); got != 0 {
+		t.Errorf("NoInheritanceNote apply carries the NOTE %d times, want 0\n%s", got, stderr)
+	}
+	control, _ := runForNote(t, Config{Apply: true}, nfsv4ApplySpec)
+	if got := strings.Count(control, applyInheritanceNote); got != 1 {
+		t.Errorf("control apply (no flag) carries the NOTE %d times, want 1\n%s", got, control)
+	}
+}

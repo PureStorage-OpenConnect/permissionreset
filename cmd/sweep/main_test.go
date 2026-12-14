@@ -50,6 +50,13 @@ type scriptedRunner struct {
 	failOnCall map[int]error
 	forbid     bool
 
+	// noteOn makes the double reproduce run.Run's apply inheritance NOTE from
+	// the config it was built with, writing to cfg.ErrOut exactly as Run would.
+	// TestSweepPrintsNoInheritanceNote sets it to show the NOTE never appears:
+	// baseConfig suppresses it (Config.NoInheritanceNote), so the faithful
+	// condition stays false. Drop that suppression and the NOTE reappears here.
+	noteOn bool
+
 	// cfg is the run.Config execute built for this runner. Recorded because the
 	// configuration is the whole point of the trial adapter: a sweep of the wrong
 	// root, or of a config that is not the real repair path, measures nothing an
@@ -72,6 +79,18 @@ func (r *scriptedRunner) Trial(ctx context.Context, params tuning.Params) (float
 	r.expectedHistory = append(r.expectedHistory, r.expectedPaths)
 	if r.onCall != nil {
 		r.onCall(r.calls)
+	}
+	// Reproduce run.Run's apply NOTE decision, so a sweep that failed to
+	// suppress it would print the NOTE here (see noteOn). A trial forces the
+	// real repair path -- trial.go sets Apply=true, DryRun=false, Validate=false
+	// -- so the decision uses those effective values, not the captured baseConfig
+	// (whose Apply is still false). The only thing that can silence it is
+	// baseConfig's Config.NoInheritanceNote.
+	if r.noteOn && !r.cfg.NoInheritanceNote &&
+		r.cfg.Spec != nil && r.cfg.Spec.Protocol == "nfsv4" &&
+		(r.cfg.InheritanceNoted == nil || r.cfg.InheritanceNoted.CompareAndSwap(false, true)) &&
+		r.cfg.ErrOut != nil {
+		fmt.Fprintln(r.cfg.ErrOut, run.ApplyInheritanceNote)
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -1198,8 +1217,8 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 			if r.cfg.Transport != "userspace" || !r.cfg.Quiet {
 				t.Fatalf("%s config = %+v, want the userspace transport run quietly", r.name, r.cfg)
 			}
-			if r.cfg.InheritanceNoted == nil {
-				t.Fatalf("%s config = %+v, want the shared apply inheritance NOTE flag: every trial would otherwise repeat it", r.name, r.cfg)
+			if !r.cfg.NoInheritanceNote {
+				t.Fatalf("%s config = %+v, want NoInheritanceNote true: sweep trials write only scratch trees, so the apply NOTE must not print", r.name, r.cfg)
 			}
 			if r.cfg.Spec == nil {
 				t.Fatalf("%s config carries no parsed spec, so every trial would reparse or fail", r.name)
@@ -1218,10 +1237,11 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 		if baseline.cfg.Spec != trials.cfg.Spec {
 			t.Fatal("the two runners were given different spec pointers")
 		}
-		// One inheritance NOTE for the whole sweep: the flag that gates it
-		// must be the same object in both runners, or each prints its own.
-		if baseline.cfg.InheritanceNoted != trials.cfg.InheritanceNoted {
-			t.Fatal("the two runners were given different InheritanceNoted flags: the apply NOTE would print per runner")
+		// Neither runner shares the old once-per-sweep InheritanceNoted flag:
+		// sweep suppresses the NOTE outright (NoInheritanceNote), checked per
+		// runner above, so no trial reaches it and the flag is nil for both.
+		if baseline.cfg.InheritanceNoted != nil || trials.cfg.InheritanceNoted != nil {
+			t.Fatal("a sweep runner carries an InheritanceNoted flag; sweep suppresses the NOTE via NoInheritanceNote instead")
 		}
 	})
 
@@ -1243,6 +1263,34 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestSweepPrintsNoInheritanceNote: a sweep writes only the scratch trees it
+// generates, so the apply NOTE that warns about losing the Windows inheritance
+// link never belongs in its output. baseConfig suppresses it via
+// Config.NoInheritanceNote. The double reproduces run.Run's NOTE rule from the
+// config (scriptedRunner.noteOn), so this fails if that suppression is dropped:
+// with it, the faithful condition stays false and the NOTE text appears nowhere.
+func TestSweepPrintsNoInheritanceNote(t *testing.T) {
+	var saved tuning.File
+	baseline := &scriptedRunner{t: t, name: "baseline", queue: []float64{100, 100}, noteOn: true}
+	trials := &scriptedRunner{t: t, name: "search", repeat: 180, noteOn: true}
+	deps := fixtureDeps(t, &saved, baseline, trials)
+	var out, errOut bytes.Buffer
+	if code := execute(context.Background(), validArgs(t), deps, &out, &errOut); code != 0 {
+		t.Fatalf("execute = %d; stderr = %q", code, errOut.String())
+	}
+	for _, r := range []*scriptedRunner{baseline, trials} {
+		if !r.configured {
+			t.Fatalf("%s runner was never configured", r.name)
+		}
+		if !r.cfg.NoInheritanceNote {
+			t.Errorf("%s baseConfig has NoInheritanceNote = false, want true: sweep must suppress the apply NOTE", r.name)
+		}
+	}
+	if combined := out.String() + errOut.String(); strings.Contains(combined, run.ApplyInheritanceNote) {
+		t.Errorf("sweep output carries the apply inheritance NOTE:\n%s", combined)
+	}
 }
 
 // An interrupt that arrives before any trial produced a rate has measured

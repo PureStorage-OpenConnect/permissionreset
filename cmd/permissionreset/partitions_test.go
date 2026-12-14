@@ -226,7 +226,7 @@ func TestPartitionedApplyPrintsTheInheritanceNoteOnce(t *testing.T) {
 	var out, errOut strings.Builder
 	runCommand = func(ctx context.Context, cfg runpkg.Config, o io.Writer) (runpkg.Result, error) {
 		noted = append(noted, cfg.InheritanceNoted)
-		if cfg.Apply && !cfg.DryRun && !cfg.Validate && cfg.Spec.Protocol == "nfsv4" &&
+		if cfg.Apply && !cfg.DryRun && !cfg.Validate && !cfg.NoInheritanceNote && cfg.Spec.Protocol == "nfsv4" &&
 			(cfg.InheritanceNoted == nil || cfg.InheritanceNoted.CompareAndSwap(false, true)) {
 			fmt.Fprintln(&errOut, runpkg.ApplyInheritanceNote)
 		}
@@ -251,6 +251,45 @@ func TestPartitionedApplyPrintsTheInheritanceNoteOnce(t *testing.T) {
 	}
 }
 
+// TestPartitionedApplyNoInheritanceNoteFlag: --partitions --apply with
+// --no-inheritance-note reaches the first partition's writes but prints no NOTE.
+// buildConfig must map the CLI flag into every partition's run.Config, so the
+// stand-in (which mirrors run.Run's NOTE decision from the config, NoInheritanceNote
+// term included) stays silent on every partition. A mapping wired only to the
+// single-TARGET path would leave the partition configs false, and the stand-in
+// would print once for the first writing partition -- caught here.
+func TestPartitionedApplyNoInheritanceNoteFlag(t *testing.T) {
+	requireKernelTransport(t)
+	_, manifest := nfsv4PartitionFixture(t)
+
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	var carried []bool
+	var out, errOut strings.Builder
+	runCommand = func(ctx context.Context, cfg runpkg.Config, o io.Writer) (runpkg.Result, error) {
+		carried = append(carried, cfg.NoInheritanceNote)
+		if cfg.Apply && !cfg.DryRun && !cfg.Validate && !cfg.NoInheritanceNote && cfg.Spec.Protocol == "nfsv4" &&
+			(cfg.InheritanceNoted == nil || cfg.InheritanceNoted.CompareAndSwap(false, true)) {
+			fmt.Fprintln(&errOut, runpkg.ApplyInheritanceNote)
+		}
+		return runpkg.Result{HandedOff: cfg.Handoff}, nil
+	}
+	if code := runWithFlagSet([]string{"--partitions", manifest, "--apply", "--no-inheritance-note", "--workers=2", "--quiet"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	if got := strings.Count(errOut.String(), runpkg.ApplyInheritanceNote); got != 0 {
+		t.Errorf("stderr carries the inheritance NOTE %d times, want 0\n%s", got, errOut.String())
+	}
+	if len(carried) < 2 {
+		t.Fatalf("ran %d partitions, want at least 2", len(carried))
+	}
+	for i, c := range carried {
+		if !c {
+			t.Errorf("partition config %d: NoInheritanceNote = false, want true: the flag must reach every partition", i)
+		}
+	}
+}
+
 // TestPartitionedResumeCompletePrintsNoInheritanceNote: a --resume run whose
 // partitions are all already complete starts no partition, so it reaches no
 // write, so it says nothing about inheritance. A NOTE printed by the manifest
@@ -267,7 +306,7 @@ func TestPartitionedResumeCompletePrintsNoInheritanceNote(t *testing.T) {
 	// absence here means the resume invoked no partition run at all -- not a
 	// silent stand-in.
 	runCommand = func(ctx context.Context, cfg runpkg.Config, o io.Writer) (runpkg.Result, error) {
-		if cfg.Apply && !cfg.DryRun && !cfg.Validate && cfg.Spec.Protocol == "nfsv4" &&
+		if cfg.Apply && !cfg.DryRun && !cfg.Validate && !cfg.NoInheritanceNote && cfg.Spec.Protocol == "nfsv4" &&
 			(cfg.InheritanceNoted == nil || cfg.InheritanceNoted.CompareAndSwap(false, true)) {
 			fmt.Fprintln(&errOut, runpkg.ApplyInheritanceNote)
 		}
