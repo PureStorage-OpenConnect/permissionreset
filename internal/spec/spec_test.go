@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs4acl"
@@ -790,5 +791,51 @@ func TestNamedPrincipals(t *testing.T) {
 	}
 	if (&Spec{Protocol: "posix"}).NamedPrincipals() != nil {
 		t.Error("a posix spec has no principals")
+	}
+}
+
+func TestLoadRejectsACLBeyondMaxACEs(t *testing.T) {
+	acl := make([]string, nfs4acl.MaxACEs+1)
+	for i := range acl {
+		acl[i] = `"A::EVERYONE@:r"`
+	}
+	lines := make([]string, 0, len(acl)+3)
+	lines = append(lines, "protocol: nfsv4\ndefault:\n  acl:")
+	for _, l := range acl {
+		lines = append(lines, "    - "+l)
+	}
+	_, err := Load(writeSpec(t, strings.Join(lines, "\n")))
+	if err == nil {
+		t.Fatal("Load with MaxACEs+1 acl lines = nil error, want limit error")
+	}
+	if !strings.Contains(err.Error(), "more than the maximum of 4096") || !strings.Contains(err.Error(), "default") {
+		t.Errorf("Load error %q does not name the rule and the limit", err)
+	}
+}
+
+func TestLoadRejectsOversizedSaclOnlyWho(t *testing.T) {
+	// A DACL-keeping rule (sacl: with no acl:) builds no encodedACL, so its
+	// SACL ACEs reach JoinACL un-checked; load must still apply the limits.
+	for _, tc := range []struct {
+		whoLen int
+		want   bool
+	}{
+		{nfs4acl.MaxWhoLen + 1, false},
+		{nfs4acl.MaxWhoLen, true},
+	} {
+		who := strings.Repeat("u", tc.whoLen)
+		_, err := Load(writeSpec(t, "protocol: nfsv4\ndefault:\n  sacl:\n    - \"U:SF:"+who+":r\"\n"))
+		if tc.want && err != nil {
+			t.Errorf("Load with %d-byte sacl who: %v", tc.whoLen, err)
+		}
+		if !tc.want {
+			if err == nil {
+				t.Error("Load with MaxWhoLen+1 sacl-only who = nil error, want limit error")
+				continue
+			}
+			if !strings.Contains(err.Error(), "who length 1025 exceeds the maximum of 1024") || !strings.Contains(err.Error(), "default") {
+				t.Errorf("Load error %q does not name the rule and the limit", err)
+			}
+		}
 	}
 }

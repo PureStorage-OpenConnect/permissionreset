@@ -11,9 +11,11 @@ directly — no cgo, no `nfs4_setfacl` subprocess.
 ## Key functions
 
 - `ParseACELine(string) (ACE, error)` — single ACE string to struct
-- `ParseACLSpec([]string) ([]byte, error)` — multiple ACE lines to encoded binary (skips comments/blanks)
-- `Encode([]ACE) []byte` — ACE structs to binary (big-endian XDR: u32 count + per-ACE header + padded who)
-- `DecodeACL([]byte) ([]ACE, error)` — binary back to structs
+- `ParseACLSpec([]string) ([]byte, error)` — multiple ACE lines to encoded binary (skips comments/blanks); goes through `EncodeChecked`, so a list beyond `MaxACEs` lines is a spec error, not bad bytes
+- `Encode([]ACE) []byte` — ACE structs to binary (big-endian XDR: u32 count + per-ACE header + padded who), with no size limits; callers handling untrusted or spec-sized input must use `EncodeChecked`
+- `EncodeChecked([]ACE) ([]byte, error)` — `Encode` plus the package's size limits: errors when the ACL has more than `MaxACEs` ACEs or any ACE a who field longer than `MaxWhoLen` bytes (the error names the ACE index)
+- `DecodeACL([]byte) ([]ACE, error)` — binary back to structs; rejects a count beyond `MaxACEs` or beyond the bytes actually present before allocating anything from the header, and a who length beyond `MaxWhoLen`
+- Size limits `MaxACEs = 4096` and `MaxWhoLen = 1024` — safety ceilings against corrupt or hostile input, not protocol limits. 4096 is what the kernel transport implies: Linux caps one xattr value at 65536 bytes and the smallest encoded ACE is 16 bytes. No NFS server ACE-count limit is established. `checkACECount` is the shared count validation behind `DecodeACL`, `SplitACL` and `SplitRaw`.
 - `ACLEqual(a, b []byte) bool` — structural comparison with case-insensitive who normalization
 - `ACLEqualIdent(a, b []byte, r idmap.Resolver) bool` / `ACEsEqualIdent(a, b []ACE, r idmap.Resolver) bool` —
   identity-aware comparison; the `ACEs` form is for a caller that already has one or both sides

@@ -279,8 +279,72 @@ func FormatACL(raw []byte) ([]string, error) {
 	return lines, nil
 }
 
+// Limits on the size of an ACL this package will encode or decode. They are
+// safety ceilings against corrupt or hostile input, not protocol limits: no
+// NFS server limit on the number of ACEs is established. What is established
+// is the kernel transport: Linux caps one xattr value at 65536 bytes, and the
+// smallest encoded ACE is 16 bytes (four u32s, empty who), so no ACL the
+// xattr path can carry has more than 4096 ACEs. A who field is a
+// name@domain or numeric string -- a 255-byte name plus '@' plus a 253-byte
+// domain is 509 bytes -- so 1024 is generous for the longest one.
+const (
+	// MaxACEs is the largest number of ACEs an ACL may carry.
+	MaxACEs = 4096
+	// MaxWhoLen is the largest who field, in bytes, a single ACE may carry.
+	MaxWhoLen = 1024
+)
+
+// checkACECount validates the num_aces header of a count-prefixed ACE stream
+// before any memory is committed to it. remaining is the number of bytes that
+// follow the 4-byte header. A corrupt xattr can claim close to 2^32 ACEs;
+// without these checks DecodeACL would try to allocate a slice that large
+// from the first four bytes of hostile input. The byte-count check runs
+// first: for anything the 65536-byte xattr cap lets through, it is the more
+// precise diagnosis, and it alone rejects counts beyond MaxACEs unless the
+// caller handed in more than 65536 bytes of data.
+func checkACECount(numACEs uint32, remaining int) error {
+	// Compare in uint64: on a 32-bit platform int(numACEs) is negative for
+	// counts above 2^31-1, which would turn the check into a false pass.
+	if uint64(numACEs) > uint64(remaining/16) {
+		return fmt.Errorf("ACL claims %d ACEs but only %d bytes follow (each needs at least 16)", numACEs, remaining)
+	}
+	if numACEs > MaxACEs {
+		return fmt.Errorf("ACL claims %d ACEs, more than the maximum of %d", numACEs, MaxACEs)
+	}
+	return nil
+}
+
 // Encode serializes ACEs into the binary format expected by system.nfs4_acl xattr.
+//
+// Encode applies no size limits: a slice of ACEs with an oversized who field
+// still encodes. Callers handling untrusted or spec-sized input -- anything
+// that did not come from this package's own decode of array-returned bytes --
+// must use EncodeChecked, which rejects ACLs beyond the package's limits
+// rather than producing bytes the kernel transport would refuse or a peer
+// decoder would choke on.
 func Encode(aces []ACE) []byte {
+	return encode(aces)
+}
+
+// EncodeChecked is Encode with the package's size limits enforced: it fails
+// if the ACL carries more than MaxACEs ACEs or any ACE a who field longer
+// than MaxWhoLen bytes. Use it wherever the input is not already known to
+// come from this package's own decode.
+func EncodeChecked(aces []ACE) ([]byte, error) {
+	if len(aces) > MaxACEs {
+		return nil, fmt.Errorf("ACL has %d ACEs, more than the maximum of %d", len(aces), MaxACEs)
+	}
+	for i, ace := range aces {
+		if len(ace.Who) > MaxWhoLen {
+			return nil, fmt.Errorf("ACE %d: who length %d exceeds the maximum of %d", i, len(ace.Who), MaxWhoLen)
+		}
+	}
+	return encode(aces), nil
+}
+
+// encode is the shared serializer behind Encode and EncodeChecked. It trusts
+// its caller to have applied whatever limits matter.
+func encode(aces []ACE) []byte {
 	// Header: u32 num_aces
 	// Each ACE: u32 type, u32 flags, u32 mask, u32 who_len, who (padded to 4 bytes)
 	size := 4 // num_aces header
@@ -325,15 +389,22 @@ func ParseACLSpec(aclLines []string) ([]byte, error) {
 		}
 		aces = append(aces, ace)
 	}
-	return Encode(aces), nil
+	return EncodeChecked(aces)
 }
 
 // DecodeACL decodes binary NFSv4 ACL data into a slice of ACEs.
+//
+// It rejects input whose claimed ACE count or who lengths exceed the
+// package's limits (MaxACEs, MaxWhoLen) before allocating anything from the
+// header, so a corrupt xattr cannot make it allocate on hostile say-so.
 func DecodeACL(data []byte) ([]ACE, error) {
 	if len(data) < 4 {
 		return nil, fmt.Errorf("ACL data too short: %d bytes", len(data))
 	}
 	numACEs := binary.BigEndian.Uint32(data[0:4])
+	if err := checkACECount(numACEs, len(data)-4); err != nil {
+		return nil, err
+	}
 	pos := 4
 	aces := make([]ACE, 0, numACEs)
 	for i := uint32(0); i < numACEs; i++ {
@@ -344,8 +415,11 @@ func DecodeACL(data []byte) ([]ACE, error) {
 		flags := binary.BigEndian.Uint32(data[pos+4 : pos+8])
 		mask := binary.BigEndian.Uint32(data[pos+8 : pos+12])
 		whoLen := binary.BigEndian.Uint32(data[pos+12 : pos+16])
+		if whoLen > MaxWhoLen {
+			return nil, fmt.Errorf("ACE %d: who length %d exceeds the maximum of %d", i, whoLen, MaxWhoLen)
+		}
 		pos += 16
-		if pos+int(whoLen) > len(data) {
+		if int(whoLen) > len(data)-pos {
 			return nil, fmt.Errorf("ACE %d: truncated who at offset %d", i, pos)
 		}
 		who := string(data[pos : pos+int(whoLen)])
@@ -447,13 +521,17 @@ func ACEsEqualIdent(a, b []ACE, r idmap.Resolver) bool {
 //
 // Returns an error, naming the ACE index, on anything DecodeACL itself would
 // reject: a truncated header, a truncated who field, too few bytes overall --
-// and on any ACE type value outside the four RFC 7530 defines (0-3), since an
-// unrecognized type cannot be safely classified as DACL or SACL.
+// a count or who length beyond MaxACEs/MaxWhoLen -- and on any ACE type value
+// outside the four RFC 7530 defines (0-3), since an unrecognized type cannot
+// be safely classified as DACL or SACL.
 func SplitACL(raw []byte) (daclRaw []byte, daclCount int, sacl []ACE, err error) {
 	if len(raw) < 4 {
 		return nil, 0, nil, fmt.Errorf("ACL data too short: %d bytes", len(raw))
 	}
 	numACEs := binary.BigEndian.Uint32(raw[0:4])
+	if err := checkACECount(numACEs, len(raw)-4); err != nil {
+		return nil, 0, nil, err
+	}
 	pos := 4
 	daclEntries := make([]byte, 0, len(raw))
 	var count int
@@ -466,8 +544,11 @@ func SplitACL(raw []byte) (daclRaw []byte, daclCount int, sacl []ACE, err error)
 		flags := binary.BigEndian.Uint32(raw[pos+4 : pos+8])
 		mask := binary.BigEndian.Uint32(raw[pos+8 : pos+12])
 		whoLen := binary.BigEndian.Uint32(raw[pos+12 : pos+16])
+		if whoLen > MaxWhoLen {
+			return nil, 0, nil, fmt.Errorf("ACE %d: who length %d exceeds the maximum of %d", i, whoLen, MaxWhoLen)
+		}
 		pos += 16
-		if pos+int(whoLen) > len(raw) {
+		if int(whoLen) > len(raw)-pos {
 			return nil, 0, nil, fmt.Errorf("ACE %d: truncated who at offset %d", i, pos)
 		}
 		who := string(raw[pos : pos+int(whoLen)])
@@ -476,6 +557,14 @@ func SplitACL(raw []byte) (daclRaw []byte, daclCount int, sacl []ACE, err error)
 			padded += 4 - (padded % 4)
 		}
 		pos += padded
+		// The who bytes fit, but their 4-byte padding can still run past the
+		// end; entryEnd is sliced below, so an unchecked overshoot would read
+		// past len(raw) -- or panic when cap(raw) == len(raw). SplitRaw has
+		// always rejected this; DecodeACL never slices past the who bytes and
+		// still accepts such a trailing ACE.
+		if pos > len(raw) {
+			return nil, 0, nil, fmt.Errorf("ACE %d: truncated padding at offset %d", i, entryStart)
+		}
 		entryEnd := pos
 
 		switch aceType {
@@ -505,6 +594,9 @@ func SplitRaw(raw []byte) (daclRaw, saclRaw []byte, daclCount, saclCount int, er
 		return nil, nil, 0, 0, fmt.Errorf("ACL data too short: %d bytes", len(raw))
 	}
 	numACEs := binary.BigEndian.Uint32(raw[0:4])
+	if err := checkACECount(numACEs, len(raw)-4); err != nil {
+		return nil, nil, 0, 0, err
+	}
 	pos := 4
 	daclRaw, saclRaw = make([]byte, 4, len(raw)), make([]byte, 4, len(raw))
 	for i := uint32(0); i < numACEs; i++ {
@@ -513,12 +605,17 @@ func SplitRaw(raw []byte) (daclRaw, saclRaw []byte, daclCount, saclCount int, er
 		}
 		start := pos
 		aceType := binary.BigEndian.Uint32(raw[pos : pos+4])
-		whoLen := int(binary.BigEndian.Uint32(raw[pos+12 : pos+16]))
+		// whoLen stays uint32 through the limit check: converting a corrupt
+		// 32-bit value to int first would make it negative on 32-bit platforms.
+		whoLen := binary.BigEndian.Uint32(raw[pos+12 : pos+16])
+		if whoLen > MaxWhoLen {
+			return nil, nil, 0, 0, fmt.Errorf("ACE %d: who length %d exceeds the maximum of %d", i, whoLen, MaxWhoLen)
+		}
 		pos += 16
-		if whoLen > len(raw)-pos {
+		if int(whoLen) > len(raw)-pos {
 			return nil, nil, 0, 0, fmt.Errorf("ACE %d: truncated who at offset %d", i, pos)
 		}
-		pos += (whoLen + 3) &^ 3
+		pos += (int(whoLen) + 3) &^ 3
 		if pos > len(raw) {
 			return nil, nil, 0, 0, fmt.Errorf("ACE %d: truncated padding at offset %d", i, start)
 		}
