@@ -383,6 +383,14 @@ func (s *Spec) validatePerms(label string, p *RulePerms) error {
 				return fmt.Errorf("%s: %w", label, err)
 			}
 			p.encodedACL = encoded
+		} else if len(saclACEs) > 0 {
+			// A DACL-keeping rule skips the encode above, but its SACL ACEs are
+			// still encoded later, per object, by JoinACL -- which applies no
+			// limits. Check them here so an oversized sacl: entry is a load-time
+			// spec error naming the rule, not a per-object surprise.
+			if _, err := nfs4acl.EncodeChecked(saclACEs); err != nil {
+				return fmt.Errorf("%s: %w", label, err)
+			}
 		}
 	}
 

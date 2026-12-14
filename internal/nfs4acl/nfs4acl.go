@@ -303,7 +303,9 @@ const (
 // precise diagnosis, and it alone rejects counts beyond MaxACEs unless the
 // caller handed in more than 65536 bytes of data.
 func checkACECount(numACEs uint32, remaining int) error {
-	if int(numACEs) > remaining/16 {
+	// Compare in uint64: on a 32-bit platform int(numACEs) is negative for
+	// counts above 2^31-1, which would turn the check into a false pass.
+	if uint64(numACEs) > uint64(remaining/16) {
 		return fmt.Errorf("ACL claims %d ACEs but only %d bytes follow (each needs at least 16)", numACEs, remaining)
 	}
 	if numACEs > MaxACEs {
@@ -555,6 +557,14 @@ func SplitACL(raw []byte) (daclRaw []byte, daclCount int, sacl []ACE, err error)
 			padded += 4 - (padded % 4)
 		}
 		pos += padded
+		// The who bytes fit, but their 4-byte padding can still run past the
+		// end; entryEnd is sliced below, so an unchecked overshoot would read
+		// past len(raw) -- or panic when cap(raw) == len(raw). SplitRaw has
+		// always rejected this; DecodeACL never slices past the who bytes and
+		// still accepts such a trailing ACE.
+		if pos > len(raw) {
+			return nil, 0, nil, fmt.Errorf("ACE %d: truncated padding at offset %d", i, entryStart)
+		}
 		entryEnd := pos
 
 		switch aceType {
@@ -595,15 +605,17 @@ func SplitRaw(raw []byte) (daclRaw, saclRaw []byte, daclCount, saclCount int, er
 		}
 		start := pos
 		aceType := binary.BigEndian.Uint32(raw[pos : pos+4])
-		whoLen := int(binary.BigEndian.Uint32(raw[pos+12 : pos+16]))
+		// whoLen stays uint32 through the limit check: converting a corrupt
+		// 32-bit value to int first would make it negative on 32-bit platforms.
+		whoLen := binary.BigEndian.Uint32(raw[pos+12 : pos+16])
 		if whoLen > MaxWhoLen {
 			return nil, nil, 0, 0, fmt.Errorf("ACE %d: who length %d exceeds the maximum of %d", i, whoLen, MaxWhoLen)
 		}
 		pos += 16
-		if whoLen > len(raw)-pos {
+		if int(whoLen) > len(raw)-pos {
 			return nil, nil, 0, 0, fmt.Errorf("ACE %d: truncated who at offset %d", i, pos)
 		}
-		pos += (whoLen + 3) &^ 3
+		pos += (int(whoLen) + 3) &^ 3
 		if pos > len(raw) {
 			return nil, nil, 0, 0, fmt.Errorf("ACE %d: truncated padding at offset %d", i, start)
 		}

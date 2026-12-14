@@ -171,3 +171,104 @@ func TestParseACLSpecOverLimit(t *testing.T) {
 		t.Error("ParseACLSpec(MaxACEs+1 lines) = nil error, want maximum error")
 	}
 }
+
+// splitOverrunACL builds a stream whose final ACE claims whoLen who bytes but
+// provides only present bytes after its 16-byte header.
+func splitOverrunACL(whoLen uint32, present int) []byte {
+	data := make([]byte, 4+16+present)
+	binary.BigEndian.PutUint32(data[0:4], 1)
+	binary.BigEndian.PutUint32(data[4:8], TypeAllow)
+	binary.BigEndian.PutUint32(data[16:20], whoLen)
+	return data
+}
+
+func TestSplitACLTruncatedPadding(t *testing.T) {
+	// who_len 6 ("OWNER@") pads to 8; only 6 who bytes plus 1 pad byte fit, so
+	// the padded region ends one byte past the stream. The who bytes themselves
+	// fit, so only the padding check can catch this -- SplitACL must error, not
+	// slice past len(raw) (a panic when cap(raw) == len(raw), a silent overread
+	// when cap is larger). DecodeACL accepts this input by design: it never
+	// slices past the who bytes, and that behaviour is left unchanged.
+	for _, extraCap := range []bool{false, true} {
+		raw := splitOverrunACL(6, 7)
+		if extraCap {
+			padded := make([]byte, len(raw), len(raw)+64)
+			copy(padded, raw)
+			raw = padded
+		}
+		_, _, _, err := SplitACL(raw)
+		if err == nil {
+			t.Fatalf("SplitACL(extraCap=%v): nil error for a final ACE whose padding runs past the end", extraCap)
+		}
+		if !strings.Contains(err.Error(), "truncated padding") {
+			t.Errorf("SplitACL: err = %v, want truncated padding error", err)
+		}
+		// DecodeACL's behaviour for this input is deliberately unchanged.
+		aces, err := DecodeACL(raw)
+		if err != nil || len(aces) != 1 {
+			t.Errorf("DecodeACL: err = %v, aces = %d; want unchanged acceptance of trailing pad overrun", err, len(aces))
+		}
+	}
+
+	// Fewer bytes than the who field itself still reports truncated who, with
+	// or without spare capacity, and never panics.
+	for _, extraCap := range []bool{false, true} {
+		raw := splitOverrunACL(6, 4)
+		if extraCap {
+			padded := make([]byte, len(raw), len(raw)+64)
+			copy(padded, raw)
+			raw = padded
+		}
+		_, _, _, err := SplitACL(raw)
+		if err == nil || !strings.Contains(err.Error(), "truncated who") {
+			t.Errorf("SplitACL: err = %v, want truncated who error", err)
+		}
+	}
+}
+
+func TestSplitWhoLengthLimit(t *testing.T) {
+	// One complete, otherwise-valid ACE whose who field is exactly one byte
+	// over the limit, all of it present: the count and byte-count checks pass,
+	// so ONLY the MaxWhoLen guard can reject this. Removing SplitACL's or
+	// SplitRaw's guard makes this test fail.
+	who := strings.Repeat("u", MaxWhoLen+1)
+	paddedWho := (len(who) + 3) &^ 3
+	raw := make([]byte, 4+16+paddedWho)
+	binary.BigEndian.PutUint32(raw[0:4], 1)
+	binary.BigEndian.PutUint32(raw[4:8], TypeAllow)
+	binary.BigEndian.PutUint32(raw[8:12], 0)
+	binary.BigEndian.PutUint32(raw[12:16], MaskReadData)
+	binary.BigEndian.PutUint32(raw[16:20], uint32(len(who)))
+	copy(raw[20:], who)
+
+	want := "who length 1025 exceeds the maximum of 1024"
+	if _, _, _, err := SplitACL(raw); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("SplitACL: err = %v, want %q", err, want)
+	}
+	if _, _, _, _, err := SplitRaw(raw); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("SplitRaw: err = %v, want %q", err, want)
+	}
+}
+
+func TestCountBeyondBufferAllocatesNothing(t *testing.T) {
+	// Header claims MaxACEs ACEs; 16 bytes back them. The count check must
+	// fire before DecodeACL sizes its slice or SplitACL/SplitRaw size their
+	// output buffers, on every platform -- a 64 KiB budget fails only if an
+	// allocation was sized from the header.
+	data := corruptCountACL(MaxACEs, 16)
+	for _, fn := range []struct {
+		name string
+		call func() error
+	}{
+		{"DecodeACL", func() error { _, err := DecodeACL(data); return err }},
+		{"SplitACL", func() error { _, _, _, err := SplitACL(data); return err }},
+		{"SplitRaw", func() error { _, _, _, _, err := SplitRaw(data); return err }},
+	} {
+		if err := fn.call(); err == nil {
+			t.Errorf("%s: nil error for count %d over 16 bytes", fn.name, MaxACEs)
+		}
+		if d := allocDelta(t, func() { fn.call() }); d >= 1<<16 {
+			t.Errorf("%s: allocated %d bytes before rejecting the count, want under 64 KiB", fn.name, d)
+		}
+	}
+}
