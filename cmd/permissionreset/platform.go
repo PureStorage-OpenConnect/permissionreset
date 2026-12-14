@@ -53,7 +53,7 @@ func daclTransportNeeds() string {
 	if !caps.KernelTransport {
 		return ""
 	}
-	return " Needs --transport=userspace against a server that offers the attribute (FlashBlade);"
+	return " Needs --one-filesystem and --transport=userspace against a server that offers the attribute (FlashBlade);"
 }
 
 func userspaceOnly(usage string) string {

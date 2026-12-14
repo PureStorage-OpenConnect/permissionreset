@@ -412,7 +412,7 @@ func RegisterAllowHighIDs(fs *flag.FlagSet) *bool {
 // guards report.
 func RegisterACLAttribute(fs *flag.FlagSet, needs string) *string {
 	return fs.String("nfs4-acl-attribute", "acl",
-		"acl (default) writes the NFSv4 acl attribute. dacl writes the NFSv4.1 dacl attribute with its control flags (set them per rule with dacl_flags; omitted = keep the object's current flags)."+needs+
+		"acl (default) writes the NFSv4 acl attribute. dacl writes the NFSv4.1 dacl attribute with its control flags (set them per rule with dacl_flags; omitted = write back the flags value the run reads just before the write)."+needs+
 			" FlashArray does not offer it and is refused; the tool never falls back to acl")
 }
 

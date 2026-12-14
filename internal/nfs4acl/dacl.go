@@ -54,19 +54,68 @@ func EncodeDACL(d DACL) ([]byte, error) {
 // DecodeACL applies to the ACE array (checkACECount against the remaining
 // bytes and MaxACEs, per-ACE who lengths against MaxWhoLen, truncated headers
 // and truncated who fields), so a corrupt or hostile value cannot make it
-// allocate on its header's say-so. Unknown flag bits are preserved, not
-// rejected: DACLEqual compares the word exactly, and a value this package
-// cannot name is still one a caller may need to write back byte-for-byte.
+// allocate on its header's say-so.
+//
+// It is stricter than DecodeACL about framing, because the dacl attribute
+// rides in GETATTR replies where every later attribute's offset depends on
+// this one's length being exact: an ACE whose who field lacks its XDR padding,
+// or bytes after the last ACE, are rejected rather than skipped. DecodeACL
+// keeps its historical tolerance -- attribute 12 arrives in whole xattrs, not
+// inside an attribute list, and loosening nothing there keeps every existing
+// caller's behavior. Unknown flag bits are preserved, not rejected: DACLEqual
+// compares the word exactly, and a value this package cannot name is still
+// one a caller may need to write back byte-for-byte.
 func DecodeDACL(data []byte) (DACL, error) {
 	if len(data) < 4 {
 		return DACL{}, fmt.Errorf("DACL data too short for the flags word: %d bytes", len(data))
 	}
 	flags := binary.BigEndian.Uint32(data[0:4])
-	aces, err := DecodeACL(data[4:])
+	aces, err := decodeDACLACEs(data[4:])
 	if err != nil {
 		return DACL{}, err
 	}
 	return DACL{Flags: flags, ACEs: aces}, nil
+}
+
+// decodeDACLACEs decodes the count-prefixed ACE array of an nfsacl41 value,
+// requiring every ACE to carry its XDR padding and nothing to follow the last
+// one. See DecodeDACL for why this is stricter than DecodeACL.
+func decodeDACLACEs(data []byte) ([]ACE, error) {
+	if len(data) < 4 {
+		return nil, fmt.Errorf("ACL data too short: %d bytes", len(data))
+	}
+	numACEs := binary.BigEndian.Uint32(data[0:4])
+	if err := checkACECount(numACEs, len(data)-4); err != nil {
+		return nil, err
+	}
+	pos := 4
+	aces := make([]ACE, 0, numACEs)
+	for i := uint32(0); i < numACEs; i++ {
+		if pos+16 > len(data) {
+			return nil, fmt.Errorf("ACE %d: truncated header at offset %d", i, pos)
+		}
+		aceType := binary.BigEndian.Uint32(data[pos : pos+4])
+		flags := binary.BigEndian.Uint32(data[pos+4 : pos+8])
+		mask := binary.BigEndian.Uint32(data[pos+8 : pos+12])
+		whoLen := binary.BigEndian.Uint32(data[pos+12 : pos+16])
+		if whoLen > MaxWhoLen {
+			return nil, fmt.Errorf("ACE %d: who length %d exceeds the maximum of %d", i, whoLen, MaxWhoLen)
+		}
+		who := string(data[pos+16 : pos+16+int(whoLen)])
+		padded := int(whoLen)
+		if padded%4 != 0 {
+			padded += 4 - (padded % 4)
+		}
+		if pos+16+padded > len(data) {
+			return nil, fmt.Errorf("ACE %d: who field at offset %d lacks its %d-byte XDR padding", i, pos+16, padded-int(whoLen))
+		}
+		aces = append(aces, ACE{Type: aceType, Flags: flags, Mask: mask, Who: who})
+		pos += 16 + padded
+	}
+	if pos != len(data) {
+		return nil, fmt.Errorf("%d trailing bytes after the last ACE", len(data)-pos)
+	}
+	return aces, nil
 }
 
 // DACLEqual compares two DACLs: the flags word exactly, then the ordered ACEs

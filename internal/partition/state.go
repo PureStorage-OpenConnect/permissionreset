@@ -126,6 +126,13 @@ func (s *State) part(name string) *PartState {
 }
 
 func newState(p *Plan, mode string, oneFilesystem bool, toolVersion string, ids map[string]Identity, aclAttribute string) *State {
+	// One encoding everywhere: only a dacl-mode run records the attribute. An
+	// acl run -- whatever spelling named it ("", "acl") -- omits the field, so
+	// its state stays byte-identical to what earlier releases wrote and
+	// aclAttributeOf reads both spellings back as the default.
+	if aclAttribute != "dacl" {
+		aclAttribute = ""
+	}
 	s := &State{
 		Version: stateVersion, ManifestDigest: p.Digest, Mode: mode,
 		OneFilesystem: oneFilesystem, ToolVersion: toolVersion, Identities: ids,

@@ -86,6 +86,11 @@ type Report struct {
 	// EvidenceComplete is true when evidence is on and every partition's
 	// final attempt closed its evidence complete.
 	EvidenceComplete bool `json:"evidence_complete"`
+	// ACLAttribute records the run's --nfs4-acl-attribute under the one
+	// encoding used everywhere: "dacl" for a dacl-mode run, absent (omitempty)
+	// for the acl attribute, matching the state file and the per-attempt
+	// summaries.
+	ACLAttribute string `json:"acl_attribute,omitempty"`
 	// IncompleteEvidenceAttempts counts attempts, final or superseded, whose
 	// evidence closed incomplete. Superseded ones are kept: they are the record
 	// of what those attempts changed.
@@ -367,6 +372,7 @@ func aggregate(p *Plan, st *State, mode string) *Report {
 	rep := &Report{
 		Mode: mode, ManifestPath: p.Path, ManifestDigest: p.Digest, Root: p.Root,
 		Partitions: st.Partitions, Complete: true, EvidenceComplete: p.Evidence && mode != ModeDryRun,
+		ACLAttribute: st.ACLAttribute,
 	}
 	if mode != ModeDryRun {
 		rep.StateDir = p.StateDir

@@ -213,17 +213,23 @@ is set, so existing checkpoints stay valid.
 
 `Config.ACLAttribute` ("" / "acl" = default, "dacl") selects the attribute family. In dacl mode every
 guard runs before the transport opens, on dry runs and `--validate` too: non-nfsv4 spec, kernel
-transport, `--sacl` or any `sacl:` rule, DACL-keeping rules, `--validate`, and (outside dacl mode) a
-spec naming `dacl_flags` — "dacl_flags needs --nfs4-acl-attribute=dacl". After the userspace client
-connects, `SupportsDACL` is proved before any read or write; a server without the attribute (or a
-FlashArray connection) is refused with zero writes and no attribute-12 fallback. The folded
+transport, `--sacl` or any `sacl:` rule, DACL-keeping rules, `--validate`, missing
+`--one-filesystem` (attribute support is per filesystem and is checked once, on the target root),
+and `--evidence-profile=detailed` (the before-state is not recorded from the dacl attribute) — all
+inside `CheckDACLMode`, which `--partitions` also calls before any state exists — and, outside
+dacl mode, a spec naming `dacl_flags` — "dacl_flags needs --nfs4-acl-attribute=dacl". After the
+userspace client connects, `SupportsDACL` is proved before any read or write; a server without the
+attribute (or a FlashArray connection, refused even under the unsafe override via
+`nfs41.Config.RefuseFlashArray`) is refused with zero writes and no attribute-12 fallback. The folded
 directory write (`popts.DirACL`), the batched acl read (`useACLBatch`) and the detailed-evidence
 read (`detailedRead`) are all disabled in dacl mode, so every object reaches
 `apply.ProcessPath` with `Options.DACLMode` set; the audit-bypass preflight is skipped (its guards
 are all about sacl: rules and attribute-12 reads, which dacl mode refuses). The apply NOTE has a
 dacl variant (`applyDACLInheritanceNote`), same once-per-invocation flag and same silencers; it
-claims nothing about inheritance propagation — that is unconfirmed. Checkpoints hash the attribute
-via `checkpoint.RunHashMode` (acl mode = legacy bytes); partition state records `acl_attribute`.
+claims nothing about inheritance propagation — that is unconfirmed. A dacl resume never offers the
+pre-binding-v2 legacy hash, so a legacy acl-attribute checkpoint is refused. Checkpoints hash the
+attribute via `checkpoint.RunHashMode` (acl mode = legacy bytes); partition state records
+`acl_attribute`.
 
 ## Test seams
 

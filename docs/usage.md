@@ -47,11 +47,12 @@ permissionreset --spec permspec.yaml --apply --no-inheritance-note /mnt/fa/data
 # NFSv4.1 dacl attribute (opt-in): write the dacl attribute, with its control
 # flags, instead of the acl attribute. Userspace transport only, and only
 # against a server that offers the attribute (FlashBlade); FlashArray does not
-# offer it and is refused, and the tool never falls back to acl. --validate is
-# not supported in this mode in this release. Set the flags per rule with
-# dacl_flags (docs/spec-guide.md).
+# offer it and is refused, and the tool never falls back to acl. Needs
+# --one-filesystem: attribute support is reported per filesystem and is checked
+# once, on the target root. --validate is not supported in this mode in this
+# release. Set the flags per rule with dacl_flags (docs/spec-guide.md).
 permissionreset --spec permspec.yaml --nfs4-acl-attribute=dacl --transport userspace \
-    --server 192.0.2.50 --export /fb-perms --apply /remote/path
+    --one-filesystem --server <server> --export <export> --apply /remote/path
 
 # Checkpoint progress and resume an interrupted run
 permissionreset --spec permspec.yaml --checkpoint run.ckpt /mnt/fb/data

@@ -25,10 +25,10 @@ The same data as the YAML spec (`internal/spec`), in a shape a GUI can edit with
   "schema": 1,
   "protocol": "nfsv4",
   "exclude": [".snapshot"],
-  "default": {"mode": "", "acl": [], "dacl": [], "owner": "", "group": "", "sacl": null},
+  "default": {"mode": "", "acl": [], "dacl": [], "owner": "", "group": "", "sacl": null, "dacl_flags": null},
   "rules": [
     {"match": {"type": "directory", "pattern": "audit*"},
-     "mode": "", "acl": [], "dacl": [], "owner": "", "group": "", "sacl": ["U:fdSF:EVERYONE@:rwadDxtTcCoy"]}
+     "mode": "", "acl": [], "dacl": [], "owner": "", "group": "", "sacl": ["U:fdSF:EVERYONE@:rwadDxtTcCoy"], "dacl_flags": ["protected"]}
   ]
 }
 ```
@@ -42,6 +42,10 @@ The same data as the YAML spec (`internal/spec`), in a shape a GUI can edit with
 - **`sacl` is three-valued**, as in YAML: `null` or absent means no `sacl:` key (a DACL reset keeps
   each object's audit ACEs), `[]` means `sacl: []` (clear them), a list sets them. `acl` and `dacl`
   have no such distinction: `[]` and absent are the same.
+- **`dacl_flags` is three-valued** the same way, and only carries meaning with
+  `--nfs4-acl-attribute=dacl`: `null` or absent means no `dacl_flags:` key (the flags value read
+  just before the write is written back), `[]` means `dacl_flags: []` (clear the flags word), a
+  list sets the word (`"auto_inherit"`, `"protected"`, `"defaulted"`).
 - **Validation is the loader's.** `--spec-json` loads the spec with `spec.Load`, so a spec the tools
   would refuse produces no JSON. `--from-spec-json` builds the YAML and validates it with
   `spec.Parse` before printing, so the YAML it prints always loads.

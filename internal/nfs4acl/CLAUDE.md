@@ -83,7 +83,7 @@ per ACE:
 All offline, no mounts needed. Cover parsing, encoding round-trips, padding edge cases,
 case-insensitive who comparison, 64-ACE stress test, and the group-flag normalization gap.
 
-## The NFSv4.1 dacl attribute (stage 1, #137)
+## The NFSv4.1 dacl attribute (stage 1)
 
 - `dacl.go` holds the typed value for FATTR4_DACL (RFC 8881 attribute 58):
   `DACL{Flags uint32; ACEs []ACE}` — an `aclflag4` word, then the same ACE

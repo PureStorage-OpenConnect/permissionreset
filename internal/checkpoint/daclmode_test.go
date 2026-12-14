@@ -104,3 +104,47 @@ func TestDACLModeRunHashDiffers(t *testing.T) {
 		t.Error("dacl-mode hash with an exclude pattern collides with an acl-mode hash")
 	}
 }
+
+// TestDACLModeHashCannotCollideWithExclude: the mode field is a token in the
+// fixed field region, so no exclude pattern -- however crafted -- can make an
+// acl-mode stream hash equal to a dacl-mode one. The crafted cases matter:
+// excludes are free text, so a pattern shaped like the separator framing (a
+// leading "\x00") or like the mode token itself ("acl-attribute" followed by
+// "dacl") would reproduce an appended marker byte for byte. Nothing an
+// operator types reaches the fixed region, so every such pair must differ.
+func TestDACLModeHashCannotCollideWithExclude(t *testing.T) {
+	specPath := filepath.Join(t.TempDir(), "spec.yaml")
+	if err := os.WriteFile(specPath, []byte(daclModeSpecBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	crafted := [][]string{
+		{"dacl"},
+		{"\x00dacl"},
+		{"acl-attribute\x00dacl"},
+		{"acl-attribute", "dacl"},
+		{"one-filesystem", "acl-attribute", "dacl"},
+	}
+	for i, excludes := range crafted {
+		acl, err := RunHash(specPath, "/mnt/t", "nfsv4", "v-test", excludes, false)
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		dacl, err := RunHashMode(specPath, "/mnt/t", "nfsv4", "v-test", nil, false, "dacl")
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		if acl == dacl {
+			t.Errorf("case %d: acl-mode hash with excludes %q collides with the dacl-mode hash",
+				i, excludes)
+		}
+		// The same excludes under dacl mode must not collapse onto the plain
+		// acl-mode hash either: the mode token shifts the whole tail.
+		daclEx, err := RunHashMode(specPath, "/mnt/t", "nfsv4", "v-test", excludes, false, "dacl")
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		if daclEx == acl || daclEx == dacl {
+			t.Errorf("case %d: dacl-mode hash with excludes %q collides with an acl-mode hash", i, excludes)
+		}
+	}
+}

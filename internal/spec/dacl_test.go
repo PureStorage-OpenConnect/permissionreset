@@ -160,3 +160,92 @@ rules:
 		t.Error("a rule sets dacl_flags: []: UsesDACLFlags() = false, want true")
 	}
 }
+
+// TestDACLFlagsNullRejected: a null value for dacl_flags is not a legal
+// spelling of anything. yaml.v3 decodes a null key value into the Go zero
+// value without an error, which would make a bare `dacl_flags:` mean the same
+// as the key absent; the spec refuses it instead, at the node level before
+// the typed decode. Both spellings of null -- an empty value and an explicit
+// tilde -- are refused.
+func TestDACLFlagsNullRejected(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty value": `
+protocol: nfsv4
+default:
+  acl:
+    - "A::OWNER@:rwaDxtTnNcCoy"
+  dacl_flags:
+`,
+		"explicit tilde": `
+protocol: nfsv4
+default:
+  acl:
+    - "A::OWNER@:rwaDxtTnNcCoy"
+  dacl_flags: ~
+`,
+		"explicit null": `
+protocol: nfsv4
+default:
+  acl:
+    - "A::OWNER@:rwaDxtTnNcCoy"
+  dacl_flags: null
+`,
+	} {
+		_, err := Load(writeSpec(t, body))
+		if err == nil {
+			t.Errorf("%s: accepted; want refusal", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "dacl_flags: a null value is not a flag list") {
+			t.Errorf("%s: unexpected error: %v", name, err)
+		}
+	}
+}
+
+// TestDACLFlagsNullElementRejected: a null inside the list is not a flag
+// name, and yaml.v3 would decode it into the empty string without an error.
+// The list form is refused element by element, with the position named.
+func TestDACLFlagsNullElementRejected(t *testing.T) {
+	for name, el := range map[string]string{
+		"empty":     "",
+		"tilde":     "~",
+		"null word": "null",
+	} {
+		body := `
+protocol: nfsv4
+default:
+  acl:
+    - "A::OWNER@:rwaDxtTnNcCoy"
+  dacl_flags:
+    - protected
+    - ` + el + `
+`
+		_, err := Load(writeSpec(t, body))
+		if err == nil {
+			t.Errorf("%s: accepted; want refusal", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "dacl_flags: element 2 is null") {
+			t.Errorf("%s: unexpected error: %v", name, err)
+		}
+	}
+}
+
+// TestDACLFlagsEmptyListStillLegal: the null guards must not take the explicit
+// empty list with them. `dacl_flags: []` is the deliberate "clear the flags
+// word" spelling and stays accepted.
+func TestDACLFlagsEmptyListStillLegal(t *testing.T) {
+	s, err := Load(writeSpec(t, `
+protocol: nfsv4
+default:
+  acl:
+    - "A::OWNER@:rwaDxtTnNcCoy"
+  dacl_flags: []
+`))
+	if err != nil {
+		t.Fatalf("dacl_flags: [] refused: %v", err)
+	}
+	if _, set := s.Default.DACLFlags(); !set {
+		t.Fatal("dacl_flags: [] decoded as the key absent")
+	}
+}

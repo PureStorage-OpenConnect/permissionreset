@@ -115,7 +115,12 @@ func (c *Client) GetDACL(ref transport.Ref) (nfs4acl.DACL, error) {
 	})
 	if err != nil {
 		if isAttrNotSuppCallError(err) {
-			return nfs4acl.DACL{}, fmt.Errorf("nfs41: get DACL %s: %w", ref.Path, ErrDACLNotSupported)
+			// Same shape as the write path's mapping: the sentinel carries the
+			// caller's check, and the message keeps what the server answered.
+			var se *StatusError
+			errors.As(err, &se)
+			return nfs4acl.DACL{}, fmt.Errorf("nfs41: get DACL %s: %w (GETATTR returned %s (%d))",
+				ref.Path, ErrDACLNotSupported, xdr.Nfsstat4(se.Status), se.Status)
 		}
 		return nfs4acl.DACL{}, err
 	}

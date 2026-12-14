@@ -20,9 +20,15 @@ Operator-facing limitations for field deployment are in [field-preview/known-lim
   object, directories included, goes through one SETATTR of the dacl attribute. `--validate` is not
   supported with dacl mode in this release. `--restore-from` refuses it (a restore writes raw acl
   attribute bytes). Checkpoints and partition state bind the attribute, so a run cannot resume
-  across a change of `--nfs4-acl-attribute`. An omitted `dacl_flags:` keeps each object's current
-  flags word; whether a later change to a parent folder reaches an object written this way has not
-  been confirmed by a lab test, so the mode makes no claim about inheritance propagation.
+  across a change of `--nfs4-acl-attribute`. dacl mode requires `--one-filesystem`: attribute
+  support is reported per filesystem and is checked once, on the target root, so a run that could
+  cross onto another filesystem would find a missing attribute out per object. An omitted
+  `dacl_flags:` writes back the flags value read just before the write, so a concurrent change to
+  the flags word by another client in between is overwritten; this is the same single-writer
+  assumption `--compare` makes. dacl mode skips the disposable write probe the acl path uses, so a
+  rule the server rejects is reported per object, after earlier objects may have been written.
+  Whether a later change to a parent folder reaches an object written this way is unverified, so
+  the mode makes no claim about inheritance propagation.
 - Symlink TOCTOU: trusted-tree model — target namespace assumed stable during run. A regular file can still be swapped for a symlink between the walker's `Lstat` and the apply worker's `Chmod`/`setxattr` (see [RISKS.md](../RISKS.md) item 4). Recommend a FlashBlade snapshot (instantaneous, free) before any run where concurrent filesystem modification is expected.
 - ACL size: FlashArray refuses an NFSv4.1 ACL write carrying more than 128 ACEs by default, with `NFS4ERR_INVAL`. An array setting can raise that limit, and Pure support can change it; FlashBlade accepts more (up to 1820). The tool does not refuse a spec whose ACL exceeds the limit, because FlashBlade accepts it. A dry run and `--validate` print one `WARNING` per rule whose ACL to write carries more than 128 ACEs, naming the rule and its ACE count and saying Pure support can raise the array limit; exactly 128 does not warn. On a real apply the array's refusal is reported as a clear error naming the path, the ACE count and the same advice, with the original error preserved underneath. A rule that keeps each object's DACL (`sacl:` with no `acl:`) writes the object's own DACL too, which cannot be counted at spec time: the warned count covers only the rule's own ACEs, so it is a lower bound — a dry run does not read the objects to count what the write will also carry — and the apply-time error mapping is what reports it if the combined ACL is refused. `--restore-from` warns nothing on a dry run (it reads a snapshot, not the spec's targets), but a real restore write the array refuses for size is mapped the same way. In a partitioned run the warning prints once per rule, not once per partition job.
 - `--max-ops-per-compound` on the userspace transport is accepted and validated but only partially enforced — apply uses fixed two/three-operation COMPOUNDs, validate batches 4×(PUTFH+GETATTR). The flag does not yet cap the validate batch size.

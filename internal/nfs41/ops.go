@@ -516,27 +516,19 @@ func encodedACLLength(attr uint32, b []byte) (int, error) {
 }
 
 // encodedDACLLength measures a FATTR4_DACL value: an aclflag4 word, then the
-// same count-prefixed ACE array FATTR4_ACL carries. It walks the ACEs exactly
-// as encodedACLLength does, from offset 4 instead of 0; an attrlist4 shorter
-// than the flags word is truncated outright.
+// same count-prefixed ACE array FATTR4_ACL carries. It validates the flags
+// word is present in full, then walks the ACEs exactly as encodedACLLength
+// does on the bytes from offset 4; an attrlist4 shorter than the flags word
+// plus the ACE count is truncated outright.
 func encodedDACLLength(attr uint32, b []byte) (int, error) {
-	if len(b) < 4 {
-		return 0, fmt.Errorf("nfs41: attribute %d is truncated before its aclflag4 word", attr)
+	if len(b) < 8 {
+		return 0, fmt.Errorf("nfs41: attribute %d is truncated before its aclflag4 word and ACE count", attr)
 	}
-	count := binary.BigEndian.Uint32(b[4:8])
-	off := 8
-	for i := uint32(0); i < count; i++ {
-		if len(b)-off < 16 {
-			return 0, fmt.Errorf("nfs41: attribute %d ACE %d is truncated", attr, i)
-		}
-		whoLen := uint64(binary.BigEndian.Uint32(b[off+12 : off+16]))
-		aceLen := uint64(16) + whoLen + xdrPadding(whoLen)
-		if aceLen > uint64(len(b)-off) {
-			return 0, fmt.Errorf("nfs41: attribute %d ACE %d is truncated", attr, i)
-		}
-		off += int(aceLen)
+	n, err := encodedACLLength(attr, b[4:])
+	if err != nil {
+		return 0, err
 	}
-	return off, nil
+	return n + 4, nil
 }
 
 func encodedSettimeLength(attr uint32, b []byte) (int, error) {

@@ -100,3 +100,60 @@ func TestLegacyPartitionStateDecodesAsACL(t *testing.T) {
 		t.Errorf("resume ran %v, want [a b c]", f.ran)
 	}
 }
+
+// TestACLAttributeEncodingConsistent: one encoding everywhere -- a dacl-mode
+// run records "acl_attribute": "dacl", and an acl-mode run records nothing,
+// whatever spelling named the default. The same encoding is what the
+// per-attempt summaries, the evidence manifest and the aggregate report use
+// (only a dacl run carries the key).
+func TestACLAttributeEncodingConsistent(t *testing.T) {
+	for name, attr := range map[string]string{
+		"empty":   "",
+		"acl":     "acl",
+		"unknown": "some-attribute",
+	} {
+		p := loadTree(t)
+		if _, err := Execute(context.Background(), p, Options{Mode: ModeApply, ACLAttribute: attr, ToolVersion: "v1"}, (&fakeRunner{}).run); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		data, err := os.ReadFile(filepath.Join(p.StateDir, StateName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "acl_attribute") {
+			t.Errorf("%s: acl-mode state records acl_attribute:\n%s", name, data)
+		}
+	}
+
+	p := loadTree(t)
+	if _, err := Execute(context.Background(), p, Options{Mode: ModeApply, ACLAttribute: "dacl", ToolVersion: "v1"}, (&fakeRunner{fail: map[string]bool{"a": true}}).run); err == nil {
+		t.Fatal("run completed; want a failed partition to resume from")
+	}
+	data, err := os.ReadFile(filepath.Join(p.StateDir, StateName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"acl_attribute": "dacl"`) {
+		t.Errorf("dacl-mode state does not record the attribute:\n%s", data)
+	}
+	// The aggregate report carries the same encoding: "dacl" for the dacl run.
+	st, err := loadState(p.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep := aggregate(p, st, ModeApply); rep.ACLAttribute != "dacl" {
+		t.Errorf("report ACLAttribute = %q, want dacl", rep.ACLAttribute)
+	}
+	// And an acl run's report carries nothing.
+	q := loadTree(t)
+	if _, err := Execute(context.Background(), q, Options{Mode: ModeApply, ToolVersion: "v1"}, (&fakeRunner{fail: map[string]bool{"a": true}}).run); err == nil {
+		t.Fatal("run completed; want a failed partition to resume from")
+	}
+	stq, err := loadState(q.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep := aggregate(q, stq, ModeApply); rep.ACLAttribute != "" {
+		t.Errorf("acl-mode report ACLAttribute = %q, want empty", rep.ACLAttribute)
+	}
+}

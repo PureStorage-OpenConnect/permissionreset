@@ -226,6 +226,15 @@ type Config struct {
 	RetryBaseDelay     time.Duration
 	AllowNonPureServer bool
 
+	// RefuseFlashArray refuses a FlashArray even when AllowNonPureServer is
+	// set. The override exists so protocol probes can run against one, and a
+	// caller that needs it for those probes may still have nothing to do on a
+	// FlashArray itself: the dacl-attribute mode refuses it outright, because
+	// FlashArray does not offer attribute 58 and the mode never falls back to
+	// the acl attribute. A FlashArray refused this way reports the same
+	// sentinel the un-overridden gate uses, ErrFlashArrayNotSupported.
+	RefuseFlashArray bool
+
 	// Auth is the AUTH_SYS credential every call carries. Nil means "build one
 	// from the running process", which is CurrentAuthSys and is what the kernel
 	// client would send from the same account.
@@ -465,7 +474,7 @@ func newClientWithDialer(ctx context.Context, cfg Config, d Dialer) (*Client, er
 	// admits one and mislabels it. See ErrFlashArrayNotSupported.
 	if isFlashArrayIdentity(c.identity) {
 		cfg.Log(fmt.Sprintf("nfs41: server %s identified itself as %q", serverName, c.identity.ImplName))
-		if !cfg.AllowNonPureServer {
+		if !cfg.AllowNonPureServer || cfg.RefuseFlashArray {
 			return fail(ErrFlashArrayNotSupported)
 		}
 		// The override is what the FlashArray protocol probes run under. Record the

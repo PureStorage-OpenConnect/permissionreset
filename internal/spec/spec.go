@@ -71,8 +71,9 @@ type RulePerms struct {
 	// DaclFlags is the dacl-mode control-flag list ("auto_inherit",
 	// "protected", "defaulted") to write as the dacl attribute's flags word,
 	// alongside acl:. Like Sacl it is *[]string, for the same reason: presence
-	// is the meaning. The key absent means "keep the object's current flags
-	// word"; `dacl_flags: []` is an explicit, deliberate empty list that clears
+	// is the meaning. The key absent means "write back the flags value read
+	// just before the write"; `dacl_flags: []` is an explicit, deliberate
+	// empty list that clears
 	// all three flags. It is legal only for protocol nfsv4 and only on a rule
 	// that also names acl:, and it is a separate key from dacl: (the SMB
 	// rule's ACE list), which it does not reuse or affect.
@@ -279,6 +280,21 @@ type SMBConfig struct {
 // source is used in error messages (e.g. a file path or "<generated>").
 // It shares all validation with Load.
 func Parse(data []byte, source string) (*Spec, error) {
+	// dacl_flags is validated at the node level before the typed decode, for
+	// one reason the typed decode cannot express: yaml.v3 answers a null
+	// (a bare `dacl_flags:` or an explicit `~`, and a null element) by setting
+	// the Go zero value -- nil pointer, empty string -- without an error, so
+	// both shapes would decode into "key absent" and "empty name" silently.
+	// Neither is a legal spelling: null is not a flag list, and no flag is
+	// named by the empty string. See rejectNullDaclFlags.
+	var root yaml.Node
+	if err := yaml.NewDecoder(strings.NewReader(string(data))).Decode(&root); err != nil {
+		return nil, fmt.Errorf("parse spec %s: %w", source, err)
+	}
+	if err := rejectNullDaclFlags(&root); err != nil {
+		return nil, fmt.Errorf("spec %s: %w", source, err)
+	}
+
 	var s Spec
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	dec.KnownFields(true)
@@ -289,6 +305,53 @@ func Parse(data []byte, source string) (*Spec, error) {
 		return nil, fmt.Errorf("spec %s: %w", source, err)
 	}
 	return &s, nil
+}
+
+// rejectNullDaclFlags walks the parsed YAML document and refuses every
+// dacl_flags: key whose value is null, or whose list carries a null element.
+// Only a sequence of non-null strings -- the empty list included -- is a legal
+// value. It walks every mapping, not just the shapes that hold rules today,
+// so a future nesting of the same key cannot reintroduce the hole.
+func rejectNullDaclFlags(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.DocumentNode:
+		for _, c := range n.Content {
+			if err := rejectNullDaclFlags(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, val := n.Content[i], n.Content[i+1]
+			if key.Value != "dacl_flags" {
+				if err := rejectNullDaclFlags(val); err != nil {
+					return err
+				}
+				continue
+			}
+			if val.Tag == "!!null" {
+				return fmt.Errorf("dacl_flags: a null value is not a flag list; omit the key to write each object's current flags word back, or write [] to clear the flags")
+			}
+			if val.Kind == yaml.SequenceNode {
+				for j, el := range val.Content {
+					if el.Tag == "!!null" {
+						return fmt.Errorf("dacl_flags: element %d is null; every element must name a flag (auto_inherit, protected, defaulted)", j+1)
+					}
+				}
+			}
+		}
+		return nil
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			if err := rejectNullDaclFlags(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 func Load(path string) (*Spec, error) {

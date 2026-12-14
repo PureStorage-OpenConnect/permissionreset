@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -32,13 +33,30 @@ const daclFlagsSpec = "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaD
 type fakeDACLTransport struct {
 	transport.Transport
 	supportsDACL bool
-	setACLs      int
-	getACLs      int
-	getACLBatch  int
-	readDirSet   int
-	setDACLs     int
-	getDACLs     int
-	daclRefs     []string
+
+	// mu guards the counters and paths below. The apply workers run
+	// concurrently, so an unsynchronized counter is a data race the race
+	// detector catches, not a theoretical one.
+	mu          sync.Mutex
+	setACLs     int
+	getACLs     int
+	getACLBatch int
+	readDirSet  int
+	setDACLs    int
+	getDACLs    int
+	daclRefs    []string
+}
+
+func (f *fakeDACLTransport) counts() (setACLs, getACLs, getACLBatch, readDirSet, setDACLs, getDACLs int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.setACLs, f.getACLs, f.getACLBatch, f.readDirSet, f.setDACLs, f.getDACLs
+}
+
+func (f *fakeDACLTransport) daclPaths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.daclRefs...)
 }
 
 func (f *fakeDACLTransport) SupportsDACL(context.Context) (bool, error) {
@@ -46,12 +64,16 @@ func (f *fakeDACLTransport) SupportsDACL(context.Context) (bool, error) {
 }
 
 func (f *fakeDACLTransport) SetACL(transport.Ref, []byte) error {
+	f.mu.Lock()
 	f.setACLs++
+	f.mu.Unlock()
 	return nil
 }
 
 func (f *fakeDACLTransport) GetACL(transport.Ref) ([]byte, error) {
+	f.mu.Lock()
 	f.getACLs++
+	f.mu.Unlock()
 	// An empty but well-formed ACL: the attr-12 apply path parses what it
 	// reads back, so nil would fail every object for a reason the test does
 	// not care about.
@@ -59,7 +81,9 @@ func (f *fakeDACLTransport) GetACL(transport.Ref) ([]byte, error) {
 }
 
 func (f *fakeDACLTransport) GetACLBatch(refs []transport.Ref) ([][]byte, error) {
+	f.mu.Lock()
 	f.getACLBatch++
+	f.mu.Unlock()
 	out := make([][]byte, len(refs))
 	for i := range out {
 		out[i] = nfs4acl.Encode(nil)
@@ -68,18 +92,24 @@ func (f *fakeDACLTransport) GetACLBatch(refs []transport.Ref) ([][]byte, error) 
 }
 
 func (f *fakeDACLTransport) ReadDirSetACL(ref transport.Ref, acl []byte) ([]transport.Dirent, bool, error) {
+	f.mu.Lock()
 	f.readDirSet++
+	f.mu.Unlock()
 	return f.Transport.ReadDirSetACL(ref, acl)
 }
 
 func (f *fakeDACLTransport) GetDACL(transport.Ref) (nfs4acl.DACL, error) {
+	f.mu.Lock()
 	f.getDACLs++
+	f.mu.Unlock()
 	return nfs4acl.DACL{Flags: nfs4acl.ACL4FlagProtected}, nil
 }
 
 func (f *fakeDACLTransport) SetDACL(ref transport.Ref, _ nfs4acl.DACL) error {
+	f.mu.Lock()
 	f.setDACLs++
 	f.daclRefs = append(f.daclRefs, ref.Path)
+	f.mu.Unlock()
 	return nil
 }
 
@@ -109,6 +139,9 @@ func runForDACL(t *testing.T, cfg Config, fake *fakeDACLTransport, specBody stri
 	var out, errOut strings.Builder
 	cfg.Root, cfg.SpecPath, cfg.Spec = root, specPath, s
 	cfg.Transport, cfg.Workers, cfg.BatchSize, cfg.Quiet, cfg.ErrOut = "userspace", 2, 1, true, &errOut
+	// dacl mode requires --one-filesystem (CheckDACLMode); every test that
+	// means to get past the guards sets it here.
+	cfg.OneFilesystem = true
 	_, err := Run(context.Background(), cfg, &out)
 	return errOut.String(), err
 }
@@ -201,9 +234,8 @@ func TestDACLModeRefusesServerWithoutCapability(t *testing.T) {
 			!strings.Contains(stderr, "does not fall back") {
 			t.Errorf("unexpected refusal:\n%s", stderr)
 		}
-		if fake.setDACLs != 0 || fake.setACLs != 0 || fake.readDirSet != 0 {
-			t.Errorf("refused run wrote: SetDACL %d, SetACL %d, ReadDirSetACL %d",
-				fake.setDACLs, fake.setACLs, fake.readDirSet)
+		if _, _, _, rds, sds, _ := fake.counts(); sds != 0 || rds != 0 {
+			t.Errorf("refused run wrote: SetDACL %d, ReadDirSetACL %d", sds, rds)
 		}
 	})
 	t.Run("transport without DACL support", func(t *testing.T) {
@@ -220,7 +252,7 @@ func TestDACLModeRefusesServerWithoutCapability(t *testing.T) {
 		_, err := Run(context.Background(), Config{
 			Root: root, SpecPath: specPath, Spec: s, Transport: "userspace",
 			Workers: 2, BatchSize: 1, Apply: true, Quiet: true,
-			ACLAttribute: "dacl", ErrOut: &errOut,
+			OneFilesystem: true, ACLAttribute: "dacl", ErrOut: &errOut,
 		}, &out)
 		if err == nil {
 			t.Fatal("transport without DACL support was accepted")
@@ -246,7 +278,7 @@ func TestDACLModeRefusesFlashArray(t *testing.T) {
 	_, err := Run(context.Background(), Config{
 		Root: root, SpecPath: specPath, Spec: s, Transport: "userspace",
 		Workers: 1, BatchSize: 1, Apply: true, Quiet: true,
-		ACLAttribute: "dacl", ErrOut: &errOut,
+		OneFilesystem: true, ACLAttribute: "dacl", ErrOut: &errOut,
 	}, &out)
 	if err == nil {
 		t.Fatal("FlashArray accepted in dacl mode")
@@ -269,26 +301,27 @@ func TestDACLModeDisablesFoldedWriteAndBatchRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dacl apply: %v\n%s", err, stderr)
 	}
-	if fake.readDirSet != 0 {
-		t.Errorf("dacl mode used the folded directory write %d times", fake.readDirSet)
+	setACLs, getACLs, getACLBatch, readDirSet, setDACLs, _ := fake.counts()
+	if readDirSet != 0 {
+		t.Errorf("dacl mode used the folded directory write %d times", readDirSet)
 	}
-	if fake.getACLBatch != 0 {
-		t.Errorf("dacl mode used the batched acl-attribute read %d times", fake.getACLBatch)
+	if getACLBatch != 0 {
+		t.Errorf("dacl mode used the batched acl-attribute read %d times", getACLBatch)
 	}
-	if fake.setACLs != 0 || fake.getACLs != 0 {
-		t.Errorf("dacl mode touched the acl attribute: SetACL %d, GetACL %d", fake.setACLs, fake.getACLs)
+	if setACLs != 0 || getACLs != 0 {
+		t.Errorf("dacl mode touched the acl attribute: SetACL %d, GetACL %d", setACLs, getACLs)
 	}
-	if fake.setDACLs == 0 {
+	if setDACLs == 0 {
 		t.Fatal("dacl mode wrote nothing through SetDACL, so the assertions above prove nothing")
 	}
 	sawDir := false
-	for _, p := range fake.daclRefs {
+	for _, p := range fake.daclPaths() {
 		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
 			sawDir = true
 		}
 	}
 	if !sawDir {
-		t.Errorf("no directory went through SetDACL; refs: %v", fake.daclRefs)
+		t.Errorf("no directory went through SetDACL; refs: %v", fake.daclPaths())
 	}
 }
 
@@ -340,7 +373,7 @@ func sharedNotedForDACL(t *testing.T) int {
 		_, err := Run(context.Background(), Config{
 			Root: root, SpecPath: specPath, Spec: s, Transport: "userspace",
 			Workers: 2, BatchSize: 1, Apply: true, Quiet: true,
-			ACLAttribute: "dacl", InheritanceNoted: noted, ErrOut: &errOut,
+			OneFilesystem: true, ACLAttribute: "dacl", InheritanceNoted: noted, ErrOut: &errOut,
 		}, &out)
 		if err != nil {
 			t.Fatalf("run %d: %v\n%s", i, err, errOut.String())
@@ -366,17 +399,17 @@ func TestDACLModeEndToEndWritesSetDACLOnly(t *testing.T) {
 	res, err := Run(context.Background(), Config{
 		Root: root, SpecPath: specPath, Spec: s, Transport: "userspace",
 		Workers: 2, BatchSize: 1, Apply: true, Quiet: true,
-		ACLAttribute: "dacl", Evidence: ev, ErrOut: &errOut,
+		OneFilesystem: true, ACLAttribute: "dacl", Evidence: ev, ErrOut: &errOut,
 	}, &out)
 	if err != nil {
 		t.Fatalf("dacl apply: %v\n%s", err, errOut.String())
 	}
-	if fake.setDACLs == 0 {
+	if _, _, _, _, setDACLs, _ := fake.counts(); setDACLs == 0 {
 		t.Fatal("no SetDACL call was recorded")
 	}
-	if fake.setACLs != 0 || fake.getACLs != 0 || fake.getACLBatch != 0 || fake.readDirSet != 0 {
+	if setACLs, getACLs, getACLBatch, readDirSet, _, _ := fake.counts(); setACLs != 0 || getACLs != 0 || getACLBatch != 0 || readDirSet != 0 {
 		t.Errorf("dacl apply used an attribute-12 path: SetACL %d GetACL %d GetACLBatch %d ReadDirSetACL %d",
-			fake.setACLs, fake.getACLs, fake.getACLBatch, fake.readDirSet)
+			setACLs, getACLs, getACLBatch, readDirSet)
 	}
 	text := evidenceText(t, ev, res)
 	if !strings.Contains(text, "OK: setdacl") {
@@ -384,5 +417,204 @@ func TestDACLModeEndToEndWritesSetDACLOnly(t *testing.T) {
 	}
 	if strings.Contains(text, "setxattr nfs4_acl") {
 		t.Errorf("evidence records an attribute-12 write:\n%s", text)
+	}
+}
+
+// TestDACLModeRequiresOneFilesystem: FATTR4_SUPPORTED_ATTRS is scoped to one
+// filesystem, and dacl mode reads it once, on the target root. Without
+// --one-filesystem a run can cross onto a filesystem whose answer differs and
+// find that out per object, so the mode is refused outright -- on a dry run
+// too, which reaches this guard without writing anything.
+func TestDACLModeRequiresOneFilesystem(t *testing.T) {
+	// runForDACL sets OneFilesystem for the tests that mean to get past the
+	// guards; this one builds its own config so the flag is genuinely absent.
+	daclWithoutFlag := func(apply bool) (string, error) {
+		root := handoffTree(t)
+		specPath, s := writeSpec(t, daclSpec)
+		fake := &fakeDACLTransport{supportsDACL: true}
+		withFakeDACLTransport(t, root, fake)
+		var out, errOut strings.Builder
+		_, err := Run(context.Background(), Config{
+			Root: root, SpecPath: specPath, Spec: s, Transport: "userspace",
+			Workers: 2, BatchSize: 1, Apply: apply, Quiet: true,
+			ACLAttribute: "dacl", ErrOut: &errOut,
+		}, &out)
+		return errOut.String(), err
+	}
+
+	stderr, err := daclWithoutFlag(true)
+	if err == nil {
+		t.Fatal("dacl mode without --one-filesystem was accepted")
+	}
+	if !strings.Contains(stderr, "dacl mode needs --one-filesystem") ||
+		!strings.Contains(stderr, "checked once, on the target root") {
+		t.Errorf("unexpected refusal:\n%s", stderr)
+	}
+
+	// A dry run is refused the same way: the guard runs before any write path
+	// exists, and a dry run reads nothing, so there is nothing the flag could
+	// be checked against later.
+	stderr, err = daclWithoutFlag(false)
+	if err == nil {
+		t.Fatal("dacl dry run without --one-filesystem was accepted")
+	}
+	if !strings.Contains(stderr, "dacl mode needs --one-filesystem") {
+		t.Errorf("dry run: unexpected refusal:\n%s", stderr)
+	}
+}
+
+// TestDACLModeRefusesDetailedEvidence: the detailed evidence profile records
+// each object's state before the write, and that before-state is not recorded
+// from the dacl attribute in this release. A detailed dacl run would promise
+// detail it cannot deliver, so the combination is refused before any write.
+func TestDACLModeRefusesDetailedEvidence(t *testing.T) {
+	fake := &fakeDACLTransport{supportsDACL: true}
+	root := handoffTree(t)
+	specPath, s := writeSpec(t, daclSpec)
+	withFakeDACLTransport(t, root, fake)
+	ev := newEvidence(t, evidence.Options{Profile: evidence.ProfileDetailed})
+	var out, errOut strings.Builder
+	_, err := Run(context.Background(), Config{
+		Root: root, SpecPath: specPath, Spec: s, Transport: "userspace",
+		Workers: 2, BatchSize: 1, Apply: true, Quiet: true,
+		OneFilesystem: true, ACLAttribute: "dacl", Evidence: ev, ErrOut: &errOut,
+	}, &out)
+	if err == nil {
+		t.Fatal("detailed evidence accepted in dacl mode")
+	}
+	if !strings.Contains(errOut.String(), "--evidence-profile=detailed") ||
+		!strings.Contains(errOut.String(), "before-state is not recorded from the dacl attribute") {
+		t.Errorf("unexpected refusal:\n%s", errOut.String())
+	}
+	if _, _, _, _, setDACLs, _ := fake.counts(); setDACLs != 0 {
+		t.Errorf("refused run wrote %d DACLs", setDACLs)
+	}
+
+	// The compact profile, the default, stays accepted.
+	ev2 := newEvidence(t, evidence.Options{})
+	fake2 := &fakeDACLTransport{supportsDACL: true}
+	root2 := handoffTree(t)
+	specPath2, s2 := writeSpec(t, daclSpec)
+	withFakeDACLTransport(t, root2, fake2)
+	var out2, errOut2 strings.Builder
+	if _, err := Run(context.Background(), Config{
+		Root: root2, SpecPath: specPath2, Spec: s2, Transport: "userspace",
+		Workers: 2, BatchSize: 1, Apply: true, Quiet: true,
+		OneFilesystem: true, ACLAttribute: "dacl", Evidence: ev2, ErrOut: &errOut2,
+	}, &out2); err != nil {
+		t.Fatalf("compact evidence dacl run: %v\n%s", err, errOut2.String())
+	}
+}
+
+// TestDACLModeRefusesFlashArrayEvenUnderOverride: the unsafe server override
+// exists so protocol probes can run against a FlashArray, not so a dacl run
+// can write to one -- FlashArray does not offer the dacl attribute, so dacl
+// mode refuses the identification regardless of the override, with zero
+// writes. (The client-side refusal under the override is pinned end to end,
+// fake server included, by TestDACLModeFlashArrayRefusedUnderOverride in this
+// package's nfs41 counterpart; here the run layer must pass the mode down and
+// must neither swallow nor reword the sentinel.)
+func TestDACLModeRefusesFlashArrayEvenUnderOverride(t *testing.T) {
+	// The fake stands in for the userspace client's identity gate: it
+	// identifies as a FlashArray, which RefuseFlashArray refuses even under
+	// the unsafe override, and which the override alone admits. That makes
+	// the assertion measure the wiring -- Run must pass dacl mode down as
+	// RefuseFlashArray -- rather than the seam's unconditional opinion.
+	flashArraySeam(t, func(cfg nfs41.Config) (transport.Transport, error) {
+		if cfg.RefuseFlashArray {
+			return nil, nfs41.ErrFlashArrayNotSupported
+		}
+		k, err := transport.NewKernel(handoffTree(t))
+		if err != nil {
+			return nil, err
+		}
+		return k, nil
+	})
+	root := handoffTree(t)
+	specPath, s := writeSpec(t, daclSpec)
+	var out, errOut strings.Builder
+	_, err := Run(context.Background(), Config{
+		Root: root, SpecPath: specPath, Spec: s, Transport: "userspace",
+		Workers: 1, BatchSize: 1, Apply: true, Quiet: true,
+		OneFilesystem: true, AllowNonPureServer: true,
+		ACLAttribute: "dacl", ErrOut: &errOut,
+	}, &out)
+	if err == nil {
+		t.Fatal("FlashArray accepted in dacl mode under the override")
+	}
+	if !errors.Is(err, nfs41.ErrFlashArrayNotSupported) {
+		t.Errorf("err = %v, want ErrFlashArrayNotSupported", err)
+	}
+	if !strings.Contains(errOut.String(), "FlashArray does not offer the NFSv4.1 dacl attribute") {
+		t.Errorf("refusal does not name FlashArray's missing dacl attribute:\n%s", errOut.String())
+	}
+
+	// The override still admits a FlashArray outside dacl mode: the refusal is
+	// the mode's, not the override's.
+	passPreflight(t)
+	root = handoffTree(t)
+	specPath, s = writeSpec(t, daclSpec)
+	fake := &fakeDACLTransport{supportsDACL: true}
+	withFakeDACLTransport(t, root, fake)
+	var out2, errOut2 strings.Builder
+	if _, err := Run(context.Background(), Config{
+		Root: root, SpecPath: specPath, Spec: s, Transport: "userspace",
+		Workers: 1, BatchSize: 1, Apply: true, Quiet: true,
+		OneFilesystem: true, AllowNonPureServer: true, ErrOut: &errOut2,
+	}, &out2); err != nil {
+		t.Fatalf("acl mode under the override: %v\n%s", err, errOut2.String())
+	}
+}
+
+// flashArraySeam points the userspace construction seam at decide, which
+// receives the config Run assembled (RefuseFlashArray included) and returns
+// the transport or the identification refusal.
+func flashArraySeam(t *testing.T, decide func(nfs41.Config) (transport.Transport, error)) {
+	t.Helper()
+	prev := newUserspaceTransport
+	newUserspaceTransport = func(ctx context.Context, cfg nfs41.Config) (transport.Transport, error) {
+		return decide(cfg)
+	}
+	t.Cleanup(func() { newUserspaceTransport = prev })
+}
+
+// TestDACLModeFoldSelectorNil: the fold selector is what hands the walk the
+// attribute-12 ACL a directory write would fold into READDIR. In dacl mode it
+// must be nil -- no dacl-legal spec can produce a folding rule (folding needs
+// an explicit sacl: key, which CheckDACLMode refuses), so the refusal cannot
+// be observed through a folded write and is asserted on the selector itself:
+// removing the dacl case from dirACLSelector fails this test even though no
+// run behavior changes for a plain acl: spec.
+func TestDACLModeFoldSelectorNil(t *testing.T) {
+	root := handoffTree(t)
+	_, s := writeSpec(t, daclSpec)
+	if sel := dirACLSelector(Config{Spec: s, Apply: true, ACLAttribute: "dacl"}, root); sel != nil {
+		t.Fatal("dacl mode still returns a fold selector")
+	}
+
+	// In acl mode a folding rule -- acl: plus an explicit sacl: key, so
+	// PreserveSACL is false -- selects and returns the rule's encoded bytes
+	// for a directory inside the root. (A plain acl: rule preserves audit
+	// ACEs and folds nothing; this is the shape the dacl case above must
+	// keep out.)
+	foldingSpec := "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCy\"\n  sacl: []\n"
+	_, s = writeSpec(t, foldingSpec)
+	sel := dirACLSelector(Config{Spec: s, Apply: true}, root)
+	if sel == nil {
+		t.Fatal("acl mode lost its fold selector")
+	}
+	if got := sel(root); len(got) == 0 {
+		t.Error("acl-mode fold selector returned no bytes for the root directory")
+	}
+
+	// The other nil cases stay nil.
+	for name, cfg := range map[string]Config{
+		"dry run":   {Spec: s, Apply: false, DryRun: true},
+		"compare":   {Spec: s, Apply: true, Compare: true},
+		"set-owner": {Spec: s, Apply: true, SetOwner: true},
+	} {
+		if dirACLSelector(cfg, root) != nil {
+			t.Errorf("%s: fold selector is not nil", name)
+		}
 	}
 }

@@ -85,7 +85,7 @@ guard and is never reported by `MissingSACL`.
 
 ## dacl_flags (dacl mode, stage 2a)
 
-- `RulePerms.DaclFlags *[]string` (yaml `dacl_flags:`, same level as acl:/sacl:) — presence-sensitive like Sacl: key absent = keep the object's current flags word; `[]` = explicit clear of all three flags
+- `RulePerms.DaclFlags *[]string` (yaml `dacl_flags:`, same level as acl:/sacl:) — presence-sensitive like Sacl: key absent = write back the flags value read just before the write; `[]` = explicit clear of all three flags
 - Names: auto_inherit, protected, defaulted (nfs4acl.ACL4Flag*); unknown names, duplicates, missing acl:, and non-nfsv4 protocols are all refused in validatePerms
 - `(*RulePerms).DACLFlags() (flags uint32, set bool)` is the accessor; `Spec.UsesDACLFlags()` tells run whether a spec is dacl-mode-only (stage 2b wires the refusal)
 - Never reuse the `dacl:` key — that one is the SMB rule's ACE list

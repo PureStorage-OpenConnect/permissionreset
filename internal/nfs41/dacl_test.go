@@ -260,3 +260,210 @@ func TestNoFallbackToACLAttribute(t *testing.T) {
 		t.Error("the fake holds an attribute-12 ACL after a refused SetDACL")
 	}
 }
+
+// TestDACLModeFlashArrayRefusedUnderOverride pins the client-side half of the
+// dacl-mode FlashArray refusal: the unsafe server override admits a FlashArray
+// for protocol probes, but a client built with RefuseFlashArray refuses the
+// same identification even with the override set -- the dacl mode has nothing
+// to do on a server that does not offer attribute 58, whatever the override
+// was needed for. The fake advertises bit 58, so the refusal can only come
+// from the identity, and the run layer's half of the wiring is pinned by
+// TestDACLModeRefusesFlashArrayEvenUnderOverride in internal/run.
+func TestDACLModeFlashArrayRefusedUnderOverride(t *testing.T) {
+	srv := startFakeServer(t,
+		withMaxFileSize(1<<46),
+		withImplID("purestorage.com", faImplName))
+	defer srv.Close()
+
+	cl, err := newTestClientErr(t, srv, Config{Connections: 1, AllowNonPureServer: true, RefuseFlashArray: true})
+	if err == nil {
+		cl.Close()
+		t.Fatal("dacl mode admitted a FlashArray under the unsafe server override")
+	}
+	if !errors.Is(err, ErrFlashArrayNotSupported) {
+		t.Fatalf("err = %v, want ErrFlashArrayNotSupported", err)
+	}
+	// Zero writes: the refusal happens at the identity gate, before the export
+	// is resolved, let alone any SETATTR sent.
+	if got := srv.CallCount(uint32(xdr.OP_SETATTR)); got != 0 {
+		t.Errorf("refused client sent %d SETATTRs, want 0", got)
+	}
+}
+
+// TestEncodedDACLLengthRejectsShortValues walks every value shorter than the
+// flags word plus the ACE count through the reference decode path -- the
+// attribute-length walker the generated decoder uses to find where attr 58
+// ends -- and requires an error, never a panic. A flags-only reply (4 bytes)
+// used to pass the 4-byte check and then read the ACE count at b[4:8].
+func TestEncodedDACLLengthRejectsShortValues(t *testing.T) {
+	bitmap := attributeBitmap([]uint32{fattr4DACL})
+	for n := 0; n < 8; n++ {
+		attrs := make([]byte, n)
+		for i := range attrs {
+			attrs[i] = 0xA5
+		}
+		decoded, err := DecodeAttrList(bitmap, attrs)
+		if err == nil {
+			t.Errorf("%d-byte FATTR4_DACL decoded without error: %v", n, decoded)
+		}
+	}
+
+	// A truncated ACE: flags word and ACE count present, the ACE header not.
+	aceCount := append(make([]byte, 4), 0, 0, 0, 1) // flags 0, one ACE
+	attrs := append(aceCount, 0, 0, 0, 0, 0, 0, 0, 0)
+	if _, err := DecodeAttrList(bitmap, attrs); err == nil {
+		t.Error("a DACL whose only ACE is truncated decoded without error")
+	}
+
+	// A complete zero-ACE DACL is the flags word plus the (empty) ACE array's
+	// count word: 8 bytes, and it decodes.
+	attrs = []byte{0, 0, 0, 2, 0, 0, 0, 0} // flags: PROTECTED, no ACEs
+	decoded, err := DecodeAttrList(bitmap, attrs)
+	if err != nil {
+		t.Fatalf("zero-ACE DACL: %v", err)
+	}
+	if len(decoded[fattr4DACL]) != 8 {
+		t.Errorf("zero-ACE DACL decoded to %d bytes, want 8", len(decoded[fattr4DACL]))
+	}
+}
+
+// TestReferenceDecodeRejectsTruncatedDACLReply runs a truncated FATTR4_DACL
+// through the full reference reply path -- a marshalled GETATTR COMPOUND
+// parsed by ParseCompound -- and requires the same error, not a panic. The
+// fast decoder declines unknown-width tails into this path, so a malformed
+// attribute must fail here cleanly.
+func TestReferenceDecodeRejectsTruncatedDACLReply(t *testing.T) {
+	bitmap, attrs := EncodeAttrList([]uint32{fattr4DACL}, [][]byte{{0, 0, 0, 2, 0, 0, 0, 1, 0, 0}})
+	res := xdr.Nfs_resop4{Resop: xdr.OP_GETATTR}
+	res.Opgetattr().Status = xdr.NFS4_OK
+	*res.Opgetattr().Resok4() = xdr.GETATTR4resok{Obj_attributes: xdr.Fattr4{Attrmask: bitmap, Attr_vals: attrs}}
+	reply := xdr.COMPOUND4res{Status: xdr.NFS4_OK, Resarray: []xdr.Nfs_resop4{res}}
+	var buf bytes.Buffer
+	reply.XdrMarshal(xdr.XdrOut{Out: &buf}, "")
+
+	fastDecodeEnabled = false
+	defer func() { fastDecodeEnabled = true }()
+	status, parsed, err := ParseCompound(buf.Bytes())
+	if err != nil {
+		t.Fatalf("ParseCompound: %v", err)
+	}
+	// The generated decoder parses fattr4 opaquely; the attribute walk that
+	// locates attr 58's end is getAttrResult's DecodeAttrList.
+	if _, err := getAttrResult(parsed[0]); err == nil {
+		t.Errorf("status %d: a GETATTR reply with a truncated FATTR4_DACL decoded without error", status)
+	}
+}
+
+// TestDACLAdvertisedButRejectedMapsToErrDACLNotSupported: a server may
+// advertise bit 58 and still answer a read of the attribute with
+// NFS4ERR_ATTRNOTSUPP; GetDACL maps that onto ErrDACLNotSupported like the
+// write path does (TestSetDACLAttrNotSuppMapsToErrDACLNotSupported), so the
+// caller's refusal names the dacl attribute either way.
+func TestDACLAdvertisedButRejectedMapsToErrDACLNotSupported(t *testing.T) {
+	srv := startFakeServer(t)
+	srv.AddTree(daclTestTree())
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/fs"})
+	if _, err := cl.SupportsDACL(context.Background()); err != nil {
+		t.Fatalf("SupportsDACL: %v", err)
+	}
+	// The capability probe is done; the next GETATTR is the attribute read.
+	srv.InjectOnce(uint32(xdr.OP_GETATTR), errAttrNotSupp)
+	_, err := cl.GetDACL(transport.Ref{Path: "/fs/a", FH: []byte("a")})
+	if !errors.Is(err, ErrDACLNotSupported) {
+		t.Fatalf("GetDACL error = %v, want ErrDACLNotSupported", err)
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte("NFS4ERR_ATTRNOTSUPP")) {
+		t.Errorf("error does not name the original status: %v", err)
+	}
+}
+
+// TestDACLMixedAttributeReaddirParity: a READDIR reply whose entries carry
+// attribute 58 among other attributes decodes identically on the fast path
+// and on the generated path, entry by entry and attribute by attribute. The
+// fast decoder sizes attr 58 by walking its ACE array; if that walk were
+// wrong by one byte, every attribute after it in the same fattr4 -- and every
+// value in the entries after it -- would land differently, which is exactly
+// what this comparison catches.
+func TestDACLMixedAttributeReaddirParity(t *testing.T) {
+	dacl, err := nfs4acl.EncodeDACL(daclTestDACL())
+	if err != nil {
+		t.Fatalf("EncodeDACL: %v", err)
+	}
+	mode := []byte{0, 0, 0x02, 0x44} // 0o1044
+	size := []byte{0, 0, 0, 0, 0, 0, 0, 9}
+
+	entries := &xdr.Entry4{}
+	last := entries
+	for i, name := range []string{"a", "b", "c"} {
+		if i > 0 {
+			last.Nextentry = &xdr.Entry4{}
+			last = last.Nextentry
+		}
+		bitmap, vals := EncodeAttrList([]uint32{fattr4Mode, fattr4DACL, fattr4Size},
+			[][]byte{mode, dacl, size})
+		last.Cookie = uint64(i + 1)
+		last.Name = xdr.Component4(name)
+		last.Attrs = xdr.Fattr4{Attrmask: bitmap, Attr_vals: vals}
+	}
+
+	res := xdr.Nfs_resop4{Resop: xdr.OP_READDIR}
+	res.Opreaddir().Status = xdr.NFS4_OK
+	*res.Opreaddir().Resok4() = xdr.READDIR4resok{Reply: xdr.Dirlist4{Entries: entries, Eof: true}}
+	reply := xdr.COMPOUND4res{Status: xdr.NFS4_OK, Resarray: []xdr.Nfs_resop4{res}}
+	var buf bytes.Buffer
+	reply.XdrMarshal(xdr.XdrOut{Out: &buf}, "")
+	raw := buf.Bytes()
+
+	_, fast, ok, err := decodeCompoundFast(raw)
+	if err != nil || !ok {
+		t.Fatalf("the fast decoder declined a READDIR carrying attr 58 (ok=%v, err=%v)", ok, err)
+	}
+	if len(fast) != 1 || len(fast[0].Entries) != 3 {
+		t.Fatalf("fast decode: %d results, %d entries", len(fast), len(fast[0].Entries))
+	}
+	fastAttrsByName := map[string]attrList{}
+	for _, fe := range fast[0].Entries {
+		fastAttrsByName[string(fe.Name)] = fe.Attrs
+	}
+
+	fastDecodeEnabled = false
+	defer func() { fastDecodeEnabled = true }()
+	_, parsed, err := ParseCompound(raw)
+	if err != nil {
+		t.Fatalf("ParseCompound: %v", err)
+	}
+	rd := parsed[0].Opreaddir()
+	if uint32(rd.Status) != NFS4_OK {
+		t.Fatalf("generated decode status %d", rd.Status)
+	}
+
+	// Both sides land on the same per-attribute values within each entry's
+	// fattr4: the fast side slices the raw reply, the generated side hands
+	// over the generated Fattr4 struct. Comparing by name pairs the entries
+	// up; the entry counts above bound the comparison.
+	genAttrsByName := map[string]map[uint32][]byte{}
+	for gen := rd.Resok4().Reply.Entries; gen != nil; gen = gen.Nextentry {
+		attrs, err := DecodeAttrList(gen.Attrs.Attrmask, gen.Attrs.Attr_vals)
+		if err != nil {
+			t.Fatalf("entry %q: generated fattr4 did not decode: %v", gen.Name, err)
+		}
+		genAttrsByName[string(gen.Name)] = attrs
+	}
+	if len(genAttrsByName) != len(fastAttrsByName) {
+		t.Fatalf("generated decode produced %d entries, fast produced %d",
+			len(genAttrsByName), len(fastAttrsByName))
+	}
+	for name, fastAttrs := range fastAttrsByName {
+		genAttrs, ok := genAttrsByName[name]
+		if !ok {
+			t.Fatalf("fast decode produced entry %q the generated one did not", name)
+		}
+		for _, bit := range []uint32{fattr4Mode, fattr4DACL, fattr4Size} {
+			fa, _ := fastAttrs.get(bit)
+			ga := genAttrs[bit]
+			if !bytes.Equal(fa, ga) {
+				t.Errorf("entry %q attr %d: fast %x vs generated %x", name, bit, fa, ga)
+			}
+		}
+	}
+}

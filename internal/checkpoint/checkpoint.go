@@ -98,10 +98,18 @@ func RunHash(specPath, target, protocol, toolVersion string, excludes []string, 
 // so resuming its checkpoint in acl mode (or the reverse) would mix two
 // attribute families under one progress record. Adding the field only for dacl
 // keeps today's acl-mode bytes identical, which is what keeps every existing
-// checkpoint valid. The field is written before the excludes, separated by its
-// own "\x00" like the one-filesystem field, so an exclude pattern cannot
-// collide with it. aclAttribute is "" or "acl" for the default; any other
-// non-empty value is written as given.
+// checkpoint valid.
+//
+// The mode field is a fixed token in the same region as the one-filesystem
+// field -- after toolVersion, before the one-filesystem token and the excludes
+// -- so an exclude pattern can never reproduce it: excludes always follow the
+// fixed fields, and the first byte that differs between the two modes sits
+// inside that fixed region, ahead of anything an exclude could contribute.
+// (An exclude string is free text, so a marker appended after the excludes --
+// or one shaped like the "\x00"+pattern chunks the loop writes -- could be
+// manufactured by a crafted exclude; a token in the fixed region cannot.)
+// aclAttribute is "" or "acl" for the default; any other non-empty value is
+// written as given.
 func RunHashMode(specPath, target, protocol, toolVersion string, excludes []string, oneFilesystem bool, aclAttribute string) ([32]byte, error) {
 	data, err := os.ReadFile(specPath)
 	if err != nil {
@@ -117,6 +125,12 @@ func RunHashMode(specPath, target, protocol, toolVersion string, excludes []stri
 	h.Write([]byte("\x00"))
 	h.Write([]byte(toolVersion))
 	h.Write([]byte("\x00"))
+	// The mode token, like the one-filesystem token below, sits in the fixed
+	// field region ahead of the excludes, so no exclude pattern can make an
+	// acl-mode stream reproduce a dacl-mode one.
+	if aclAttribute == "dacl" {
+		h.Write([]byte("acl-attribute\x00dacl\x00"))
+	}
 	// Written before the excludes, each field separated by its own "\x00", so an
 	// exclude pattern containing "one-filesystem" cannot collide with this field.
 	ofs := "all-filesystems"
@@ -124,10 +138,6 @@ func RunHashMode(specPath, target, protocol, toolVersion string, excludes []stri
 		ofs = "one-filesystem"
 	}
 	h.Write([]byte(ofs))
-	if aclAttribute == "dacl" {
-		h.Write([]byte("\x00"))
-		h.Write([]byte("dacl"))
-	}
 	for _, p := range excludes {
 		h.Write([]byte("\x00"))
 		h.Write([]byte(p))

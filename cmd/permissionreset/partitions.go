@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/evidence"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/partition"
 	runpkg "github.com/PureStorage-OpenConnect/permissionreset/internal/run"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/signals"
@@ -67,6 +68,31 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 	if mode == partition.ModeDryRun && *f.resume {
 		fmt.Fprintln(errOut, "ERROR: --resume needs --apply or --validate; a dry run keeps no partition state")
 		return 1
+	}
+
+	// The dacl-mode guards run here, before Execute creates any state: a
+	// state directory, attempt directories and checkpoints are all created
+	// per partition once Execute starts, and a mode the guards refuse must
+	// leave none of them behind. Run repeats the same checks per partition;
+	// this is the up-front pass, so an impossible dacl invocation is refused
+	// with the tree untouched. The evidence profile is parsed leniently here
+	// -- an unknown value is refused with its own message when the first
+	// attempt opens its sink.
+	profile := evidence.ProfileCompact
+	if p, err := evidence.ParseProfile(*f.evidenceProfile); err == nil {
+		profile = p
+	}
+	if *f.aclAttribute == "dacl" {
+		if err := runpkg.CheckDACLMode(runpkg.Config{
+			Spec:          plan.Spec,
+			Transport:     *f.transportName,
+			Validate:      *f.validate,
+			Sacl:          *f.sacl,
+			ACLAttribute:  *f.aclAttribute,
+			OneFilesystem: *f.oneFilesystem,
+		}, profile, errOut); err != nil {
+			return 1
+		}
 	}
 
 	// Every partition root is canonicalized up front, so a bad one is refused

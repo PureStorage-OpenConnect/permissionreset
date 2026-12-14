@@ -171,7 +171,7 @@ overrides both. Platform recorded as `PlatformFlashBlade` or `PlatformFlashArray
   os.ReadDir never returns them, so kernel path is structurally immune.
 - `fhCache` must not be seeded by READDIR (was the cause of O(tree) memory).
 
-## The NFSv4.1 dacl attribute (stage 1, #137)
+## The NFSv4.1 dacl attribute (stage 1)
 
 - `dacl.go`: `Client.GetDACL` / `Client.SetDACL` (attribute 58, same
   anonymous-stateid handling as GetACL/SetACL) and `Client.SupportsDACL(ctx)`,

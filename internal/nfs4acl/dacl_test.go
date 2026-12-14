@@ -2,6 +2,7 @@ package nfs4acl
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"strings"
 	"testing"
@@ -228,5 +229,61 @@ func TestDecodeDACLRejectsShortInputMessage(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(err.Error()), []byte("flags")) {
 		t.Errorf("error does not name the flags word: %v", err)
+	}
+}
+
+// TestDecodeDACLRejectsMissingPaddingAndTrailingBytes: the dacl attribute's
+// length is what positions every later attribute in a GETATTR reply, so its
+// decoder must read exactly the bytes it was sent. An ACE whose who field
+// lacks its XDR padding, or bytes after the last ACE, shift everything after
+// them; DecodeACL tolerates both for attribute 12 (whole xattrs, nothing
+// follows), DecodeDACL rejects both.
+func TestDecodeDACLRejectsMissingPaddingAndTrailingBytes(t *testing.T) {
+	ace := func(who string) []byte {
+		out := make([]byte, 16)
+		binary.BigEndian.PutUint32(out[0:4], TypeAllow)
+		binary.BigEndian.PutUint32(out[12:16], uint32(len(who)))
+		out = append(out, who...)
+		if pad := (4 - len(who)%4) % 4; pad > 0 {
+			out = append(out, make([]byte, pad)...)
+		}
+		return out
+	}
+	prefix := func(aces ...[]byte) []byte {
+		out := make([]byte, 8) // flags word + count word
+		binary.BigEndian.PutUint32(out[4:8], uint32(len(aces)))
+		for _, a := range aces {
+			out = append(out, a...)
+		}
+		return out
+	}
+	// "ab" needs two pad bytes; drop one and the value is malformed.
+	trunc := append([]byte{}, ace("ab")[:16+1]...)
+	short := prefix(trunc)
+	short = short[:len(short)-1]
+	if _, err := DecodeDACL(short); err == nil {
+		t.Error("an ACE without its full XDR padding decoded without error")
+	}
+
+	// Same value plus one stray byte after the last ACE.
+	trailing := append(prefix(ace("ab")), 0)
+	if _, err := DecodeDACL(trailing); err == nil {
+		t.Error("trailing bytes after the last ACE decoded without error")
+	}
+
+	// The correctly padded value decodes, and round-trips.
+	good := prefix(ace("ab"), ace("OWNER@"))
+	d, err := DecodeDACL(good)
+	if err != nil {
+		t.Fatalf("well-formed DACL: %v", err)
+	}
+	if len(d.ACEs) != 2 || d.ACEs[0].Who != "ab" || d.ACEs[1].Who != "OWNER@" {
+		t.Errorf("decoded %+v, want two ACEs in order", d.ACEs)
+	}
+
+	// DecodeACL (attribute 12) keeps its historical tolerance: the same
+	// truncated-padding input still decodes there, unchanged.
+	if _, err := DecodeACL(short[8:]); err != nil {
+		t.Errorf("DecodeACL behavior changed: %v", err)
 	}
 }
