@@ -53,16 +53,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   normal `--apply`, including a `--partitions` run. The `--restore-from` NOTE is separate: a
   restore run accepts the flag and ignores it.
 
-
 - Oversized-ACL warning and error text for FlashArray's default 128-ACE limit: FlashArray refuses an
   NFSv4.1 ACL write carrying more than 128 ACEs by default (`NFS4ERR_INVAL`; an array setting can raise
-  the limit, Pure support can change it, FlashBlade accepts up to 1820). The tool cannot tell the array
-  types apart, so it never refuses a spec: a dry run and `--validate` print one `WARNING` per rule whose
-  ACL to write exceeds the limit, naming the rule and its ACE count (a DACL-keeping rule counts the ACEs
-  it knows — its own — and says the object's DACL adds more), and an apply the array refuses reports the
-  path, the ACE count and the same advice while keeping the original error findable with
-  `errors.Is`/`errors.As`. Exactly 128 ACEs warns nothing; other statuses and smaller ACLs keep the error
-  text they always had.
+  the limit, Pure support can change it, FlashBlade accepts up to 1820). The tool does not refuse a spec
+  whose ACL exceeds the limit, because FlashBlade accepts it: a dry run and `--validate` print one
+  `WARNING` per rule whose ACL to write exceeds the limit, naming the rule and its ACE count (a
+  DACL-keeping rule counts only the ACEs it knows — its own — so the warned count is a lower bound, and
+  the warning says "at least"), and an apply the array refuses reports the path, the ACE count and the
+  same advice while keeping the original error findable with `errors.Is`/`errors.As`. Exactly 128 ACEs
+  warns nothing; other statuses and smaller ACLs keep the error text they always had. In a partitioned
+  run the warning prints once per rule, not once per partition job.
 - `match.path` on spec rules scopes a rule to a path relative to the run root (`/`-separated
   globs, `**` as a whole segment spanning depths, `Finance/**` covering the folder and its
   subtree), so one spec and one run root carry several subtree exceptions

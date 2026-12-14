@@ -65,8 +65,8 @@ permissionreset --restore-from /mnt/fb/.snapshot/pre-repair/projects --apply \
 
 On a dry run and on `--validate`, a spec rule whose ACL to write carries more than 128 ACEs prints one
 `WARNING` naming the rule and its ACE count: FlashArray refuses such an ACL by default, an array setting
-can raise the limit, and Pure support can raise it for you (FlashBlade accepts more). The run is never
-refused. See [limitations](limitations.md).
+can raise the limit, and Pure support can raise it for you (FlashBlade accepts more). The warning never
+blocks the run; the array may still refuse the write at apply time. See [limitations](limitations.md).
 
 ## Compare and validate
 

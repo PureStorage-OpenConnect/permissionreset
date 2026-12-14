@@ -1849,3 +1849,120 @@ func TestSetACLEinvalOver128MapsToClearError(t *testing.T) {
 		t.Errorf("error = %v, want the underlying EINVAL findable with errors.Is", r.Error)
 	}
 }
+
+// TestSetACLTypedAccessOver128Unchanged pins the status condition with a typed
+// status error: an oversized ACL (200 ACEs) refused with NFS4ERR_ACCESS is a
+// privilege problem, not a size problem, and must keep exactly the error text
+// the mapping existed before it did.
+func TestSetACLTypedAccessOver128Unchanged(t *testing.T) {
+	rec := &recordingTransport{getACL: plainACL, setACLErr: &fakeStatusError{status: uint32(xdr.NFS4ERR_ACCESS)}}
+	s := &spec.Spec{Protocol: "nfsv4", Default: spec.RulePerms{ACL: aceLines(200)}}
+
+	r := ProcessPath(rec, transport.Ref{Path: "/data/typed"}, false, s, Options{}, 0)
+	if r.Error == nil {
+		t.Fatal("ProcessPath: error = nil, want the refused write to fail the object")
+	}
+	want := "setxattr /data/typed: nfs41: fake status error"
+	if r.Error.Error() != want {
+		t.Errorf("error = %q, want the unchanged text %q", r.Error.Error(), want)
+	}
+}
+
+// TestSetACLKernelEaccesOver128Unchanged is the kernel-transport half of that
+// status condition: EACCES is not EINVAL, so an oversized ACL the mount
+// refuses for privilege keeps the plain wrapper.
+func TestSetACLKernelEaccesOver128Unchanged(t *testing.T) {
+	rec := &recordingTransport{getACL: plainACL, setACLErr: syscall.EACCES}
+	s := &spec.Spec{Protocol: "nfsv4", Default: spec.RulePerms{ACL: aceLines(200)}}
+
+	r := ProcessPath(rec, transport.Ref{Path: "/data/kernel-eacces"}, false, s, Options{}, 0)
+	if r.Error == nil {
+		t.Fatal("ProcessPath: error = nil, want the refused write to fail the object")
+	}
+	want := "setxattr /data/kernel-eacces: permission denied"
+	if r.Error.Error() != want {
+		t.Errorf("error = %q, want the unchanged text %q", r.Error.Error(), want)
+	}
+}
+
+// saclLine returns one valid audit ACE line, so a test can build a SACL of an
+// exact size; the entries are identical and nothing in the validator cares.
+func saclLine() string { return "U:SF:EVERYONE@:rwaD" }
+
+// TestProbePreflightInvalMapsOver128 covers the direct preflight writes: the
+// borrowed-SACL probe sends the probe target's own DACL plus the spec's
+// borrowed sacl: in one payload -- the same shape a real apply writes -- so an
+// INVAL on a combined payload over FlashArray's default 128-ACE limit must
+// come back mapped (path, count, shared advice), naming the probe path, with
+// the original status error still findable underneath. A smaller payload
+// keeps the probe-write text it always had.
+func TestProbePreflightInvalMapsOver128(t *testing.T) {
+	var sacl strings.Builder
+	sacl.WriteString("default:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCoy\"\nrules:\n  - match:\n      type: directory\n    sacl:\n")
+	for i := 0; i < 128; i++ {
+		sacl.WriteString("      - \"" + saclLine() + "\"\n")
+	}
+	s := loadNFSv4Spec(t, sacl.String())
+	// failSetACLOnAttempt: 2 -- the first write is the spec DACL the probe
+	// applies (small, so a plain refusal), the second is the borrowed-SACL
+	// probe write whose combined payload is the oversized one.
+	rec := &recordingTransport{getACL: plainACL, setACLErr: &fakeStatusError{status: uint32(xdr.NFS4ERR_INVAL)}, failSetACLOnAttempt: 2}
+
+	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
+	if err == nil {
+		t.Fatal("ProbePreflight: error = nil, want the refused probe write to fail")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"preflight: audit ACE probe write:",
+		"setxattr /probe-target: 129 ACEs",
+		nfs4acl.FlashArrayMaxACEsMessage(),
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error = %q, want it to contain %q", msg, want)
+		}
+	}
+	var fse *fakeStatusError
+	if !errors.As(err, &fse) || fse.status != uint32(xdr.NFS4ERR_INVAL) {
+		t.Errorf("errors.As on the wrapped error lost the original: %v", err)
+	}
+}
+
+// TestProbePreflightRestoreInvalMapsOver128 covers the other direct write: the
+// deferred restore of the probe target's original ACL. An orig carrying more
+// than the default 128 ACEs, refused with INVAL, must keep the "may be
+// altered" text but carry the mapped cause inside it, so the operator sees
+// why the restore failed and the original error stays findable.
+func TestProbePreflightRestoreInvalMapsOver128(t *testing.T) {
+	s := loadNFSv4Spec(t, `
+default:
+  acl:
+    - "A::OWNER@:rwaDxtTnNcCoy"
+`)
+	bigACL := nfs4acl.Encode(func() []nfs4acl.ACE {
+		aces := make([]nfs4acl.ACE, 200)
+		for i := range aces {
+			aces[i] = nfs4acl.ACE{Type: nfs4acl.TypeAllow, Who: "OWNER@", Mask: nfs4acl.MaskReadData}
+		}
+		return aces
+	}())
+	rec := &recordingTransport{getACL: bigACL, setACLErr: &fakeStatusError{status: uint32(xdr.NFS4ERR_INVAL)}, failSetACLOnAttempt: 2}
+
+	err := ProbePreflight(rec, transport.Ref{Path: "/tree"}, s, "")
+	if err == nil {
+		t.Fatal("ProbePreflight: error = nil, want the refused restore to fail")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"its ACL may be altered",
+		"setxattr /probe-target: 200 ACEs",
+		nfs4acl.FlashArrayMaxACEsMessage(),
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error = %q, want it to contain %q", msg, want)
+		}
+	}
+	// The restore error is folded into the result with %v, not %w, so the
+	// wording is what carries the mapping here; the probe-write path above
+	// keeps the original error findable with errors.As.
+}

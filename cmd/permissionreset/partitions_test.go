@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -307,5 +308,60 @@ func TestPartitionedResumeCompleteStartsNoPartitionRuns(t *testing.T) {
 	}
 	if runs != 0 {
 		t.Errorf("all-complete resume started %d partition runs, want 0: any run would reach a write and print the NOTE", runs)
+	}
+}
+
+// oversizedPartitionSpec is an nfsv4 spec whose rule[0] (match type: file)
+// carries 129 ALLOW ACEs: over FlashArray's default 128-ACE limit, so a dry
+// run warns once per rule.
+var oversizedPartitionSpec = "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTcCoy\"\nrules:\n  - match:\n      type: file\n    acl:\n" +
+	strings.Repeat("      - \"A::OWNER@:rwaDxtTcCoy\"\n", 129)
+
+// TestACLWarningPartitionsOncePerInvocation pins the dedupe: every partition
+// job runs the same spec, and the oversized-ACL warning must print once per
+// rule for the whole invocation -- not once per job. The partitions command
+// builds one shared map and hands it to every job's config; each job must
+// carry it.
+func TestACLWarningPartitionsOncePerInvocation(t *testing.T) {
+	requireKernelTransport(t)
+	_, manifest := partitionFixture(t)
+	// Swap the fixture's posix spec for the oversized nfsv4 one; the manifest
+	// already points at it by name.
+	specPath := filepath.Join(filepath.Dir(manifest), "spec.yaml")
+	if err := os.WriteFile(specPath, []byte(oversizedPartitionSpec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var cfgs []runpkg.Config
+	var jobOut strings.Builder
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	runCommand = func(ctx context.Context, cfg runpkg.Config, out io.Writer) (runpkg.Result, error) {
+		mu.Lock()
+		cfgs = append(cfgs, cfg)
+		mu.Unlock()
+		// The warning goes to the job's error log; collect them all in one
+		// place so the count is per invocation, not per job.
+		cfg.ErrOut = &jobOut
+		return old(ctx, cfg, out)
+	}
+
+	var out, errOut strings.Builder
+	// No --apply: dry-run mode, so nothing is written and the warning path is
+	// exactly the one an operator reviews.
+	if code := runWithFlagSet([]string{"--partitions", manifest, "--workers=2", "--quiet"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	if len(cfgs) < 2 {
+		t.Fatalf("ran %d partition jobs, want at least 2", len(cfgs))
+	}
+	for i, cfg := range cfgs {
+		if cfg.OversizeWarned == nil {
+			t.Errorf("job %d: OversizeWarned = nil, want the invocation-wide map", i)
+		}
+	}
+	if n := strings.Count(jobOut.String(), "WARNING: rule[0]"); n != 1 {
+		t.Errorf("warning printed %d times across %d jobs, want exactly once per invocation\n%s", n, len(cfgs), jobOut.String())
 	}
 }

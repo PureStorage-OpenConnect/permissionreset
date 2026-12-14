@@ -42,10 +42,24 @@ type Result struct {
 // or under the limit, gets exactly the "setxattr <path>:" prefix it always
 // had, unchanged.
 func SetACLError(path string, acl []byte, err error) error {
+	if mapped := OversizeACLError(path, acl, err); mapped != nil {
+		return mapped
+	}
+	return fmt.Errorf("setxattr %s: %w", path, err)
+}
+
+// OversizeACLError returns SetACLError's over-limit wording -- path, ACE
+// count, the shared advice, the original error wrapped (%w) -- when err is the
+// INVAL refusal of an ACL carrying more ACEs than
+// nfs4acl.FlashArrayDefaultMaxACEs, and nil for every other error. Callers
+// that wrap SetACL errors in text of their own -- the preflight probe writes
+// in ProbePreflight -- use it to add the mapping without changing the message
+// any other failure carries.
+func OversizeACLError(path string, acl []byte, err error) error {
 	if isNFS4ErrInval(err) && nfs4acl.ACECount(acl) > nfs4acl.FlashArrayDefaultMaxACEs {
 		return fmt.Errorf("setxattr %s: %d ACEs: %s: %w", path, nfs4acl.ACECount(acl), nfs4acl.FlashArrayMaxACEsMessage(), err)
 	}
-	return fmt.Errorf("setxattr %s: %w", path, err)
+	return nil
 }
 
 // isNFS4ErrInval reports whether err is the server's NFS4ERR_INVAL: on the
@@ -1099,7 +1113,15 @@ func ProbePreflight(t transport.Transport, ref transport.Ref, s *spec.Spec, matc
 			return
 		}
 		if err := t.SetACL(target, orig); err != nil {
-			restoreErr := fmt.Errorf("preflight: restore %s's original ACL failed after probing -- its ACL may be altered: %w", target.Path, err)
+			// The restore write can itself be the write the array refuses for
+			// size: orig carries the probe target's own DACL plus whatever the
+			// probe wrote. Map that the same way a real apply's write is
+			// mapped, without touching the text any other failure keeps.
+			cause := err
+			if mapped := OversizeACLError(target.Path, orig, err); mapped != nil {
+				cause = mapped
+			}
+			restoreErr := fmt.Errorf("preflight: restore %s's original ACL failed after probing -- its ACL may be altered: %w", target.Path, cause)
 			if resultErr != nil {
 				resultErr = fmt.Errorf("%w (also failed to restore: %v)", resultErr, restoreErr)
 			} else {
@@ -1166,11 +1188,21 @@ func ProbePreflight(t transport.Transport, ref transport.Ref, s *spec.Spec, matc
 			return fmt.Errorf("preflight: %s has no ALLOW/DENY entries to probe the audit-ACE write against; refusing to write a SACL-only ACL", target.Path)
 		}
 		wrote = true
-		if err := t.SetACL(target, buildSaclProbe(dacl, saclToVerify)); err != nil {
+		probeACL := buildSaclProbe(dacl, saclToVerify)
+		if err := t.SetACL(target, probeACL); err != nil {
 			if isAuditAccessDenied(err) {
 				return fmt.Errorf("%w: %v", ErrAuditPrivilege, err)
 			}
-			return fmt.Errorf("preflight: audit ACE probe write: %w", err)
+			// The borrowed-SACL probe writes the object's own DACL plus the
+			// spec's sacl: in one payload, so the combined ACL is exactly the
+			// shape a real apply writes and can be the one the array refuses
+			// for size. Map it, naming the probe path; anything else keeps its
+			// text.
+			cause := err
+			if mapped := OversizeACLError(target.Path, probeACL, err); mapped != nil {
+				cause = mapped
+			}
+			return fmt.Errorf("preflight: audit ACE probe write: %w", cause)
 		}
 	}
 
