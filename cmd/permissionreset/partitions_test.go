@@ -168,3 +168,61 @@ func TestPartitionedDryRunChangesNothing(t *testing.T) {
 		t.Error("dry run created the state directory")
 	}
 }
+
+// TestPartitionedApplyPrintsTheInheritanceNoteOnce: --partitions --apply with
+// an nfsv4 spec prints the inheritance NOTE once for the invocation, not once
+// per partition. runCommand is replaced with a stand-in that records each
+// partition's SkipInheritanceNote and hands off so the report completes; the
+// stderr count and the recorded flags together pin both halves -- the command
+// says it once, and no partition's run.Run says it again.
+func TestPartitionedApplyPrintsTheInheritanceNoteOnce(t *testing.T) {
+	requireKernelTransport(t)
+	root := t.TempDir()
+	for _, d := range []string{"proj/a", "proj/b"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"top.txt", "proj/a/f", "proj/b/f", "proj/c.txt"} {
+		if err := os.WriteFile(filepath.Join(root, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	nfsv4 := "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCy\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "spec.yaml"), []byte(nfsv4), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(dir, "m.yaml")
+	// evidence: false because the stand-in never closes a sink: an attempt
+	// with an evidence directory would record incomplete evidence and fail.
+	body := "version: 1\nroot: " + root + "\nspec: spec.yaml\nstate_dir: state\nevidence: false\npartitions:\n" +
+		"  - {name: a, path: proj/a}\n  - {name: b, path: proj/b}\n"
+	if err := os.WriteFile(manifest, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	var skips []bool
+	runCommand = func(ctx context.Context, cfg runpkg.Config, out io.Writer) (runpkg.Result, error) {
+		skips = append(skips, cfg.SkipInheritanceNote)
+		return runpkg.Result{HandedOff: cfg.Handoff}, nil
+	}
+
+	var out, errOut strings.Builder
+	if code := runWithFlagSet([]string{"--partitions", manifest, "--apply", "--workers=2", "--quiet"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	if got := strings.Count(errOut.String(), runpkg.ApplyInheritanceNote); got != 1 {
+		t.Errorf("stderr carries the inheritance NOTE %d times, want 1\n%s", got, errOut.String())
+	}
+	if len(skips) < 2 {
+		t.Fatalf("ran %d partitions, want at least 2", len(skips))
+	}
+	for i, s := range skips {
+		if !s {
+			t.Errorf("partition config %d: SkipInheritanceNote = false, want true: that run.Run would repeat the NOTE", i)
+		}
+	}
+}

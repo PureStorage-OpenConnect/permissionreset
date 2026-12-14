@@ -525,6 +525,10 @@ func execute(ctx context.Context, args []string, deps commandDeps, out, errOut i
 		LocalIdentityAuthoritative: *transportName == "kernel",
 		Quiet:                      true,
 		ErrOut:                     errOut,
+		// Every trial writes ACLs, and each would print the apply inheritance NOTE.
+		// The sweep's trials run on a scratch tree it generates itself, which no
+		// SMB client shares, so the NOTE has nothing to tell its operator.
+		SkipInheritanceNote: true,
 		// SACL mode (Sacl) stays off and is not offered as a flag: sweep trials
 		// run on scratch trees it generates itself, which carry no audit ACEs.
 		//

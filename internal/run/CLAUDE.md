@@ -66,6 +66,11 @@ WARNING naming any spec principal the array reads back as nobody. It never fails
 failed probe is itself only a WARNING. `Run` prints the audit-policy NOTE
 unconditionally, before the transport is even constructed, whenever `cfg.Spec.UsesSacl()` -- dry
 run and `--validate` included, since the NOTE is true regardless of what the preflight finds.
+`Run` also prints `applyInheritanceNote` once, before the transport is constructed, on a real nfsv4
+apply (`Apply` and neither `DryRun` nor `Validate`): a written object's ACEs come back over SMB
+explicit and protected from inheritance (issue #137, `docs/limitations.md`), the same limit
+`internal/restore` states with its `smbInheritanceNote`. `--partitions` sets `SkipInheritanceNote` on
+every partition's config and the command prints the note once for the whole invocation.
 
 ## DACL-keeping rules (`sacl:` with no `acl:`)
 

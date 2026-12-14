@@ -23,7 +23,10 @@ Operator-facing limitations for field deployment are in [field-preview/known-lim
   the snapshot (same masks, SIDs and order), but later changes to a parent folder's inheritable ACEs
   do not reach the restored object. Neither the restore nor `--validate` can see it, since both read
   only the NFS view, and `--apply` prints a NOTE and refuses nothing. Objects already byte-identical
-  are not written and keep their link. In the one FlashBlade lab check (`cebd265`, Purity//FB 4.8.7;
+  are not written and keep their link. A normal `permissionreset --apply` on an `nfsv4` spec has the
+  same limit -- an ACL built from the spec is written over NFS the same way and lands just as
+  explicit and protected -- and such an apply prints its own NOTE (`run`'s `applyInheritanceNote`)
+  once, before anything is touched. In the one FlashBlade lab check (`cebd265`, Purity//FB 4.8.7;
   `benchmarks/restore-fb-20261117/`) 1 of 664 objects had an inherited ACE at baseline. A later
   private lab record, FlashBlade with access control style `shared`, one array and one client,
   showed that an NFS ACL write also sets the protected flag, and that two NFS-written children did

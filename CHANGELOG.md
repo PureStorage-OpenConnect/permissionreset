@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A normal `--apply` on an `nfsv4` spec now prints one NOTE before it writes anything: an ACL
+  written over NFS cannot keep the Windows inheritance link, so each object the run writes reads
+  back over SMB protected from inheritance, with explicit ACEs (issue #137). Until now only
+  `--restore-from --apply` said so. It prints once per invocation, including a `--partitions` run,
+  and not for a dry run, `--validate`, a `posix` spec or a `sweep` trial. A documented limit, not a
+  refusal (`docs/limitations.md`).
+
 - `match.path` on spec rules scopes a rule to a path relative to the run root (`/`-separated
   globs, `**` as a whole segment spanning depths, `Finance/**` covering the folder and its
   subtree), so one spec and one run root carry several subtree exceptions

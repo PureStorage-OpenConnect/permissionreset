@@ -1198,6 +1198,9 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 			if r.cfg.Transport != "userspace" || !r.cfg.Quiet {
 				t.Fatalf("%s config = %+v, want the userspace transport run quietly", r.name, r.cfg)
 			}
+			if !r.cfg.SkipInheritanceNote {
+				t.Fatalf("%s config = %+v, want the apply inheritance NOTE skipped: every trial would repeat it on a scratch tree", r.name, r.cfg)
+			}
 			if r.cfg.Spec == nil {
 				t.Fatalf("%s config carries no parsed spec, so every trial would reparse or fail", r.name)
 			}

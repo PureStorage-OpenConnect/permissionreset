@@ -103,6 +103,15 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 	}
 	fmt.Fprintf(out, "  Partitions: %d listed, plus %s (everything else under the root)\n", len(plan.Jobs)-1, partition.ResidualName)
 
+	// The inheritance NOTE is per object-write truth, not per partition: print
+	// it once here and runPartition sets SkipInheritanceNote on every
+	// partition's config, so a twenty-partition apply says it once. The
+	// condition mirrors run.Run's (ModeApply is --apply without --dry-run or
+	// --validate).
+	if mode == partition.ModeApply && plan.Spec.Protocol == "nfsv4" {
+		fmt.Fprintln(errOut, runpkg.ApplyInheritanceNote)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	sigCh := make(chan os.Signal, 2)
@@ -187,6 +196,9 @@ func runPartition(ctx context.Context, plan *partition.Plan, job partition.Job, 
 		return runpkg.Result{}, 1, err
 	}
 	cfg := bcr.cfg
+	// runPartitioned printed the inheritance NOTE once for this invocation;
+	// say so, or every partition would repeat it.
+	cfg.SkipInheritanceNote = true
 	cfg.ExcludeRoot = plan.Root
 	// match.path rules are relative to the manifest's root, as slash excludes
 	// are: `Finance/**` names the same objects whichever partition reaches them.
