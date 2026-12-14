@@ -38,6 +38,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--nfs4-acl-attribute=acl|dacl` (default `acl`) selects which NFSv4 attribute an `nfsv4` apply
+  writes. The default writes the acl attribute (attribute 12) exactly as every earlier release did;
+  `dacl` writes the NFSv4.1 dacl attribute (attribute 58) with its control flags, set per rule by
+  the spec's `dacl_flags:` key (an omitted key keeps each object's current flags). dacl mode needs
+  `--transport=userspace` and a server that offers the attribute (FlashBlade); the kernel transport,
+  FlashArray, `--sacl` or any `sacl:` rule, `--validate` and `--restore-from` are each refused, and
+  a server without the attribute is refused with zero writes sent -- the tool never falls back to
+  the acl attribute. Checkpoints, partition state, the evidence manifest and the JSON summary bind
+  or record the attribute; an acl-mode run's outputs are byte-identical to earlier releases'.
+  `docs/spec-guide.md` documents the mode and `dacl_flags`; `docs/limitations.md` records what it
+  does not claim (inheritance propagation is unconfirmed).
+
 - A normal `--apply` on an `nfsv4` spec now prints one NOTE before its first object write, after
   every guard that can refuse the run: an ACL written over NFS cannot keep the Windows inheritance
   link, so each object the run writes reads back over SMB protected from inheritance, with explicit

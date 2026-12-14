@@ -30,6 +30,14 @@ defaults, and delegates to `internal/run.Run`.
 | 2 | Flag parse error |
 | 3 | Repair succeeded but checkpoint is untrustworthy |
 
+## dacl mode
+
+`--nfs4-acl-attribute=acl|dacl` (default `acl`; anything else is exit 2). The value reaches
+`buildConfig`'s `run.Config.ACLAttribute` — the shared builder, so `--partitions` jobs inherit it —
+and `--restore-from` refuses it (`restoreConflicts`). The help text's transport sentence comes from
+`daclTransportNeeds()`: a build whose only transport is userspace must not advertise
+`--transport=userspace` (`TestDarwinHidesUnavailableFlagsFromHelp`).
+
 ## Invariants and gotchas
 
 - `run()` returns int, `main()` calls `os.Exit(run())` — all defers in `run()` execute

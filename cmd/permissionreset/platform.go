@@ -43,6 +43,19 @@ func userspaceDefaultNote() string {
 // userspaceOnly appends the qualifier that only means something where a second
 // transport exists. Where the kernel transport is unavailable, userspace is the
 // only mode and the qualifier implies a choice the operator does not have.
+// daclTransportNeeds is the transport sentence the --nfs4-acl-attribute help
+// carries. On a build with a kernel transport the sentence names the flag that
+// selects the other one; on a build without one, userspace is the only
+// transport and the sentence would advertise a choice the operator does not
+// have -- which no usage string may do
+// (TestDarwinHidesUnavailableFlagsFromHelp).
+func daclTransportNeeds() string {
+	if !caps.KernelTransport {
+		return ""
+	}
+	return " Needs --transport=userspace against a server that offers the attribute (FlashBlade);"
+}
+
 func userspaceOnly(usage string) string {
 	if !caps.KernelTransport {
 		return usage

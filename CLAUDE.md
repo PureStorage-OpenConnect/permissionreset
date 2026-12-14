@@ -150,3 +150,7 @@ re-mounting an export with different options does not invalidate the entry — r
 - Symlinks detected at enumeration and skipped, never followed.
 - The sweeper calibrates *before* generating the full tree — four-copy probe, one stock trial, copy count, tear down, generate — even though the original design text ordered it the other way. `permissionreset` has no first-N-files operation, and repeated copy-root invocations would bias userspace numbers with repeated session setup, so a throwaway probe is the only calibration that measures the command operators actually run.
 - Every sweep trial goes through `internal/run` with `--compare`, `--validate` and `--pfind` forced off, so a trial is the repair and not a rehearsal of it.
+
+## dacl mode (`--nfs4-acl-attribute=dacl`)
+
+Opt-in NFSv4.1 dacl attribute support (attribute 58) beside the default acl attribute (12). The default is byte-for-byte today's behavior: acl-mode checkpoints hash identically, acl-mode summaries and evidence manifests record nothing. dacl mode is userspace + FlashBlade only, writes only the DACL (no `sacl:`), refuses `--validate` and `--restore-from`, never falls back to attribute 12, and binds the attribute into checkpoints and partition state. The mode never claims to keep Windows inheritance — a lab test has not confirmed that a parent change reaches an object written this way (`docs/limitations.md`).

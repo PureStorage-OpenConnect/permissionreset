@@ -74,6 +74,12 @@ type Options struct {
 	ShardBytes int64
 	// Compress gzips each shard.
 	Compress bool
+	// ACLAttribute records the run's --nfs4-acl-attribute when it left the
+	// default: "dacl" for a dacl-mode run, "" for the acl attribute. It lands
+	// in the manifest so a dacl-mode run's evidence names the attribute family
+	// its records describe. An acl run records nothing, keeping its manifest
+	// byte-identical to the ones earlier releases wrote.
+	ACLAttribute string
 	// QueueRecords bounds the records waiting for the writer. A full queue
 	// blocks Write, which is how slow storage slows the run down instead of
 	// growing memory.
@@ -121,6 +127,9 @@ type Manifest struct {
 	RecordsSubmitted int64    `json:"records_submitted"`
 	RecordsWritten   int64    `json:"records_written"`
 	RecordsDropped   int64    `json:"records_dropped"`
+	// ACLAttribute mirrors Options.ACLAttribute: "dacl" for a dacl-mode run,
+	// absent for the default acl attribute.
+	ACLAttribute string `json:"acl_attribute,omitempty"`
 	// RecordsInFlight counts the dropped records that never reached a shard:
 	// queued when the sink failed, or submitted after. Each is a change the
 	// caller made with no record kept. A caller that stops on the first
@@ -528,6 +537,7 @@ func (s *Sink) Close(runComplete bool, reasons ...string) (Manifest, error) {
 	m := Manifest{
 		Version:          ManifestVersion,
 		RunID:            s.opts.RunID,
+		ACLAttribute:     s.opts.ACLAttribute,
 		Profile:          s.opts.Profile,
 		Compress:         "none",
 		ShardBytes:       s.opts.ShardBytes,

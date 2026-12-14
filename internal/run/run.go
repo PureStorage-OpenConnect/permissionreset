@@ -285,6 +285,13 @@ type Config struct {
 	// and unconditionally by sweep, whose trials write only scratch trees the
 	// sweep generates.
 	NoInheritanceNote bool
+	// ACLAttribute is --nfs4-acl-attribute: "" or "acl" selects the default
+	// NFSv4 acl attribute (attribute 12) and every path below runs exactly as
+	// it always has; "dacl" selects dacl mode, which writes the NFSv4.1 dacl
+	// attribute through transport.DACLTransport and refuses everything this
+	// mode cannot express (the kernel transport, sacl: rules, --validate).
+	// There is no fallback to attribute 12 in dacl mode.
+	ACLAttribute string
 	// RPCStats adds the write-path report to the summary: achieved gather
 	// depth, arrival rate, client CPU saturation, and the linger verdict. The
 	// counters it reads increment unconditionally, so the flag costs nothing at
@@ -571,6 +578,17 @@ const applyInheritanceNote = "NOTE: this tool writes the NFSv4 acl attribute, wh
 // one place.
 const ApplyInheritanceNote = applyInheritanceNote
 
+// applyDACLInheritanceNote is the dacl mode's variant of the apply NOTE,
+// printed under the same conditions and silenced by the same flags. It says
+// what the mode writes and what it does not claim: a lab test has not
+// confirmed that a later change to a parent folder reaches an object written
+// this way, so the NOTE does not say it does.
+const applyDACLInheritanceNote = "NOTE: --nfs4-acl-attribute=dacl writes the NFSv4.1 DACL attribute with the control flags from dacl_flags (an omitted dacl_flags keeps each object's current flags). Whether a later change to a parent folder reaches an object written this way has not been confirmed; see docs/limitations.md"
+
+// ApplyDACLInheritanceNote exposes applyDACLInheritanceNote for the same
+// reason ApplyInheritanceNote does.
+const ApplyDACLInheritanceNote = applyDACLInheritanceNote
+
 // Run performs one permission-repair run. The caller is responsible for
 // command-line-only validation and for loading Config.Spec.
 func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr error) {
@@ -638,6 +656,57 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	handoff, err := newHandoff(cfg)
 	if err != nil {
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		return result, errRunFailed
+	}
+
+	// dacl mode is a different attribute family, and every guard it needs runs
+	// here -- before the transport is constructed, before the walk, and on dry
+	// runs and --validate alike, so an impossible invocation is refused with
+	// nothing touched and no session opened.
+	daclMode := cfg.ACLAttribute == "dacl"
+	if daclMode {
+		switch {
+		case cfg.Spec.Protocol != "nfsv4":
+			fmt.Fprintf(errOut, "ERROR: --nfs4-acl-attribute=dacl applies to an nfsv4 spec only; this spec is %s\n", cfg.Spec.Protocol)
+			return result, errRunFailed
+		case cfg.Sacl:
+			fmt.Fprintln(errOut, "ERROR: --sacl cannot be used with --nfs4-acl-attribute=dacl: dacl mode writes only the DACL attribute and has no way to write audit ACEs")
+			return result, errRunFailed
+		case len(cfg.Spec.SaclRules()) > 0:
+			fmt.Fprintln(errOut, "ERROR: the following NFSv4 rule(s) set sacl: (audit ACEs), which dacl mode cannot write -- it writes only the DACL attribute:")
+			for _, label := range cfg.Spec.SaclRules() {
+				fmt.Fprintf(errOut, "  %s\n", label)
+			}
+			fmt.Fprintln(errOut, "Remove the sacl: keys, or run without --nfs4-acl-attribute=dacl.")
+			return result, errRunFailed
+		case len(cfg.Spec.KeepDACLRules()) > 0:
+			// KeepDACL (sacl: with no acl:) is also caught by the sacl: case
+			// above; this case names the failure in the mode's own words so an
+			// operator converting a spec to dacl mode is told exactly which
+			// rules have nothing for this mode to write.
+			fmt.Fprintln(errOut, "ERROR: the following NFSv4 rule(s) keep each object's existing ACL (sacl: with no acl:), which dacl mode has nothing to write:")
+			for _, label := range cfg.Spec.KeepDACLRules() {
+				fmt.Fprintf(errOut, "  %s\n", label)
+			}
+			fmt.Fprintln(errOut, "Remove the sacl:-only rules, or run without --nfs4-acl-attribute=dacl.")
+			return result, errRunFailed
+			// A plain acl: rule (no sacl: key) is the normal dacl-mode spec, not
+			// a refusal: its attr-12 PreserveSACL semantics ("keep the object's
+			// existing audit ACEs") are honored trivially here, because a dacl
+			// write never touches the SACL at all. Refusing it would leave no
+			// rule shape this mode can write.
+		case cfg.Validate:
+			fmt.Fprintln(errOut, "ERROR: --validate is not supported with --nfs4-acl-attribute=dacl in this release: validation compares the acl attribute's bytes, and dacl mode writes the dacl attribute")
+			return result, errRunFailed
+		case cfg.Transport == "kernel":
+			fmt.Fprintln(errOut, "ERROR: --nfs4-acl-attribute=dacl needs --transport=userspace: the kernel NFS client cannot write the NFSv4.1 dacl attribute; use --transport=userspace; FlashArray is not supported in this mode")
+			return result, errRunFailed
+		}
+	} else if cfg.Spec.UsesDACLFlags() {
+		// dacl_flags names a word of the dacl attribute; an acl-attribute write
+		// has nowhere to put it, so ignoring the key would silently change what
+		// the operator asked for. Refuse instead.
+		fmt.Fprintln(errOut, "ERROR: dacl_flags needs --nfs4-acl-attribute=dacl: the acl attribute has no flags word to write it into")
 		return result, errRunFailed
 	}
 
@@ -827,6 +896,12 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		if !errors.Is(err, nfs41.ErrNotPureServer) && !errors.Is(err, nfs41.ErrFlashArrayNotSupported) {
 			fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		}
+		if daclMode && errors.Is(err, nfs41.ErrFlashArrayNotSupported) {
+			// The command renders the sentinel itself; this line adds the part
+			// specific to the mode: FlashArray offers no dacl attribute at all,
+			// so the refusal is the attribute, not only the transport.
+			fmt.Fprintln(errOut, "FlashArray does not offer the NFSv4.1 dacl attribute, so --nfs4-acl-attribute=dacl cannot run against one; the tool does not fall back to the acl attribute")
+		}
 		rootSquashHint(errOut, cfg)
 		return result, err
 	}
@@ -845,6 +920,29 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			fmt.Fprintf(errOut, "WARNING: close transport: %v (the session expires server-side, so a failed DESTROY_SESSION costs nothing)\n", err)
 		}
 	}()
+
+	// dacl mode proves the server's capability HERE -- after the userspace
+	// client has connected, before the walk's first write and before any
+	// compare/validate read -- so a server without the dacl attribute is
+	// refused with zero writes sent and no fallback to attribute 12. A run
+	// that degraded to attribute 12 would drop the flags word the mode exists
+	// to write, so refusal is the only honest outcome.
+	if daclMode {
+		dt, isDACL := tr.(transport.DACLTransport)
+		if !isDACL {
+			fmt.Fprintln(errOut, "ERROR: --nfs4-acl-attribute=dacl needs --transport=userspace: this transport cannot write the NFSv4.1 dacl attribute, and the tool never falls back to the acl attribute")
+			return result, errRunFailed
+		}
+		supported, err := dt.SupportsDACL(ctx)
+		if err != nil {
+			fmt.Fprintf(errOut, "ERROR: --nfs4-acl-attribute=dacl: %v\n", err)
+			return result, errRunFailed
+		}
+		if !supported {
+			fmt.Fprintln(errOut, "ERROR: --nfs4-acl-attribute=dacl: the server does not offer the NFSv4.1 dacl attribute; nothing was written, and the tool does not fall back to the acl attribute")
+			return result, errRunFailed
+		}
+	}
 
 	workersExplicit := cfg.Workers != 0
 	if !workersExplicit {
@@ -890,7 +988,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	var ckpt *checkpoint.Checkpoint
 	if cfg.CheckpointPath != "" {
 		binding := handoff.binding(effectiveExcludes, excludeRoot != cfg.Root, excludeRoot)
-		specHash, err := checkpoint.RunHash(cfg.SpecPath, cfg.Root, cfg.Spec.Protocol, cfg.Version, binding, cfg.OneFilesystem)
+		specHash, err := checkpoint.RunHashMode(cfg.SpecPath, cfg.Root, cfg.Spec.Protocol, cfg.Version, binding, cfg.OneFilesystem, cfg.ACLAttribute)
 		if err != nil {
 			fmt.Fprintf(errOut, "ERROR: hash spec file: %v\n", err)
 			return result, errRunFailed
@@ -1065,12 +1163,20 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	// One resolver for the whole run: it memoizes, and the apply workers all
 	// share it rather than each rediscovering the same handful of principals.
 	resolver := idmap.NewNSS()
-	opts := apply.Options{DryRun: cfg.DryRun, Compare: cfg.Compare, SetOwner: cfg.SetOwner, Idmap: resolver, AllowAuditedDACLReset: cfg.AllowAuditedDACLReset, MatchRoot: matchRoot}
+	opts := apply.Options{DryRun: cfg.DryRun, Compare: cfg.Compare, SetOwner: cfg.SetOwner, Idmap: resolver, AllowAuditedDACLReset: cfg.AllowAuditedDACLReset, MatchRoot: matchRoot, DACLMode: daclMode}
 	fmt.Fprintln(out)
 
 	if !cfg.DryRun {
-		if err := runPreflight(tr, cfg, errOut); err != nil {
-			return result, err
+		// dacl mode skips the audit-bypass preflight on purpose: every guard it
+		// exists for is about sacl: rules and attribute-12 reads (audit ACEs,
+		// DACL-keeping writes, inherited SACLs emptied by a read), and a dacl
+		// spec is refused if it names sacl: anywhere and writes only the dacl
+		// attribute, so it reads no attribute 12 at all. The identity checks
+		// above and the high-id guard below still run in this mode.
+		if !daclMode {
+			if err := runPreflight(tr, cfg, errOut); err != nil {
+				return result, err
+			}
 		}
 	}
 
@@ -1088,7 +1194,16 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	// target an operator cares about that way, so there is nothing to warn.
 	if cfg.Apply && !cfg.DryRun && !cfg.Validate && !cfg.NoInheritanceNote && cfg.Spec.Protocol == "nfsv4" &&
 		(cfg.InheritanceNoted == nil || cfg.InheritanceNoted.CompareAndSwap(false, true)) {
-		fmt.Fprintln(errOut, applyInheritanceNote)
+		// Same once-per-invocation flag as the attribute-12 NOTE below, and the
+		// same silence rules; the words are the dacl mode's own, because what
+		// this mode can claim is narrower: whether a later parent change
+		// reaches an object written this way has not been confirmed in a lab
+		// test, so the NOTE claims nothing about propagation.
+		if daclMode {
+			fmt.Fprintln(errOut, applyDACLInheritanceNote)
+		} else {
+			fmt.Fprintln(errOut, applyInheritanceNote)
+		}
 	}
 
 	st := &stats.Stats{}
@@ -1150,7 +1265,11 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		Exclude: countingExclude,
 		Stop:    stopMutations.Load,
 	}
-	if cfg.Spec.Protocol == "nfsv4" && !cfg.DryRun && !cfg.Compare && !cfg.SetOwner {
+	// Not in dacl mode: the fold writes the acl attribute (attribute 12)
+	// through READDIR+SETATTR, which is exactly the write dacl mode exists to
+	// replace. Every object, directories included, goes through
+	// applyNFSv4DACL's SetDACL instead.
+	if cfg.Spec.Protocol == "nfsv4" && !cfg.DryRun && !cfg.Compare && !cfg.SetOwner && !daclMode {
 		popts.DirACL = func(path string) []byte {
 			// A rel error (path outside matchRoot) falls through to "":
 			// a path rule then does not select this directory, no ACL is
@@ -1237,13 +1356,19 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	// before writing, so a non-nfsv4 spec has nothing to pre-fetch.
 	// A dry run never reads a KeepDACL object (applyKeepDACL returns before
 	// its read; see the NOTE in Run), so it has nothing to pre-fetch either.
-	useACLBatch := cfg.Spec.Protocol == "nfsv4" && !cfg.DryRun
+	// Not in dacl mode: GetACLBatch reads the acl attribute (attribute 12),
+	// which is not the attribute this mode writes, and a dacl spec cannot name
+	// a DACL-keeping rule anyway. Every object's read, when its rule needs
+	// one, happens inside applyNFSv4DACL via GetDACL.
+	useACLBatch := cfg.Spec.Protocol == "nfsv4" && !cfg.DryRun && !daclMode
 	// The detailed evidence profile records each object's state before the
 	// write. For nfsv4 that is a read the compact profile does not make,
 	// batched with the pre-fetch above; it is only handed to the apply for the
 	// rules that would have read anyway, so the write itself is unchanged.
+	// detailedRead rides the same batch read as useACLBatch, and the state it
+	// records is the acl attribute's; dacl mode records no such before-state.
 	detailedRead := cfg.Evidence != nil && cfg.Evidence.Profile() == evidence.ProfileDetailed &&
-		cfg.Spec.Protocol == "nfsv4"
+		cfg.Spec.Protocol == "nfsv4" && !daclMode
 	var notAttempted atomic.Int64
 
 	batch := make([]walk.Entry, 0, cfg.BatchSize)

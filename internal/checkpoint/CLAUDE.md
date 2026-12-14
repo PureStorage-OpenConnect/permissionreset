@@ -24,6 +24,10 @@ Directory-level checkpoint for resume support. SIGKILL-safe, append-only binary 
 
 - `Open(path, specHash, resume)` — create new or resume existing checkpoint
 - `RunHash(specPath, target, protocol, version, excludes)` — SHA-256 binding; change invalidates checkpoint
+- `RunHashMode(..., aclAttribute)` — RunHash plus the NFSv4 ACL attribute: the dacl attribute is
+  added to the byte stream ONLY when the run is dacl mode, so every acl-mode checkpoint hashes
+  byte-identically to earlier releases (`TestACLModeRunHashUnchanged`). A resume across the
+  attribute is therefore refused on the hash alone.
 - `RegisterDir(dirPath, entryCount)` — register directory with expected child count
 - `EntryDone(dirPath)` — one child (file/symlink) completed
 - `DirApplyDone(dirPath)` — directory's own permission apply completed

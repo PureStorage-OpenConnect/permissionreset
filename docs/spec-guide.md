@@ -857,6 +857,62 @@ To write a spec's `sacl:` rules over SMB instead, `build-spec --sacl-plan SPEC.y
 for `tools/set-saclonly/Set-SaclOnly.ps1`: the same rule and exclude selection `permissionreset` makes, with
 each `U` line translated to a Windows audit ACE.
 
+## The NFSv4.1 dacl attribute: `--nfs4-acl-attribute=dacl` and `dacl_flags`
+
+By default permissionreset writes the NFSv4 **acl attribute** (attribute 12): one attribute holding
+the DACL and the SACL in one list. NFSv4.1 also defines a separate **dacl attribute** (attribute 58)
+with its own control-flags word. Passing `--nfs4-acl-attribute=dacl` makes the run write that
+attribute instead:
+
+- **Userspace transport only.** The kernel NFS client has no way to write attribute 58, so a dacl
+  run on `--transport=kernel` is refused. Needs a server that offers the attribute (FlashBlade).
+  FlashArray does not offer it and is refused. The tool never falls back to attribute 12: a server
+  without the attribute is refused after the connection, with zero writes sent.
+- **DACL only.** `--sacl` and any `sacl:` rule are refused. A plain `acl:` rule is the normal
+  dacl-mode spec; the dacl write never touches the object's SACL, which honors the rule's usual
+  "keep the object's existing audit ACEs" meaning without any read.
+- A rule's `acl:` entries become the dacl attribute's ACE array. There is no folded directory write
+  and no batched read in this mode: every object, directories included, gets one SETATTR of the
+  dacl attribute.
+- `--validate` is not supported with dacl mode in this release, and `--restore-from` refuses it
+  (a restore writes raw acl attribute bytes).
+
+### The `dacl_flags` key
+
+`dacl_flags:` sets the dacl attribute's control-flags word for the objects a rule matches. It is a
+dacl-mode key: a spec that names it is refused unless the run uses `--nfs4-acl-attribute=dacl`
+(the acl attribute has no flags word to write it into). Valid names:
+
+| Name | Flag | Meaning |
+|------|------|---------|
+| `auto_inherit` | `ACL4_AUTO_INHERIT` | The ACL is auto-inherited. |
+| `protected`    | `ACL4_PROTECTED`    | The ACL does not inherit from its parent. |
+| `defaulted`    | `ACL4_DEFAULTED`    | The ACL was defaulted by the server, not set by a client. |
+
+```yaml
+protocol: nfsv4
+default:
+  acl:
+    - "A::OWNER@:rwaDxtTnNcCy"
+  dacl_flags: [protected]
+```
+
+`dacl_flags` is presence-sensitive like `sacl:`:
+
+- A rule that names it (any list, `[]` included) writes that flags word on every object it
+  matches. `dacl_flags: []` clears all three flags — a deliberate, explicit empty list.
+- A rule that omits it reads the object's current flags word first and writes it back unchanged,
+  so only the ACE list changes. A failed read blocks the write for that object: with no flags word
+  known there is nothing safe to write.
+
+With `--compare`, a dacl-mode run skips objects whose current dacl attribute equals the rule's
+ ACEs and flags word exactly (an omitted `dacl_flags` compares the object's current word).
+
+**What the mode does not claim:** whether a later change to a parent folder reaches an object
+written this way has not been confirmed by a lab test. See `docs/limitations.md`. The run prints a
+NOTE saying this, once per invocation, silenced by `--no-inheritance-note` like the acl-attribute
+NOTE.
+
 ---
 
 ## Validating your spec

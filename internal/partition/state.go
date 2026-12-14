@@ -38,10 +38,17 @@ type State struct {
 	// unwalked when it is set). A state file written before this field existed
 	// decodes as false, which is the legacy meaning (flag off): such a state
 	// still resumes with the flag off and is refused with it on.
-	OneFilesystem bool                `json:"one_filesystem,omitempty"`
-	ToolVersion   string              `json:"tool_version"`
-	Identities    map[string]Identity `json:"identities,omitempty"`
-	Partitions    []PartState         `json:"partitions"`
+	OneFilesystem bool `json:"one_filesystem,omitempty"`
+	// ACLAttribute records the run's --nfs4-acl-attribute when it left the
+	// default: "dacl" for a dacl-mode run, absent (decodes as "") for the acl
+	// attribute. A state written before this field existed decodes as the
+	// default, which is the legacy meaning. A resume whose attribute differs
+	// is refused: the recorded partitions were written through one attribute
+	// family, and finishing them through another would mix them.
+	ACLAttribute string              `json:"acl_attribute,omitempty"`
+	ToolVersion  string              `json:"tool_version"`
+	Identities   map[string]Identity `json:"identities,omitempty"`
+	Partitions   []PartState         `json:"partitions"`
 }
 
 // PartState is one partition's progress.
@@ -118,10 +125,11 @@ func (s *State) part(name string) *PartState {
 	return nil
 }
 
-func newState(p *Plan, mode string, oneFilesystem bool, toolVersion string, ids map[string]Identity) *State {
+func newState(p *Plan, mode string, oneFilesystem bool, toolVersion string, ids map[string]Identity, aclAttribute string) *State {
 	s := &State{
 		Version: stateVersion, ManifestDigest: p.Digest, Mode: mode,
 		OneFilesystem: oneFilesystem, ToolVersion: toolVersion, Identities: ids,
+		ACLAttribute: aclAttribute,
 	}
 	for _, j := range p.Jobs {
 		s.Partitions = append(s.Partitions, PartState{Name: j.Name, Root: j.Root, Status: StatusPending})

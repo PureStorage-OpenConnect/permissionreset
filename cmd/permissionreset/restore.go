@@ -27,6 +27,7 @@ import (
 var restoreConflicts = []struct{ flag, why string }{
 	{"spec", "the reference tree is the source of truth; there is no spec"},
 	{"sacl", "a restore writes the reference's audit ACEs as they are"},
+	{"nfs4-acl-attribute", "a restore writes the reference's raw acl attribute bytes; there is no dacl form of a restore"},
 	{"accept-dacl-flattening", "it applies to a spec's sacl:-only rules; a restore has none"},
 	{"set-owner", "system.nfs4_acl carries no owner or group, and a restore does not change them"},
 	{"compare", "a restore always compares, byte for byte"},

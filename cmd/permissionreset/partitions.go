@@ -134,7 +134,8 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 
 	rep, err := partition.Execute(ctx, plan, partition.Options{
 		Mode: mode, Resume: *f.resume, Only: *f.partitionOnly, OneFilesystem: *f.oneFilesystem, ToolVersion: version,
-		Identities: ids, Out: out,
+		ACLAttribute: *f.aclAttribute,
+		Identities:   ids, Out: out,
 	}, func(ctx context.Context, job partition.Job, paths partition.AttemptPaths) (runpkg.Result, int, error) {
 		return runPartition(ctx, plan, job, paths, f, pf, inheritanceNoted, out, errOut, &oversizeWarned)
 	})

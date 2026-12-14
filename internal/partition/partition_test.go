@@ -299,7 +299,7 @@ func TestResumeRefusesAToggledOneFilesystem(t *testing.T) {
 // such a state still resumes with the flag off and is refused with it on.
 func TestLegacyStateWithoutOneFilesystemField(t *testing.T) {
 	p := loadTree(t)
-	st := newState(p, ModeApply, false, "v1", nil)
+	st := newState(p, ModeApply, false, "v1", nil, "")
 	st.Partitions[0].Status = StatusComplete
 	st.Partitions[0].Attempts = []Attempt{{N: 1, HandedOff: []string{"/data/a", "/data/b", "/data/c"}}}
 	if err := os.MkdirAll(p.StateDir, 0o755); err != nil {
@@ -358,7 +358,7 @@ func TestOnlyRunsTheNamedPartitions(t *testing.T) {
 
 func TestDriverCrashMidPartitionIsRetried(t *testing.T) {
 	p := loadTree(t)
-	st := newState(p, ModeApply, false, "v1", nil)
+	st := newState(p, ModeApply, false, "v1", nil, "")
 	st.Partitions[0].Status = StatusComplete
 	st.Partitions[0].Attempts = []Attempt{{N: 1, HandedOff: []string{"/data/a", "/data/b", "/data/c"}}}
 	st.Partitions[1].Status = StatusRunning

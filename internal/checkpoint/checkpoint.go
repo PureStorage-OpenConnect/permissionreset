@@ -84,7 +84,25 @@ func hash128(path string) [16]byte {
 // only when --one-filesystem is set (the old stream cannot say which value the
 // run used, so the conservative answer is to refuse), and accepted as before
 // when it is not. See OpenResume.
+// RunHash is the acl-attribute form of the binding: it produces exactly the
+// byte stream this function has always produced, so every checkpoint written
+// before --nfs4-acl-attribute existed still resumes. Callers that carry the
+// operator's attribute call RunHashMode.
 func RunHash(specPath, target, protocol, toolVersion string, excludes []string, oneFilesystem bool) ([32]byte, error) {
+	return RunHashMode(specPath, target, protocol, toolVersion, excludes, oneFilesystem, "acl")
+}
+
+// RunHashMode is RunHash with the run's NFSv4 ACL attribute in the binding.
+// The acl attribute (attribute 12) is the default and is NOT written to the
+// stream: a dacl-mode run writes a different attribute through different RPCs,
+// so resuming its checkpoint in acl mode (or the reverse) would mix two
+// attribute families under one progress record. Adding the field only for dacl
+// keeps today's acl-mode bytes identical, which is what keeps every existing
+// checkpoint valid. The field is written before the excludes, separated by its
+// own "\x00" like the one-filesystem field, so an exclude pattern cannot
+// collide with it. aclAttribute is "" or "acl" for the default; any other
+// non-empty value is written as given.
+func RunHashMode(specPath, target, protocol, toolVersion string, excludes []string, oneFilesystem bool, aclAttribute string) ([32]byte, error) {
 	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return [32]byte{}, err
@@ -106,6 +124,10 @@ func RunHash(specPath, target, protocol, toolVersion string, excludes []string, 
 		ofs = "one-filesystem"
 	}
 	h.Write([]byte(ofs))
+	if aclAttribute == "dacl" {
+		h.Write([]byte("\x00"))
+		h.Write([]byte("dacl"))
+	}
 	for _, p := range excludes {
 		h.Write([]byte("\x00"))
 		h.Write([]byte(p))

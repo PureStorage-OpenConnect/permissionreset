@@ -396,6 +396,26 @@ func RegisterAllowHighIDs(fs *flag.FlagSet) *bool {
 		"allow an apply whose spec names ids at or above 1000000000. FlashBlade stores such ids as a different SID (1000000000 + RID); pass it only for FlashArray, or for FlashBlade ids that are already the array's own 1000000000 + RID form")
 }
 
+// RegisterACLAttribute registers --nfs4-acl-attribute. The default, acl,
+// writes the NFSv4 acl attribute (attribute 12) exactly as every release
+// before this one did. dacl writes the NFSv4.1 dacl attribute (attribute 58)
+// with its control flags instead. The value is validated by the command (any
+// value other than acl or dacl is a usage error) and the dacl value is refused
+// per mode by internal/run: it needs the userspace transport and a server that
+// offers the attribute, and there is no fallback to acl.
+//
+// needs says how the dacl value names the transport it requires; the caller
+// supplies it so a build whose only transport IS userspace does not advertise
+// a transport choice it does not have -- the same convention the qualified
+// AUTH_SYS flags follow. Not gated through Gate: both values are portable
+// across builds -- the dacl value's limits are server-side, which the run
+// guards report.
+func RegisterACLAttribute(fs *flag.FlagSet, needs string) *string {
+	return fs.String("nfs4-acl-attribute", "acl",
+		"acl (default) writes the NFSv4 acl attribute. dacl writes the NFSv4.1 dacl attribute with its control flags (set them per rule with dacl_flags; omitted = keep the object's current flags)."+needs+
+			" FlashArray does not offer it and is refused; the tool never falls back to acl")
+}
+
 // ParseGIDList turns "10020,10021" into []uint32. An empty string is an empty
 // list, which is a legitimate thing to send: it says the identity belongs to no
 // auxiliary groups, which is different from saying nothing about them.
