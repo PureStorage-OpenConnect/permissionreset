@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -125,11 +126,17 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 		close(sigMessageDone)
 	}()
 
+	// Every partition job runs the same spec, so the oversized-ACL warning each
+	// job prints would repeat once per job for a spec the operator wrote once.
+	// One map per invocation, shared by every job, prints it once per rule;
+	// run.oversizeNotYetWarned does the deduping.
+	var oversizeWarned sync.Map
+
 	rep, err := partition.Execute(ctx, plan, partition.Options{
 		Mode: mode, Resume: *f.resume, Only: *f.partitionOnly, OneFilesystem: *f.oneFilesystem, ToolVersion: version,
 		Identities: ids, Out: out,
 	}, func(ctx context.Context, job partition.Job, paths partition.AttemptPaths) (runpkg.Result, int, error) {
-		return runPartition(ctx, plan, job, paths, f, pf, inheritanceNoted, out, errOut)
+		return runPartition(ctx, plan, job, paths, f, pf, inheritanceNoted, out, errOut, &oversizeWarned)
 	})
 	close(runDone)
 	<-sigMessageDone
@@ -162,7 +169,7 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 // runPartition runs one partition: the same spec load, log, evidence,
 // buildConfig and summary a single-TARGET run uses, pointed at the job.
 func runPartition(ctx context.Context, plan *partition.Plan, job partition.Job, paths partition.AttemptPaths,
-	f *flags, pf *preflightResult, inheritanceNoted *atomic.Bool, out, errOut io.Writer) (runpkg.Result, int, error) {
+	f *flags, pf *preflightResult, inheritanceNoted *atomic.Bool, out, errOut io.Writer, oversizeWarned *sync.Map) (runpkg.Result, int, error) {
 	start := time.Now()
 	specDigest, _ := summary.FileDigest(plan.SpecPath)
 
@@ -203,6 +210,7 @@ func runPartition(ctx context.Context, plan *partition.Plan, job partition.Job, 
 	// are: `Finance/**` names the same objects whichever partition reaches them.
 	cfg.MatchRoot = plan.Root
 	cfg.Handoff = job.Handoff
+	cfg.OversizeWarned = oversizeWarned
 
 	res, runErr := runCommand(ctx, cfg, out)
 	if runErr != nil {

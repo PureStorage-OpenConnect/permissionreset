@@ -34,6 +34,9 @@ as-built deviations: `docs/design-acl-restore.md` (section 10).
   pairs signal completion; refused and failed ones do not, so their directory is revisited on resume.
   Created-since and excluded children are not counted in `RegisterDir`.
 - A failed evidence or log write stops further writes (`stopped`), as in `internal/run`.
+- A refused ACL write goes through `apply.SetACLError`, so a FlashArray
+  NFS4ERR_INVAL/EINVAL refusal of an ACL over `nfs4acl.FlashArrayDefaultMaxACEs` reports the path, the
+  ACE count and the shared advice instead of a bare status (same wording as the apply paths).
 - Apply prints `smbInheritanceNote` once: a written object's ACEs read back over SMB as explicit,
   not inherited. A documented limit (the NFS bytes carry no such flag), never a refusal. The limit
   belongs to any NFS ACL write, so a normal nfsv4 spec apply prints the same NOTE from

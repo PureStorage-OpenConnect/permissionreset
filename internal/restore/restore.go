@@ -740,7 +740,7 @@ func (e *engine) processPair(rel string, dir bool) bool {
 	}
 	if err := e.cfg.Live.SetACL(liveRef, refACL); err != nil {
 		e.c.writeErr.Add(1)
-		e.errorf("ERR: setxattr %s: %v", livePath, err)
+		e.errorf("ERR: %v", apply.SetACLError(livePath, refACL, err))
 		return false
 	}
 	e.c.restored.Add(1)

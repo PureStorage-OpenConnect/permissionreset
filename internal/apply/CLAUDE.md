@@ -26,6 +26,14 @@ Permission application and validation for all protocols (posix, nfsv4, smb).
   reads nor writes. `Result.AuditKept` counts the entries carried. `validateNFSv4` checks only the
   DACL region for such a rule.
 - `CheckTraversePreserved(spec)` — rejects specs that would lock the walker out of child directories (no execute). A no-op for a DACL-keeping rule: `perms.ACL` is empty for one by definition, so there is no spec-defined DACL to inspect, and correctly so -- `applyKeepDACL` never changes an object's existing ALLOW/DENY entries, so it can never be the thing that locks the walk out.
+- `SetACLError(path, acl, err)` — wraps an error from a transport SetACL. When the refusal is
+  NFS4ERR_INVAL (userspace: an error with `NFSStatus()` == `xdr.NFS4ERR_INVAL`; kernel: `syscall.EINVAL`)
+  and the encoded ACL carries more than `nfs4acl.FlashArrayDefaultMaxACEs` ACEs (counted from the header
+  with `nfs4acl.ACECount`), the returned error says "setxattr <path>: <N> ACEs: <shared advice>" and
+  keeps the original wrapped (%w), so errors.Is/errors.As still work. Any other status, or an ACL at or
+  under the limit, gets exactly the old "setxattr <path>:" text. Used by `applyNFSv4`, `applyKeepDACL`,
+  `applyPreserveSACL` and `internal/restore`'s write path; internal/run's dry-run/validate warning shares
+  the advice wording (`nfs4acl.FlashArrayMaxACEsMessage`).
 
 ### DACL-keeping apply (`applyKeepDACL`, plan v3 commit 4)
 

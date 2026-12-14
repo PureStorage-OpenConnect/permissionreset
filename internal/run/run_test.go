@@ -19,6 +19,7 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/checkpoint"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/evidence"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs4acl"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
@@ -1560,5 +1561,180 @@ func TestValidateProvesAuditBypassForDACLSpec(t *testing.T) {
 	}
 	if res.Stats.Enumerated != 0 {
 		t.Errorf("enumerated %d objects after a failed proof, want 0", res.Stats.Enumerated)
+	}
+}
+
+// oversizedSpecBody is an nfsv4 spec whose rule[0] (match type: file) carries
+// exactly aces ALLOW entries. The default keeps one traversable ACE so
+// CheckTraversePreserved accepts the spec; the warning under test is about
+// rule[0]'s ACL alone.
+func oversizedSpecBody(aces int) string {
+	var b strings.Builder
+	b.WriteString("protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTcCoy\"\nrules:\n  - match:\n      type: file\n    acl:\n")
+	for i := 0; i < aces; i++ {
+		b.WriteString("      - \"A::OWNER@:rwaDxtTcCoy\"\n")
+	}
+	return b.String()
+}
+
+// runOversizedSpec runs a dry run of an oversized-spec tree on the kernel
+// transport and returns stderr.
+func runOversizedSpec(t *testing.T, aces int) string {
+	t.Helper()
+	root := t.TempDir()
+	specPath, loadedSpec := writeSpec(t, oversizedSpecBody(aces))
+
+	var out, errOut strings.Builder
+	_, err := Run(context.Background(), Config{
+		Root:      root,
+		SpecPath:  specPath,
+		Spec:      loadedSpec,
+		Transport: "kernel",
+		Workers:   1,
+		BatchSize: 1,
+		DryRun:    true,
+		Quiet:     true,
+		ErrOut:    &errOut,
+	}, &out)
+	if err != nil {
+		t.Fatalf("Run() error = %v: stderr=%q", err, errOut.String())
+	}
+	return errOut.String()
+}
+
+// TestACLWarning128NoWarning pins the boundary from below: exactly 128 ACEs
+// is not over FlashArray's default limit, so a dry run must not warn. The
+// tool never refuses either way -- FlashBlade accepts more, and an array
+// setting can raise the limit -- so silence at 128 is the whole point.
+func TestACLWarning128NoWarning(t *testing.T) {
+	stderr := runOversizedSpec(t, 128)
+	if strings.Contains(stderr, "FlashArray refuses") {
+		t.Errorf("stderr = %q, want no oversized-ACL warning for exactly 128 ACEs", stderr)
+	}
+}
+
+// TestACLWarning129Warns pins the boundary from above and the wording: one
+// ACE over the default limit, and the dry run warns once, naming the rule
+// and its ACE count, with the same text the write-error mapping uses.
+func TestACLWarning129Warns(t *testing.T) {
+	stderr := runOversizedSpec(t, 129)
+	for _, want := range []string{
+		"WARNING: rule[0]: ACL to write has 129 ACEs",
+		nfs4acl.FlashArrayMaxACEsMessage(),
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	if n := strings.Count(stderr, "FlashArray refuses"); n != 1 {
+		t.Errorf("warning printed %d times for one rule, want exactly once", n)
+	}
+}
+
+// runOversizedSpecFlags is runOversizedSpec with the caller choosing Apply and
+// DryRun. A dry run (with or without --apply) must succeed; a real apply on a
+// tmpdir has no nfs4_acl xattr and may fail, and the caller checks stderr
+// either way -- the warning decision happens before anything is walked.
+func runOversizedSpecFlags(t *testing.T, aces int, apply, dryRun bool) string {
+	t.Helper()
+	root := t.TempDir()
+	specPath, loadedSpec := writeSpec(t, oversizedSpecBody(aces))
+
+	var out, errOut strings.Builder
+	_, err := Run(context.Background(), Config{
+		Root:      root,
+		SpecPath:  specPath,
+		Spec:      loadedSpec,
+		Transport: "kernel",
+		Workers:   1,
+		BatchSize: 1,
+		Apply:     apply,
+		DryRun:    dryRun,
+		Quiet:     true,
+		ErrOut:    &errOut,
+	}, &out)
+	if dryRun && err != nil {
+		t.Fatalf("Run() error = %v: stderr=%q", err, errOut.String())
+	}
+	return errOut.String()
+}
+
+// TestACLWarningExplicitApplyDryRun pins the flag condition: --apply --dry-run
+// is still a dry run -- the operator is still deciding -- so a 129-ACE rule
+// warns exactly as it does without --apply. The old condition keyed on
+// !cfg.Apply alone and stayed silent here.
+func TestACLWarningExplicitApplyDryRun(t *testing.T) {
+	stderr := runOversizedSpecFlags(t, 129, true, true)
+	for _, want := range []string{
+		"WARNING: rule[0]: ACL to write has 129 ACEs",
+		nfs4acl.FlashArrayMaxACEsMessage(),
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+}
+
+// TestACLWarningValidatePath pins the validate half of the flag condition at
+// the shared warn function: --validate warns, and a real apply (Apply on,
+// DryRun and Validate off) warns nothing -- the array's own refusal, mapped by
+// apply.SetACLError, is the only word an operator gets there.
+func TestACLWarningValidatePath(t *testing.T) {
+	_, loaded := writeSpec(t, oversizedSpecBody(129))
+	var errOut strings.Builder
+	warnOversizedACLRules(Config{Validate: true, Spec: loaded}, &errOut)
+	if got := errOut.String(); !strings.Contains(got, "WARNING: rule[0]: ACL to write has 129 ACEs") {
+		t.Errorf("validate warn output = %q, want the rule warning", got)
+	}
+
+	errOut.Reset()
+	warnOversizedACLRules(Config{Apply: true, Spec: loaded}, &errOut)
+	if got := errOut.String(); got != "" {
+		t.Errorf("real apply warn output = %q, want silence", got)
+	}
+}
+
+// TestACLWarningRealApplySilent pins the other half end to end: a real apply
+// of the same 129-ACE spec prints no warning line -- not from the warning and
+// not from any other text -- because the operator has committed and the
+// array's refusal, if it comes, is mapped at the write.
+func TestACLWarningRealApplySilent(t *testing.T) {
+	stderr := runOversizedSpecFlags(t, 129, true, false)
+	for _, banned := range []string{"WARNING: rule[0]", "FlashArray refuses"} {
+		if strings.Contains(stderr, banned) {
+			t.Errorf("stderr = %q, want no %q on a real apply", stderr, banned)
+		}
+	}
+}
+
+// oversizedSaclSpecBody is an nfsv4 spec whose rule[0] (match type: file) is a
+// DACL-keeping rule carrying exactly aces audit ACEs. The default keeps one
+// traversable DACL ACE and an explicit empty SACL, so the spec loads under
+// --sacl and CheckTraversePreserved accepts it.
+func oversizedSaclSpecBody(aces int) string {
+	var b strings.Builder
+	b.WriteString("protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTcCoy\"\n  sacl: []\nrules:\n  - match:\n      type: file\n    sacl:\n")
+	for i := 0; i < aces; i++ {
+		b.WriteString("      - \"U:SF:EVERYONE@:rwaD\"\n")
+	}
+	return b.String()
+}
+
+// TestACLWarningKeepDACLAtLeastWording pins the lower bound in words: a
+// DACL-keeping rule's count is the rule's own ACEs only, and the warning must
+// say the total is AT LEAST that, because each object's own DACL -- which a
+// dry run does not read -- is written too.
+func TestACLWarningKeepDACLAtLeastWording(t *testing.T) {
+	_, loaded := writeSpec(t, oversizedSaclSpecBody(129))
+	var errOut strings.Builder
+	warnOversizedACLRules(Config{Sacl: true, DryRun: true, Spec: loaded}, &errOut)
+	got := errOut.String()
+	for _, want := range []string{
+		"WARNING: rule[0]: SACL to write has at least 129 ACEs, plus each object's own DACL",
+		nfs4acl.FlashArrayMaxACEsMessage(),
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("warn output = %q, want it to contain %q", got, want)
+		}
 	}
 }

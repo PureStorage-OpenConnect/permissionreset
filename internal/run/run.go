@@ -182,10 +182,12 @@ func renderPreflightErr(err error, cfg Config, errOut io.Writer) error {
 		fmt.Fprintln(errOut, "    (kernel: mount NFSv4.1 as root; userspace: --auth-uid 0), or")
 		fmt.Fprintln(errOut, "  - an identity the array grants the audit bypass directly.")
 		fmt.Fprintln(errOut, "Domain Admins membership is not enough.")
+		return errRunFailed
 	case errors.Is(err, apply.ErrAuditNotRetained):
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		fmt.Fprintln(errOut, "The array accepted the preflight write, but the read-back carries no audit ACEs:")
 		fmt.Fprintln(errOut, "it dropped them instead of keeping them.")
+		return errRunFailed
 	default:
 		fmt.Fprintf(errOut, "ERROR: preflight probe failed: %v\n", err)
 		fmt.Fprintln(errOut, "Fix the spec or environment before running. Common causes:")
@@ -194,7 +196,12 @@ func renderPreflightErr(err error, cfg Config, errOut io.Writer) error {
 		fmt.Fprintln(errOut, "  - NFS mount not supporting NFSv4 ACLs")
 		rootSquashHint(errOut, cfg)
 	}
-	return errRunFailed
+	// The default case's message prints err itself, so the returned error keeps
+	// it wrapped: a caller (or test) that inspects the cause -- for instance
+	// the apply.SetACLError mapping of an oversized-ACL refusal -- still finds
+	// it with errors.Is/errors.As alongside errRunFailed. The named cases
+	// above return their verdicts bare, as they always did.
+	return fmt.Errorf("%w: %w", errRunFailed, err)
 }
 
 // unmappedReadBackWarning warns, without stopping the run, about spec
@@ -340,6 +347,51 @@ type Config struct {
 	// evidence is required, so a change it cannot record is not made.
 	Evidence *evidence.Sink
 	ErrOut   io.Writer
+	// OversizeWarned dedupes the oversized-ACL warning across the jobs of one
+	// partitioned invocation: every partition job runs the same spec, so the
+	// warning for an over-limit rule would otherwise print once per job, once
+	// per partition, for a spec the operator wrote once. The partitions command
+	// creates one map per invocation and hands the same pointer to every job;
+	// it is keyed by rule label. Nil (a plain run) prints the warning every
+	// time -- which is once anyway, because a plain run has one job.
+	OversizeWarned *sync.Map
+}
+
+// oversizeNotYetWarned reports whether this invocation has not yet printed the
+// oversized-ACL warning for the rule labeled label, and records it as printed.
+// Nil OversizeWarned (a plain run) always says yes.
+func (c Config) oversizeNotYetWarned(label string) bool {
+	if c.OversizeWarned == nil {
+		return true
+	}
+	_, printed := c.OversizeWarned.LoadOrStore(label, true)
+	return !printed
+}
+
+// warnOversizedACLRules prints one WARNING per spec rule whose ACL to write
+// carries more ACEs than FlashArray's default limit. It prints on a dry run,
+// on --validate, and on a run without --apply -- never on a real apply, where
+// the operator has already decided and an array that refuses the write gets
+// its refusal explained by apply.SetACLError.
+//
+// For a DACL-keeping (sacl:-only) rule the count is a lower bound: the rule's
+// own ACEs are all a dry run can know, but the write also carries each
+// object's own DACL, which the dry run does not read. The apply-time error
+// mapping covers what the warning undercounts.
+func warnOversizedACLRules(cfg Config, errOut io.Writer) {
+	if !(cfg.DryRun || cfg.Validate || !cfg.Apply) {
+		return
+	}
+	for _, r := range cfg.Spec.OversizedACLRules() {
+		if !cfg.oversizeNotYetWarned(r.Label) {
+			continue
+		}
+		if r.KeepDACL {
+			fmt.Fprintf(errOut, "WARNING: %s: SACL to write has at least %d ACEs, plus each object's own DACL: %s\n", r.Label, r.Count, nfs4acl.FlashArrayMaxACEsMessage())
+		} else {
+			fmt.Fprintf(errOut, "WARNING: %s: ACL to write has %d ACEs: %s\n", r.Label, r.Count, nfs4acl.FlashArrayMaxACEsMessage())
+		}
+	}
 }
 
 // isErrorLine reports whether a log line is a failure record rather than a
@@ -936,6 +988,17 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			fmt.Fprintln(out, "NOTE: --pfind still walks excluded subtrees; excluded paths are dropped from its output")
 		}
 	}
+
+	// FlashArray refuses an ACL write carrying more ACEs than
+	// nfs4acl.FlashArrayDefaultMaxACEs with NFS4ERR_INVAL (an array setting
+	// can raise the limit; FlashBlade accepts more). The tool cannot tell the
+	// array types apart, so it never refuses a spec: a dry run and --validate
+	// warn once per rule here, where the operator is deciding what the run
+	// will do, and a real write the array refuses is mapped to a clear error
+	// by apply.SetACLError. Rules whose total is unknowable (a DACL-keeping
+	// rule writes each object's own DACL) warn on the ACEs that are known,
+	// which is a lower bound, not the count the array will see.
+	warnOversizedACLRules(cfg, errOut)
 
 	result.DryRun, result.Compare = cfg.DryRun, cfg.Compare
 
