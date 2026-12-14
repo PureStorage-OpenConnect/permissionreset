@@ -26,7 +26,8 @@ Operator-facing limitations for field deployment are in [field-preview/known-lim
   are not written and keep their link. A normal `permissionreset --apply` on an `nfsv4` spec has the
   same limit -- an ACL built from the spec is written over NFS the same way and lands just as
   explicit and protected -- and such an apply prints its own NOTE (`run`'s `applyInheritanceNote`)
-  once, before anything is touched. In the one FlashBlade lab check (`cebd265`, Purity//FB 4.8.7;
+  once, after its refusal guards pass and before the first object write. Unlike the restore, an
+  apply without `--compare` can rewrite an object whose ACL already matches. In the one FlashBlade lab check (`cebd265`, Purity//FB 4.8.7;
   `benchmarks/restore-fb-20261117/`) 1 of 664 objects had an inherited ACE at baseline. A later
   private lab record, FlashBlade with access control style `shared`, one array and one client,
   showed that an NFS ACL write also sets the protected flag, and that two NFS-written children did

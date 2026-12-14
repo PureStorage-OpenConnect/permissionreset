@@ -135,7 +135,8 @@ SMB client.
   `benchmarks/restore-fb-20261117/`, plus a private lab record); FlashArray is not tested. This is a
   documented limit, not a refusal: `--apply` prints a NOTE saying so, once per run. The limit is in
   NFS ACL writes, not in the restore: a normal `--apply` of an `nfsv4` spec prints the same NOTE,
-  once, before touching anything. To restore the
+  once, before its first object write (unlike the restore, that apply does not skip objects whose
+  ACLs already match unless `--compare` is on). To restore the
   link, reset inheritance on the affected objects from Windows (`icacls <path> /reset /T`, or
   Explorer's "Replace all child object permissions with inheritable permissions from this object"),
   which **replaces their explicit ACEs**; see [limitations](limitations.md). Tracked in

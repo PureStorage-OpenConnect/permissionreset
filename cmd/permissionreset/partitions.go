@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -103,14 +104,12 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 	}
 	fmt.Fprintf(out, "  Partitions: %d listed, plus %s (everything else under the root)\n", len(plan.Jobs)-1, partition.ResidualName)
 
-	// The inheritance NOTE is per object-write truth, not per partition: print
-	// it once here and runPartition sets SkipInheritanceNote on every
-	// partition's config, so a twenty-partition apply says it once. The
-	// condition mirrors run.Run's (ModeApply is --apply without --dry-run or
-	// --validate).
-	if mode == partition.ModeApply && plan.Spec.Protocol == "nfsv4" {
-		fmt.Fprintln(errOut, runpkg.ApplyInheritanceNote)
-	}
+	// The inheritance NOTE belongs to the first partition that reaches its
+	// writes, not to the manifest header: run.Run prints it once for the
+	// invocation through this flag, which every partition's config shares
+	// (run.Config.InheritanceNoted). A resumed run whose partitions all skip
+	// to complete never reaches a write, so it never prints the NOTE.
+	inheritanceNoted := new(atomic.Bool)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -130,7 +129,7 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 		Mode: mode, Resume: *f.resume, Only: *f.partitionOnly, OneFilesystem: *f.oneFilesystem, ToolVersion: version,
 		Identities: ids, Out: out,
 	}, func(ctx context.Context, job partition.Job, paths partition.AttemptPaths) (runpkg.Result, int, error) {
-		return runPartition(ctx, plan, job, paths, f, pf, out, errOut)
+		return runPartition(ctx, plan, job, paths, f, pf, inheritanceNoted, out, errOut)
 	})
 	close(runDone)
 	<-sigMessageDone
@@ -163,7 +162,7 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 // runPartition runs one partition: the same spec load, log, evidence,
 // buildConfig and summary a single-TARGET run uses, pointed at the job.
 func runPartition(ctx context.Context, plan *partition.Plan, job partition.Job, paths partition.AttemptPaths,
-	f *flags, pf *preflightResult, out, errOut io.Writer) (runpkg.Result, int, error) {
+	f *flags, pf *preflightResult, inheritanceNoted *atomic.Bool, out, errOut io.Writer) (runpkg.Result, int, error) {
 	start := time.Now()
 	specDigest, _ := summary.FileDigest(plan.SpecPath)
 
@@ -196,9 +195,9 @@ func runPartition(ctx context.Context, plan *partition.Plan, job partition.Job, 
 		return runpkg.Result{}, 1, err
 	}
 	cfg := bcr.cfg
-	// runPartitioned printed the inheritance NOTE once for this invocation;
-	// say so, or every partition would repeat it.
-	cfg.SkipInheritanceNote = true
+	// One flag for the whole invocation: the first partition that reaches
+	// its writes prints the inheritance NOTE, the rest stay quiet.
+	cfg.InheritanceNoted = inheritanceNoted
 	cfg.ExcludeRoot = plan.Root
 	// match.path rules are relative to the manifest's root, as slash excludes
 	// are: `Finance/**` names the same objects whichever partition reaches them.

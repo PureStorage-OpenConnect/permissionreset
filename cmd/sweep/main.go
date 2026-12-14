@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -525,10 +526,14 @@ func execute(ctx context.Context, args []string, deps commandDeps, out, errOut i
 		LocalIdentityAuthoritative: *transportName == "kernel",
 		Quiet:                      true,
 		ErrOut:                     errOut,
-		// Every trial writes ACLs, and each would print the apply inheritance NOTE.
-		// The sweep's trials run on a scratch tree it generates itself, which no
-		// SMB client shares, so the NOTE has nothing to tell its operator.
-		SkipInheritanceNote: true,
+		// Every trial writes ACLs, but the apply inheritance NOTE is once per
+		// sweep, not once per trial: both runners share this flag, and the
+		// first trial that reaches its writes prints it
+		// (internal/run Config.InheritanceNoted). The trial trees are the
+		// sweep's own, yet whether
+		// the mount behind them is also shared over SMB is server-side state
+		// the sweep cannot read, so the NOTE is printed, not skipped.
+		InheritanceNoted: new(atomic.Bool),
 		// SACL mode (Sacl) stays off and is not offered as a flag: sweep trials
 		// run on scratch trees it generates itself, which carry no audit ACEs.
 		//

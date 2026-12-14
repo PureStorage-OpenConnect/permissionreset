@@ -1198,8 +1198,8 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 			if r.cfg.Transport != "userspace" || !r.cfg.Quiet {
 				t.Fatalf("%s config = %+v, want the userspace transport run quietly", r.name, r.cfg)
 			}
-			if !r.cfg.SkipInheritanceNote {
-				t.Fatalf("%s config = %+v, want the apply inheritance NOTE skipped: every trial would repeat it on a scratch tree", r.name, r.cfg)
+			if r.cfg.InheritanceNoted == nil {
+				t.Fatalf("%s config = %+v, want the shared apply inheritance NOTE flag: every trial would otherwise repeat it", r.name, r.cfg)
 			}
 			if r.cfg.Spec == nil {
 				t.Fatalf("%s config carries no parsed spec, so every trial would reparse or fail", r.name)
@@ -1217,6 +1217,11 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 		// charge parse time to some trials and not others.
 		if baseline.cfg.Spec != trials.cfg.Spec {
 			t.Fatal("the two runners were given different spec pointers")
+		}
+		// One inheritance NOTE for the whole sweep: the flag that gates it
+		// must be the same object in both runners, or each prints its own.
+		if baseline.cfg.InheritanceNoted != trials.cfg.InheritanceNoted {
+			t.Fatal("the two runners were given different InheritanceNoted flags: the apply NOTE would print per runner")
 		}
 	})
 
