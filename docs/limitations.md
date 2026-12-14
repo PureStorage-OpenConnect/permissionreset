@@ -15,18 +15,18 @@ Operator-facing limitations for field deployment are in [field-preview/known-lim
   no fallback to the acl attribute: a server that does not offer the dacl attribute is refused with
   zero writes sent. The mode writes only the DACL: `--sacl` and any `sacl:` rule (a `sacl:`-only
   rule included) are refused, and a plain `acl:` rule's "keep the object's existing audit ACEs"
-  meaning is honored trivially, because the dacl write never touches the SACL. The folded directory
+  meaning is accepted because this tool neither reads nor writes the SACL in dacl mode. That is a statement about the requests sent, not proof that the server leaves audit entries, their order or inheritance state unchanged. The folded directory
   write (`ReadDirSetACL`) and the batched acl-attribute read are disabled in this mode; every
   object, directories included, goes through one SETATTR of the dacl attribute. `--validate` is not
   supported with dacl mode in this release. `--restore-from` refuses it (a restore writes raw acl
   attribute bytes). Checkpoints and partition state bind the attribute, so a run cannot resume
-  across a change of `--nfs4-acl-attribute`. dacl mode requires `--one-filesystem`: attribute
+  across a change of `--nfs4-acl-attribute`. `--nfs4-acl-attribute` selects the wire attribute only: NFS rules still put their ACEs under `acl:`, and `dacl_flags:` sets the whole ACL control word, not per-ACE flags. dacl mode requires `--one-filesystem`: attribute
   support is reported per filesystem and is checked once, on the target root, so a run that could
   cross onto another filesystem would find a missing attribute out per object. An omitted
   `dacl_flags:` writes back the flags value read just before the write, so a concurrent change to
   the flags word by another client in between is overwritten; this is the same single-writer
   assumption `--compare` makes. dacl mode skips the disposable write probe the acl path uses, so a
-  rule the server rejects is reported per object, after earlier objects may have been written.
+  rule the server rejects is reported per object, after earlier objects may have been written. dacl mode checks attribute support once, on the target root, before it changes anything there; if the server does not advertise it, no SETATTR is sent for that run or partition, and the tool never falls back to the acl attribute. A server can advertise the attribute and still reject one write; earlier writes are not rolled back, so the mode is not all-or-nothing across objects or partitions. A rule's `acl:` replaces the object's whole ACE list, inherited entries included; keeping the control flags does not keep inherited entries.
   Whether a later change to a parent folder reaches an object written this way is unverified, so
   the mode makes no claim about inheritance propagation.
 - Symlink TOCTOU: trusted-tree model — target namespace assumed stable during run. A regular file can still be swapped for a symlink between the walker's `Lstat` and the apply worker's `Chmod`/`setxattr` (see [RISKS.md](../RISKS.md) item 4). Recommend a FlashBlade snapshot (instantaneous, free) before any run where concurrent filesystem modification is expected.

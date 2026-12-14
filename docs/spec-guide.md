@@ -873,8 +873,8 @@ attribute instead:
   `--one-filesystem` is required: attribute support is reported per filesystem and is checked
   once, on the target root.
 - **DACL only.** `--sacl` and any `sacl:` rule are refused. A plain `acl:` rule is the normal
-  dacl-mode spec; the dacl write never touches the object's SACL, which honors the rule's usual
-  "keep the object's existing audit ACEs" meaning without any read.
+  dacl-mode spec; this tool does not read or write the object's SACL in this mode. That is a statement about the
+  requests sent; it does not prove the server leaves audit entries unchanged.
 - A rule's `acl:` entries become the dacl attribute's ACE array. There is no folded directory write
   and no batched read in this mode: every object, directories included, gets one SETATTR of the
   dacl attribute.
@@ -891,7 +891,7 @@ dacl-mode key: a spec that names it is refused unless the run uses `--nfs4-acl-a
 |------|------|---------|
 | `auto_inherit` | `ACL4_AUTO_INHERIT` | The ACL is auto-inherited. |
 | `protected`    | `ACL4_PROTECTED`    | The ACL does not inherit from its parent. |
-| `defaulted`    | `ACL4_DEFAULTED`    | The ACL was defaulted by the server, not set by a client. |
+| `defaulted`    | `ACL4_DEFAULTED`    | The ACL was defaulted by the server, not set by a client. A consumer applying inheritance may treat it as permission to replace the whole ACL. |
 
 ```yaml
 protocol: nfsv4

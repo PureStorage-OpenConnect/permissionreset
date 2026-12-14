@@ -583,7 +583,7 @@ const ApplyInheritanceNote = applyInheritanceNote
 // what the mode writes and what it does not claim: whether a later change to
 // a parent folder reaches an object written this way is unverified, so the
 // NOTE does not say it does.
-const applyDACLInheritanceNote = "NOTE: --nfs4-acl-attribute=dacl writes the NFSv4.1 DACL attribute with the control flags from dacl_flags (an omitted dacl_flags writes back the flags value read just before the write). Whether a later change to a parent folder reaches an object written this way is unverified; see docs/limitations.md"
+const applyDACLInheritanceNote = "NOTE: --nfs4-acl-attribute=dacl writes the NFSv4.1 DACL attribute with the control flags from dacl_flags (an omitted dacl_flags writes back the flags value read just before the write). The ACEs of each rule replace the object's whole ACE list, inherited entries included. Whether a later change to a parent folder reaches an object written this way is unverified; see docs/limitations.md"
 
 // ApplyDACLInheritanceNote exposes applyDACLInheritanceNote for the same
 // reason ApplyInheritanceNote does.
@@ -630,7 +630,7 @@ func CheckDACLMode(cfg Config, profile evidence.Profile, errOut io.Writer) error
 		fmt.Fprintln(errOut, "Remove the sacl:-only rules, or run without --nfs4-acl-attribute=dacl.")
 		// A plain acl: rule (no sacl: key) is the normal dacl-mode spec, not
 		// a refusal: its attr-12 PreserveSACL semantics ("keep the object's
-		// existing audit ACEs") are honored trivially here, because a dacl
+		// existing audit ACEs") are accepted here, because a dacl
 		// write never touches the SACL at all. Refusing it would leave no
 		// rule shape this mode can write.
 	case cfg.Validate:
