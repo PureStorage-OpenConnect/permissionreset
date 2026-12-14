@@ -364,10 +364,11 @@ func (s *Spec) validatePerms(label string, p *RulePerms) error {
 
 		// Encode once, here, where a failure is still a spec error reported
 		// before traversal rather than a per-object error 400,000 objects in.
-		// The loops above have already established every line parses, so this
-		// cannot fail for a reason the caller has not already been told about --
-		// but it is checked rather than ignored, because "cannot fail" and "is
-		// not checked" is how the two drift apart.
+		// The loops above have already established every line parses, so the
+		// only failures left are the size limits EncodeChecked enforces -- an
+		// acl:/sacl: list beyond MaxACEs entries, or a who field beyond
+		// MaxWhoLen bytes -- and those are spec errors like any other, named
+		// with the rule's label the way the line errors above are.
 		//
 		// The SACL goes last because FA stores it last: the positional ACLEqual
 		// comparison --compare and --validate use holds only if this spec's
@@ -377,7 +378,11 @@ func (s *Spec) validatePerms(label string, p *RulePerms) error {
 		// form depends on each object's own DACL, so there is no one set of bytes
 		// to cache, and a SACL-only ACL written blind would remove all access.
 		if len(aclACEs) > 0 {
-			p.encodedACL = nfs4acl.Encode(append(aclACEs, saclACEs...))
+			encoded, err := nfs4acl.EncodeChecked(append(aclACEs, saclACEs...))
+			if err != nil {
+				return fmt.Errorf("%s: %w", label, err)
+			}
+			p.encodedACL = encoded
 		}
 	}
 

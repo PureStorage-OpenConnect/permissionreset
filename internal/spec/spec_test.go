@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs4acl"
@@ -790,5 +791,24 @@ func TestNamedPrincipals(t *testing.T) {
 	}
 	if (&Spec{Protocol: "posix"}).NamedPrincipals() != nil {
 		t.Error("a posix spec has no principals")
+	}
+}
+
+func TestLoadRejectsACLBeyondMaxACEs(t *testing.T) {
+	acl := make([]string, nfs4acl.MaxACEs+1)
+	for i := range acl {
+		acl[i] = `"A::EVERYONE@:r"`
+	}
+	lines := make([]string, 0, len(acl)+3)
+	lines = append(lines, "protocol: nfsv4\ndefault:\n  acl:")
+	for _, l := range acl {
+		lines = append(lines, "    - "+l)
+	}
+	_, err := Load(writeSpec(t, strings.Join(lines, "\n")))
+	if err == nil {
+		t.Fatal("Load with MaxACEs+1 acl lines = nil error, want limit error")
+	}
+	if !strings.Contains(err.Error(), "more than the maximum of 4096") || !strings.Contains(err.Error(), "default") {
+		t.Errorf("Load error %q does not name the rule and the limit", err)
 	}
 }

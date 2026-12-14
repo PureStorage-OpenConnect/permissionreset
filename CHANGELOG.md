@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- NFS ACL decode and encode now refuse a malformed or oversize ACL with a clear error instead of
+  allocating from it. A count in the ACL header that the bytes cannot hold (each ACE needs at least
+  16 bytes) or that exceeds 4096 ACEs, and a `who` field over 1024 bytes, are refused by
+  `DecodeACL`, `SplitACL` and `SplitRaw` before anything is allocated. Before, a corrupt
+  `system.nfs4_acl` value claiming billions of ACEs tried to allocate for all of them. A spec whose
+  `acl:`/`sacl:` list exceeds the same limits now fails at load, naming the rule, rather than per
+  object during the run. No NFS server limit is established; these are safety ceilings.
+
 - `--resume` now refuses a checkpoint made with a different `--one-filesystem` setting. Resuming
   without the flag a run that was started with it could skip directories whose other-filesystem
   children were never walked. A checkpoint written before this binding existed cannot say which
