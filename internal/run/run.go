@@ -62,7 +62,14 @@ func rootSquashHint(errOut io.Writer, cfg Config) {
 // would otherwise bury it. They can also come from apply.ProveAuditBypass's
 // privilege proof (PS-02), ahead of any live root read, and are rendered the
 // same way either way.
-func runPreflight(tr transport.Transport, cfg Config, errOut io.Writer) error {
+//
+// It is a var, like closeTransport and newUserspaceTransport above, so a
+// test can stand in for the probe: the proof writes system.nfs4_acl to a
+// disposable target, which a filesystem that is not an NFSv4 mount refuses
+// (EOPNOTSUPP), and without a seam the code that runs after a passing
+// preflight -- the walk, and the apply NOTE that precedes it -- is
+// unreachable from a test.
+var runPreflight = func(tr transport.Transport, cfg Config, errOut io.Writer) error {
 	var err error
 
 	// CheckKeepDACLTarget reads root's live ACL, and a DACL reset that keeps
@@ -256,6 +263,21 @@ type Config struct {
 	// refuses each object that carries audit ACEs without it
 	// (apply.ErrAuditedObject).
 	AllowAuditedDACLReset bool
+	// InheritanceNoted, when non-nil, is the once-per-invocation flag for
+	// the applyInheritanceNote an nfsv4 apply prints: Run prints the NOTE
+	// only when the flag's CompareAndSwap(false, true) wins. A driver that
+	// runs several Run calls for one operator invocation -- the --partitions
+	// command -- hands every config the same new(atomic.Bool), so the
+	// note is said once, at the first run that reaches its writes. Nil means
+	// print every time, which is right for the single Run of an ordinary
+	// invocation.
+	InheritanceNoted *atomic.Bool
+	// NoInheritanceNote is --no-inheritance-note. When true, Run never prints
+	// applyInheritanceNote: the operator says the target is not shared over
+	// SMB, where the lost inheritance link has no effect. Set by the CLI flag
+	// and unconditionally by sweep, whose trials write only scratch trees the
+	// sweep generates.
+	NoInheritanceNote bool
 	// RPCStats adds the write-path report to the summary: achieved gather
 	// depth, arrival rate, client CPU saturation, and the linger verdict. The
 	// counters it reads increment unconditionally, so the flag costs nothing at
@@ -480,6 +502,22 @@ func (w lockedWriter) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	return w.w.Write(p)
 }
+
+// applyInheritanceNote is printed once per nfsv4 apply, after every guard
+// that can refuse the run before it writes and before the walk touches a
+// live object. An ACL written over NFS reads back over SMB protected from
+// inheritance, with each ACE explicit (FlashArray, RISKS.md #11; FlashBlade,
+// benchmarks/restore-fb-20261117/), and the NFS bytes the spec builds carry no
+// inherited flag, so an apply over NFS cannot keep the link and --validate
+// cannot see it. A documented limit, not a refusal (docs/limitations.md;
+// issue #137). The same limit ends --restore-from --apply's writes; that path
+// prints its own variant (restore.smbInheritanceNote).
+const applyInheritanceNote = "NOTE: this tool writes the NFSv4 acl attribute, which does not keep the Windows inheritance link. Each object this run writes is protected from inheritance over SMB, with its ACEs explicit: later changes to a parent folder do not reach it. This matters only where the target is also shared over SMB. To restore the link, reset inheritance on the affected objects from Windows (this replaces their explicit ACEs); see docs/limitations.md"
+
+// ApplyInheritanceNote exposes applyInheritanceNote to test doubles that
+// stand in for Run -- the --partitions seam -- so the NOTE's text lives in
+// one place.
+const ApplyInheritanceNote = applyInheritanceNote
 
 // Run performs one permission-repair run. The caller is responsible for
 // command-line-only validation and for loading Config.Spec.
@@ -971,6 +1009,23 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		if err := runPreflight(tr, cfg, errOut); err != nil {
 			return result, err
 		}
+	}
+
+	// The same limit as --restore-from --apply's NOTE (issue #137): an nfsv4
+	// write through this tool lands as explicit ACEs on a protected object,
+	// and only a write does that -- a dry run and --validate touch nothing.
+	// Printed here, after every guard that can refuse the run before it
+	// writes (high-id, DACL-flattening, traverse-lockout, identity, the
+	// preflight's proof and probe) and before the walk's first live write: a
+	// refused run wrote nothing, and its objects kept their links. A driver
+	// of several Runs in one invocation (the --partitions command) shares one
+	// InheritanceNoted flag, so the NOTE is said once, at the first run that
+	// reaches here. NoInheritanceNote (--no-inheritance-note, and sweep, which
+	// sets it) skips the NOTE: the target is not shared over SMB, or is not a
+	// target an operator cares about that way, so there is nothing to warn.
+	if cfg.Apply && !cfg.DryRun && !cfg.Validate && !cfg.NoInheritanceNote && cfg.Spec.Protocol == "nfsv4" &&
+		(cfg.InheritanceNoted == nil || cfg.InheritanceNoted.CompareAndSwap(false, true)) {
+		fmt.Fprintln(errOut, applyInheritanceNote)
 	}
 
 	st := &stats.Stats{}

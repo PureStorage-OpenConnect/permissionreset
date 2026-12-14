@@ -525,6 +525,11 @@ func execute(ctx context.Context, args []string, deps commandDeps, out, errOut i
 		LocalIdentityAuthoritative: *transportName == "kernel",
 		Quiet:                      true,
 		ErrOut:                     errOut,
+		// Sweep never prints the apply inheritance NOTE: its trials write only
+		// scratch trees the sweep generates itself, so the note about losing
+		// the Windows inheritance link is for operators applying to real data,
+		// not here (internal/run Config.NoInheritanceNote).
+		NoInheritanceNote: true,
 		// SACL mode (Sacl) stays off and is not offered as a flag: sweep trials
 		// run on scratch trees it generates itself, which carry no audit ACEs.
 		//

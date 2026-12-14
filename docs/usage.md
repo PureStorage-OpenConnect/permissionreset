@@ -40,6 +40,10 @@ permissionreset --spec permspec.yaml --transport userspace --server 192.0.2.50 -
 # Inherited ACEs come back explicit (RISKS.md #11); the apply needs --accept-dacl-flattening.
 permissionreset --sacl --accept-dacl-flattening --spec examples/nfsv4_sacl_keep_dacl.yaml --apply /mnt/fa/data
 
+# Target not shared over SMB: --apply without the NOTE about losing the Windows
+# inheritance link (--restore-from keeps its own NOTE and ignores this flag).
+permissionreset --spec permspec.yaml --apply --no-inheritance-note /mnt/fa/data
+
 # Checkpoint progress and resume an interrupted run
 permissionreset --spec permspec.yaml --checkpoint run.ckpt /mnt/fb/data
 permissionreset --spec permspec.yaml --checkpoint run.ckpt --resume /mnt/fb/data
@@ -133,7 +137,12 @@ SMB client.
   no inherited flag, so `--validate` reports these objects `SAME`. Objects already byte-identical
   are not written and keep their link. Tested on FlashBlade only (Purity//FB 4.8.7,
   `benchmarks/restore-fb-20261117/`, plus a private lab record); FlashArray is not tested. This is a
-  documented limit, not a refusal: `--apply` prints a NOTE saying so, once per run. To restore the
+  documented limit, not a refusal: `--apply` prints a NOTE saying so, once per run. The limit is in
+  NFS ACL writes, not in the restore: a normal `--apply` of an `nfsv4` spec prints a separate NOTE
+  about the same limit, once, before its first object write (unlike the restore, that apply does not
+  skip objects whose ACLs already match unless `--compare` is on). `--no-inheritance-note` suppresses
+  only that normal-apply NOTE, for a target not shared over SMB; it does not touch the restore's own
+  NOTE, and a restore run accepts the flag but ignores it. To restore the
   link, reset inheritance on the affected objects from Windows (`icacls <path> /reset /T`, or
   Explorer's "Replace all child object permissions with inheritable permissions from this object"),
   which **replaces their explicit ACEs**; see [limitations](limitations.md). Tracked in

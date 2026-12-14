@@ -375,6 +375,17 @@ func RegisterAllowAuditedDACLReset(fs *flag.FlagSet) *bool {
 		"without --sacl, let a DACL reset write objects that carry audit ACEs. The audit entries are kept, but FlashArray marks the SACL and DACL protected (S:AI -> S:P, D:AI -> D:P), so their Windows inheritance is lost. For SMB-written data, reset those objects over SMB instead")
 }
 
+// RegisterNoInheritanceNote registers --no-inheritance-note. Without it an
+// nfsv4 apply prints the NOTE that its writes lose the Windows inheritance
+// link (run.applyInheritanceNote). The flag silences that NOTE for a target
+// not shared over SMB, where the lost link has no effect. It refuses nothing;
+// it says nothing about --restore-from's own NOTE: a restore apply prints that
+// one regardless of this flag, and a restore run ignores the flag.
+func RegisterNoInheritanceNote(fs *flag.FlagSet) *bool {
+	return fs.Bool("no-inheritance-note", false,
+		"do not print the NOTE that an apply loses the Windows inheritance link (use when the target is not shared over SMB)")
+}
+
 // RegisterAllowHighIDs registers --allow-high-ids. internal/run refuses to apply
 // a spec that names an id at or above 1000000000 without it: FlashBlade decodes
 // every such id as 1000000000+RID on an NFS write, so the ACE lands on a

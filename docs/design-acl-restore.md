@@ -342,7 +342,9 @@ Where the implementation differs from the text above, and why:
   NFS-written children stopped following their parent. So writing the bit over NFS does not remove
   the limit. FlashBlade only; FlashArray is not tested, nor directories as the written object, nor
   clearing the protected flag over NFS. The maintainer accepted it as a limit, not a blocker:
-  `--apply` prints one NOTE about it, and nothing is refused. The Windows-side remedy (reset
+  `--apply` prints one NOTE about it, and nothing is refused. The limit is in the NFS write, not in
+the restore, so a normal spec apply over `nfsv4` prints the same NOTE (`internal/run`'s
+`applyInheritanceNote`). The Windows-side remedy (reset
   inheritance, which replaces explicit ACEs) is in `docs/limitations.md`. An SMB-side restore is
   tracked in [#137](https://github.com/PureStorage-OpenConnect/permissionreset/issues/137).
 - **`--allow-high-ids` is refused** with `--restore-from`, not accepted for parity (section 4.4):

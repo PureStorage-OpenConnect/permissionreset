@@ -35,7 +35,9 @@ as-built deviations: `docs/design-acl-restore.md` (section 10).
   Created-since and excluded children are not counted in `RegisterDir`.
 - A failed evidence or log write stops further writes (`stopped`), as in `internal/run`.
 - Apply prints `smbInheritanceNote` once: a written object's ACEs read back over SMB as explicit,
-  not inherited. A documented limit (the NFS bytes carry no such flag), never a refusal.
+  not inherited. A documented limit (the NFS bytes carry no such flag), never a refusal. The limit
+  belongs to any NFS ACL write, so a normal nfsv4 spec apply prints the same NOTE from
+  `internal/run` (`run.applyInheritanceNote`).
 
 ## Tests
 

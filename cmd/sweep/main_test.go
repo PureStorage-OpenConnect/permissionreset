@@ -17,6 +17,7 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/cmdflags/cmdflagstest"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/platform"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/stats"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/treegen"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/tuning"
 )
@@ -1198,6 +1199,9 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 			if r.cfg.Transport != "userspace" || !r.cfg.Quiet {
 				t.Fatalf("%s config = %+v, want the userspace transport run quietly", r.name, r.cfg)
 			}
+			if !r.cfg.NoInheritanceNote {
+				t.Fatalf("%s config = %+v, want NoInheritanceNote true: sweep trials write only scratch trees, so the apply NOTE must not print", r.name, r.cfg)
+			}
 			if r.cfg.Spec == nil {
 				t.Fatalf("%s config carries no parsed spec, so every trial would reparse or fail", r.name)
 			}
@@ -1214,6 +1218,12 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 		// charge parse time to some trials and not others.
 		if baseline.cfg.Spec != trials.cfg.Spec {
 			t.Fatal("the two runners were given different spec pointers")
+		}
+		// Neither runner shares the old once-per-sweep InheritanceNoted flag:
+		// sweep suppresses the NOTE outright (NoInheritanceNote), checked per
+		// runner above, so no trial reaches it and the flag is nil for both.
+		if baseline.cfg.InheritanceNoted != nil || trials.cfg.InheritanceNoted != nil {
+			t.Fatal("a sweep runner carries an InheritanceNoted flag; sweep suppresses the NOTE via NoInheritanceNote instead")
 		}
 	})
 
@@ -1235,6 +1245,55 @@ func TestExecuteConfiguresEveryRunnerForTheRealRepairPath(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestSweepTrialsHandRunTheSuppressingConfig: a sweep writes only the scratch
+// trees it generates, so the apply NOTE about losing the Windows inheritance
+// link must not print. This drives the real runTrialRunner (cmd/sweep/trial.go)
+// end to end and captures the run.Config each runner hands run.Run through the
+// runOnce seam -- the same path an operator's trials take -- rather than
+// restating run.Run's NOTE condition in a double. Trial forces Apply=true; the
+// NOTE is then silenced only because baseConfig set NoInheritanceNote and left
+// InheritanceNoted nil. Drop either and the captured config shows it. What a
+// real run.Run does with such a config (says nothing) is pinned in internal/run
+// by TestNoInheritanceNoteFlagStopsTheNote.
+func TestSweepTrialsHandRunTheSuppressingConfig(t *testing.T) {
+	var saved tuning.File
+	deps := fixtureDeps(t, &saved)
+	deps.newRunner = newRunTrialRunner
+
+	// Capture every config a real runner passes to run.Run. The stub returns a
+	// complete, successful run so the runner records a rate and the search
+	// proceeds past each candidate; the slow rate keeps the duration floor from
+	// asking to grow the tree.
+	var captured []run.Config
+	prev := runOnce
+	runOnce = func(_ context.Context, cfg run.Config, _ io.Writer) (run.Result, error) {
+		captured = append(captured, cfg)
+		return run.Result{Elapsed: time.Minute, Stats: stats.Snapshot{Applied: fixtureTrialFiles}}, nil
+	}
+	t.Cleanup(func() { runOnce = prev })
+
+	if code := execute(context.Background(), validArgs(t), deps, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("execute = %d, want 0", code)
+	}
+	// Both runners reach run.Run: the opening/closing baseline (one) and the
+	// search's candidate trials (the other), so >= 2 captures means the configs
+	// checked below came off both runners, not one.
+	if len(captured) < 2 {
+		t.Fatalf("captured %d run.Configs, want >= 2 (a baseline run and a search trial)", len(captured))
+	}
+	for i, cfg := range captured {
+		if !cfg.Apply {
+			t.Errorf("config %d: Apply = false, want true: a trial forces the real repair path", i)
+		}
+		if !cfg.NoInheritanceNote {
+			t.Errorf("config %d: NoInheritanceNote = false, want true: a sweep must suppress the apply NOTE", i)
+		}
+		if cfg.InheritanceNoted != nil {
+			t.Errorf("config %d: InheritanceNoted is non-nil, want nil: sweep suppresses the NOTE outright, not once per sweep", i)
+		}
+	}
 }
 
 // An interrupt that arrives before any trial produced a rate has measured

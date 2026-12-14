@@ -66,6 +66,20 @@ WARNING naming any spec principal the array reads back as nobody. It never fails
 failed probe is itself only a WARNING. `Run` prints the audit-policy NOTE
 unconditionally, before the transport is even constructed, whenever `cfg.Spec.UsesSacl()` -- dry
 run and `--validate` included, since the NOTE is true regardless of what the preflight finds.
+`Run` also prints `applyInheritanceNote` once on a real nfsv4 apply (`Apply` and neither `DryRun`
+nor `Validate`): a written object's ACEs come back over SMB explicit and protected from inheritance
+(issue #137, `docs/limitations.md`), the same limit `internal/restore` states with its
+`smbInheritanceNote`. It prints *after* every guard that can refuse the run before it writes
+(high-id, DACL-flattening, traverse-lockout, identity, the preflight's proof and probe) and before
+the walk's first live write -- a refused run wrote nothing, so it promises nothing.
+`Config.NoInheritanceNote` -- the CLI's `--no-inheritance-note`, and set unconditionally by sweep,
+whose trials write only the scratch trees it generates -- skips the NOTE entirely. `runPreflight`
+is a var seam so a test can pass that gate offline (a non-NFSv4 mount refuses the probe with
+EOPNOTSUPP). A driver of several `Run` calls in one invocation shares one
+`Config.InheritanceNoted *atomic.Bool` across them, and only the CAS winner prints: the
+`--partitions` command hands every partition one `new(atomic.Bool)` per invocation, so the NOTE
+says once, at the first run that reaches its writes, and an all-complete `--resume` says nothing. A nil flag --
+every ordinary single-target run -- prints every time.
 
 ## DACL-keeping rules (`sacl:` with no `acl:`)
 

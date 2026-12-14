@@ -1982,6 +1982,7 @@ func TestEveryFlagIsClassified(t *testing.T) {
 		"accept-dacl-flattening":   true,
 		"allow-high-ids":           true,
 		"allow-audited-dacl-reset": true,
+		"no-inheritance-note":      true,
 		"partitions":               true,
 		"partition":                true,
 		// transport is value-gated, not presence-gated: the flag is portable,
@@ -2029,6 +2030,50 @@ func assertGatedSetMatches(t *testing.T, gated map[string]bool) {
 			t.Errorf("flag -%s is listed in `gated` but the Gate does not refuse it; the "+
 				"classification is documentation, not a constraint", name)
 		}
+	}
+}
+
+// TestNoInheritanceNoteFlagReachesTheConfig: --no-inheritance-note must land in
+// run.Config.NoInheritanceNote on the ordinary single-TARGET path. Real CLI flag
+// parsing runs (runWithFlagSet through buildConfig); runCommand is a stand-in
+// that only reports the bit it received. Drop the mapping in buildConfig and the
+// flagged case reports false here. This asserts the wiring only; that a config
+// carrying the bit makes a real run.Run stay silent is pinned by internal/run's
+// TestNoInheritanceNoteFlagStopsTheNote, which drives the actual NOTE print.
+// --restore-from keeps its own NOTE and is unaffected: the flag is not listed in
+// restoreConflicts and is ignored there.
+func TestNoInheritanceNoteFlagReachesTheConfig(t *testing.T) {
+	requireKernelTransport(t)
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+
+	for name, tc := range map[string]struct {
+		extra []string
+		want  bool // the value buildConfig must hand run.Config.NoInheritanceNote
+	}{
+		"with the flag": {extra: []string{"--no-inheritance-note"}, want: true},
+		"without it":    {extra: nil, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := t.TempDir()
+			var sawConfig, carried bool
+			runCommand = func(ctx context.Context, cfg runpkg.Config, o io.Writer) (runpkg.Result, error) {
+				sawConfig, carried = true, cfg.NoInheritanceNote
+				return runpkg.Result{}, nil
+			}
+			var out, errOut bytes.Buffer
+			args := append([]string{"--spec", specFixture(t), "--apply", "--workers=2", "--quiet"}, tc.extra...)
+			args = append(args, target)
+			if code := runWithFlagSet(args, &out, &errOut); code != 0 {
+				t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+			}
+			if !sawConfig {
+				t.Fatal("runCommand was never called: the flag's effect was not observable")
+			}
+			if carried != tc.want {
+				t.Errorf("run.Config.NoInheritanceNote = %v, want %v", carried, tc.want)
+			}
+		})
 	}
 }
 

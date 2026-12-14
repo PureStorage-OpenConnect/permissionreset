@@ -145,7 +145,8 @@ such a principal at the write (EINVAL), so the objects naming it fail instead.
   parent changes do not reach it (FlashBlade only, FlashArray not tested; 1 of 664 objects in the `cebd265` check,
   `benchmarks/restore-fb-20261117/`; lab evidence in the private lab repository, PR #150). Masks
   and ACE order match the baseline. Neither the restore nor `--validate` can detect it, `--apply`
-  prints a NOTE, and nothing is refused. Not a blocker (maintainer decision, 2026-11-21); see
+  prints a NOTE, and nothing is refused. The limit is in any NFS ACL write, so a normal nfsv4 spec
+  `--apply` prints its own NOTE too (issue #137). Not a blocker (maintainer decision, 2026-11-21); see
   [docs/limitations.md](docs/limitations.md).
 
 ### 12. FlashBlade rewrites ids ≥ 1,000,000,000 on any NFS ACL write — GUARDED (refused unless `--allow-high-ids`)

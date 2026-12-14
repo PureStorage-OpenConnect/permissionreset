@@ -57,7 +57,9 @@ partition walks the root first and hands off each partition root (`run.Config.Ha
 apart from excludes); a root it never reaches makes the run incomplete. Slash excludes stay
 anchored at the manifest root (`run.Config.ExcludeRoot`). Restart is `--resume`: completed
 partitions are skipped, the rest resume their checkpoints. Concurrency is deliberately absent until
-measured.
+measured. The nfsv4 apply inheritance NOTE prints once per invocation, not once per
+partition: `runPartition` gives every job the same `run.Config.InheritanceNoted` flag, and the first
+partition that reaches its writes prints it (an all-complete `--resume` prints nothing).
 
 ## Restore mode (`--restore-from`)
 
@@ -69,7 +71,7 @@ merge-join; directories written after their subtree, root last. Apply and valida
 bypass first; dry run reads no ACL on either side. `--apply` (without `--allow-writable-reference`) probes the reference for EROFS by
 creating and removing a file (`access(W_OK)` says yes on a FlashBlade snapshot). Flags go before TARGET. Guards (`apply.CheckRestorable`, audited object, audit
 vanished) apply only when a write is needed. Built, not release-qualified (FB lab runs on `fdedaf7`, `8e7667b` and `cebd265`,
-`benchmarks/restore-fb-20261117/`). Apply prints a NOTE that written objects lose SMB INHERITED flags (a documented limit). `replaced_since` is on: file ids from `getdents64`
+`benchmarks/restore-fb-20261117/`). Apply prints a NOTE that written objects lose SMB INHERITED flags (a documented limit; the same limit belongs to any NFS ACL write, so a normal nfsv4 `--apply` prints its own NOTE, `run.applyInheritanceNote`, once after every refuse-guard and before its first object write; `--no-inheritance-note` silences that apply NOTE, and restore mode ignores the flag and keeps its own NOTE). `replaced_since` is on: file ids from `getdents64`
 (`transport.InoLister`), confirmed by `lstat` before a skip. `--allow-high-ids` is refused.
 
 ## build-spec
