@@ -647,6 +647,35 @@ func JoinRaw(a, b []byte) []byte {
 	return append(out, b[4:]...)
 }
 
+// FlashArrayDefaultMaxACEs is the largest ACL a FlashArray accepts over
+// NFSv4.1 by default: an ACL write carrying more ACEs than this is refused
+// with NFS4ERR_INVAL. An array setting can raise the limit, and Pure support
+// can change it. FlashBlade accepts more -- up to 1820 ACEs. The tool cannot
+// tell the two array types apart, so it never refuses a spec: a dry run and
+// --validate warn per rule (internal/run), and a real write that the array
+// refuses is mapped to a clear error naming the ACE count (internal/apply).
+const FlashArrayDefaultMaxACEs = 128
+
+// FlashArrayMaxACEsMessage returns the operator-facing wording shared by the
+// dry-run/validate warning (internal/run) and the write-error mapping
+// (internal/apply), so both say the same thing about the same limit. The
+// number in the text comes from FlashArrayDefaultMaxACEs.
+func FlashArrayMaxACEsMessage() string {
+	return fmt.Sprintf("FlashArray refuses an ACL with more than %d ACEs by default; Pure support can raise the array limit", FlashArrayDefaultMaxACEs)
+}
+
+// ACECount returns the num_aces the count-prefixed header of an encoded ACL
+// carries: the first 4 bytes, big-endian -- the same header Encode, JoinRaw
+// and SplitRaw write and read. Input shorter than a header counts as zero
+// ACEs. The header value is taken as-is, exactly as SplitACL and DecodeACL
+// trust it: callers pass bytes this package produced.
+func ACECount(raw []byte) int {
+	if len(raw) < 4 {
+		return 0
+	}
+	return int(binary.BigEndian.Uint32(raw[0:4]))
+}
+
 // IsUnmappedWho reports whether who is the form an array renders a principal
 // it has no POSIX id for: the nobody uid/gid as a number (65534, its 32-bit
 // two's-complement 4294967294, or -2) or by name (nobody, nfsnobody, or

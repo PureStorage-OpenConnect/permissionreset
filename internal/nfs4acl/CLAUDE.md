@@ -32,6 +32,12 @@ directly — no cgo, no `nfs4_setfacl` subprocess.
 - `JoinACL(daclRaw []byte, saclACEs []ACE) []byte` — reassembles a full ACL from a DACL region (as
   `SplitACL` returns it) and a set of SACL ACEs encoded and appended at the tail; the DACL bytes
   are copied through unchanged, only the new SACL ACEs are encoded.
+- `ACECount(raw []byte) int` — the num_aces a count-prefixed ACL's header carries (first 4 bytes
+  big-endian; shorter input counts 0). `FlashArrayDefaultMaxACEs` (128) and
+  `FlashArrayMaxACEsMessage()` are the shared limit and wording behind internal/run's dry-run/validate
+  warning and internal/apply's INVAL error mapping: FlashArray refuses an ACL write over 128 ACEs by
+  default with NFS4ERR_INVAL (FlashBlade accepts up to 1820), and the tool warns rather than refuses
+  because it cannot tell the arrays apart.
 - `SetACL(path, data)` / `GetACL(path)` — raw syscall wrappers
 
 ## Binary format

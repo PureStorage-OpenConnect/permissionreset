@@ -19,6 +19,7 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/checkpoint"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/evidence"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs4acl"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
@@ -1560,5 +1561,72 @@ func TestValidateProvesAuditBypassForDACLSpec(t *testing.T) {
 	}
 	if res.Stats.Enumerated != 0 {
 		t.Errorf("enumerated %d objects after a failed proof, want 0", res.Stats.Enumerated)
+	}
+}
+
+// oversizedSpecBody is an nfsv4 spec whose rule[0] (match type: file) carries
+// exactly aces ALLOW entries. The default keeps one traversable ACE so
+// CheckTraversePreserved accepts the spec; the warning under test is about
+// rule[0]'s ACL alone.
+func oversizedSpecBody(aces int) string {
+	var b strings.Builder
+	b.WriteString("protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTcCoy\"\nrules:\n  - match:\n      type: file\n    acl:\n")
+	for i := 0; i < aces; i++ {
+		b.WriteString("      - \"A::OWNER@:rwaDxtTcCoy\"\n")
+	}
+	return b.String()
+}
+
+// runOversizedSpec runs a dry run of an oversized-spec tree on the kernel
+// transport and returns stderr.
+func runOversizedSpec(t *testing.T, aces int) string {
+	t.Helper()
+	root := t.TempDir()
+	specPath, loadedSpec := writeSpec(t, oversizedSpecBody(aces))
+
+	var out, errOut strings.Builder
+	_, err := Run(context.Background(), Config{
+		Root:      root,
+		SpecPath:  specPath,
+		Spec:      loadedSpec,
+		Transport: "kernel",
+		Workers:   1,
+		BatchSize: 1,
+		DryRun:    true,
+		Quiet:     true,
+		ErrOut:    &errOut,
+	}, &out)
+	if err != nil {
+		t.Fatalf("Run() error = %v: stderr=%q", err, errOut.String())
+	}
+	return errOut.String()
+}
+
+// TestACLWarning128NoWarning pins the boundary from below: exactly 128 ACEs
+// is not over FlashArray's default limit, so a dry run must not warn. The
+// tool never refuses either way -- FlashBlade accepts more, and an array
+// setting can raise the limit -- so silence at 128 is the whole point.
+func TestACLWarning128NoWarning(t *testing.T) {
+	stderr := runOversizedSpec(t, 128)
+	if strings.Contains(stderr, "FlashArray refuses") {
+		t.Errorf("stderr = %q, want no oversized-ACL warning for exactly 128 ACEs", stderr)
+	}
+}
+
+// TestACLWarning129Warns pins the boundary from above and the wording: one
+// ACE over the default limit, and the dry run warns once, naming the rule
+// and its ACE count, with the same text the write-error mapping uses.
+func TestACLWarning129Warns(t *testing.T) {
+	stderr := runOversizedSpec(t, 129)
+	for _, want := range []string{
+		"WARNING: rule[0]: ACL to write has 129 ACEs",
+		nfs4acl.FlashArrayMaxACEsMessage(),
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	if n := strings.Count(stderr, "FlashArray refuses"); n != 1 {
+		t.Errorf("warning printed %d times for one rule, want exactly once", n)
 	}
 }

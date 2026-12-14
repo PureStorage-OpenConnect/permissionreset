@@ -34,6 +34,10 @@ YAML spec loading, validation, rule matching, exclude patterns, and operator pla
   means the run needs `--sacl`
 - `Spec.MissingSACL()` / `Spec.KeepDACLRules()` — label every rule (`"default"`/`"rule[N]"`) that
   sets `acl:` with no `sacl:` key at all, or that is `KeepDACL()`, respectively
+- `Spec.OversizedACLRules()` — label + ACE count for every rule whose ACL to write exceeds
+  `nfs4acl.FlashArrayDefaultMaxACEs` (128): the data behind internal/run's dry-run/validate warning.
+  A `KeepDACL()` rule counts only its own SACL ACEs — the object's DACL is written too and is unknown
+  here. Never refuses; FlashBlade accepts more and the array limit is configurable.
 - `NewExcluder(root, patterns)` — returns nil for empty list; nil receiver methods are safe
 - `Match(path)` — true if excluded; root is never excluded
 - `MatchOrUnder(path)` — true if path or any ancestor is excluded (for pfind stream filtering)

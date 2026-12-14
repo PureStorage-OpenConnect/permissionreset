@@ -81,6 +81,17 @@ EOPNOTSUPP). A driver of several `Run` calls in one invocation shares one
 says once, at the first run that reaches its writes, and an all-complete `--resume` says nothing. A nil flag --
 every ordinary single-target run -- prints every time.
 
+## Oversized-ACL warning
+
+Before the `cfg.Validate` branch returns (so both `--validate` and every dry-run form see it, and a
+real apply never does), `Run` prints one `WARNING` per `cfg.Spec.OversizedACLRules()` entry: rule
+label plus ACE count, for any rule whose ACL to write exceeds `nfs4acl.FlashArrayDefaultMaxACEs`
+(128 -- FlashArray refuses more by default with NFS4ERR_INVAL; FlashBlade accepts up to 1820; the
+tool cannot tell the arrays apart, so it warns and never refuses). A KeepDACL rule's total is
+unknowable at spec time, so its warning counts only its own SACL ACEs and says the object's DACL
+adds more. The wording comes from `nfs4acl.FlashArrayMaxACEsMessage()`, the same text
+`apply.SetACLError` uses when a real write is refused.
+
 ## DACL-keeping rules (`sacl:` with no `acl:`)
 
 A rule with `sacl:` and no `acl:` (`spec.RulePerms.KeepDACL()`) used to be refused here before the

@@ -937,6 +937,24 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		}
 	}
 
+	// FlashArray refuses an ACL write carrying more ACEs than
+	// nfs4acl.FlashArrayDefaultMaxACEs with NFS4ERR_INVAL (an array setting
+	// can raise the limit; FlashBlade accepts more). The tool cannot tell the
+	// array types apart, so it never refuses a spec: a dry run and --validate
+	// warn once per rule here, where the operator is deciding what the run
+	// will do, and a real write the array refuses is mapped to a clear error
+	// by apply.SetACLError. Rules whose total is unknowable (a DACL-keeping
+	// rule writes each object's own DACL) warn on the ACEs that are known.
+	if !cfg.Apply || cfg.Validate {
+		for _, r := range cfg.Spec.OversizedACLRules() {
+			if r.KeepDACL {
+				fmt.Fprintf(errOut, "WARNING: %s: SACL to write has %d ACEs, plus each object's own DACL: %s\n", r.Label, r.Count, nfs4acl.FlashArrayMaxACEsMessage())
+			} else {
+				fmt.Fprintf(errOut, "WARNING: %s: ACL to write has %d ACEs: %s\n", r.Label, r.Count, nfs4acl.FlashArrayMaxACEsMessage())
+			}
+		}
+	}
+
 	result.DryRun, result.Compare = cfg.DryRun, cfg.Compare
 
 	if cfg.Validate {

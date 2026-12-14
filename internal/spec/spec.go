@@ -568,6 +568,51 @@ func (s *Spec) KeepDACLRules() []string {
 	return out
 }
 
+// OversizedACLRule names one spec rule whose ACL to write carries more ACEs
+// than nfs4acl.FlashArrayDefaultMaxACEs, and how many it carries.
+type OversizedACLRule struct {
+	Label string
+	Count int
+
+	// KeepDACL marks a sacl:-only rule. For one, Count is the rule's own ACEs
+	// only: the DACL region of what gets written comes from each object, so
+	// the total the array sees is at least Count, and cannot be known here.
+	KeepDACL bool
+}
+
+// OversizedACLRules returns, using the same labels as MissingSACL, every
+// nfsv4 rule (default included) whose ACL to write carries more ACEs than
+// nfs4acl.FlashArrayDefaultMaxACEs. It is the data behind internal/run's
+// dry-run/validate warning; nothing here refuses a spec, because FlashBlade
+// accepts such ACLs and the tool cannot tell the array types apart.
+//
+// The count is the number of ACEs known at spec time -- the encoded
+// ACL++SACL a normal rule writes. For a DACL-keeping rule the object's own
+// DACL is written too and is unknown here, so the count is the rule's own
+// SACL ACEs: those alone exceeding the limit is already enough to warn.
+func (s *Spec) OversizedACLRules() []OversizedACLRule {
+	if s.Protocol != "nfsv4" {
+		return nil
+	}
+	var out []OversizedACLRule
+	check := func(label string, p *RulePerms) {
+		var rule OversizedACLRule
+		if p.KeepDACL() {
+			rule = OversizedACLRule{Label: label, Count: len(p.SaclACEs()), KeepDACL: true}
+		} else {
+			rule = OversizedACLRule{Label: label, Count: nfs4acl.ACECount(p.EncodedACL())}
+		}
+		if rule.Count > nfs4acl.FlashArrayDefaultMaxACEs {
+			out = append(out, rule)
+		}
+	}
+	check("default", &s.Default)
+	for i := range s.Rules {
+		check(fmt.Sprintf("rule[%d]", i), &s.Rules[i].RulePerms)
+	}
+	return out
+}
+
 // HasPathRules reports whether any rule uses match.path. Callers that would
 // match rules without knowing the run's target root refuse such a spec (the
 // path of an object relative to that root is what match.path globs over).

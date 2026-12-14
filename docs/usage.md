@@ -63,6 +63,11 @@ permissionreset --restore-from /mnt/fb/.snapshot/pre-repair/projects --apply \
     --checkpoint restore.ckpt --evidence-dir restore-evidence /mnt/fb/projects
 ```
 
+On a dry run and on `--validate`, a spec rule whose ACL to write carries more than 128 ACEs prints one
+`WARNING` naming the rule and its ACE count: FlashArray refuses such an ACL by default, an array setting
+can raise the limit, and Pure support can raise it for you (FlashBlade accepts more). The run is never
+refused. See [limitations](limitations.md).
+
 ## Compare and validate
 
 `--validate` and `--compare` both support the `posix` and `nfsv4` protocols. Both decode the

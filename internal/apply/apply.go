@@ -13,6 +13,7 @@ import (
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/idmap"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs4acl"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
@@ -26,6 +27,38 @@ type Result struct {
 	// AuditKept is how many existing audit/alarm ACEs a DACL reset carried
 	// forward (applyPreserveSACL). Zero for every other apply.
 	AuditKept int
+}
+
+// SetACLError wraps an error from a transport SetACL of an encoded ACL. A
+// FlashArray refuses an ACL write carrying more ACEs than
+// nfs4acl.FlashArrayDefaultMaxACEs with NFS4ERR_INVAL (the kernel transport
+// surfaces the same refusal as EINVAL). An array setting can raise the limit
+// and FlashBlade accepts far more, and the tool cannot tell the array types
+// apart, so it never refuses the write itself -- but when a write is refused
+// with that status and the ACL really was over the limit, the returned error
+// says so plainly: the path, the ACE count, and the shared wording of
+// nfs4acl.FlashArrayMaxACEsMessage. The original error stays wrapped (%w), so
+// errors.Is and errors.As keep working on it. Any other status, or an ACL at
+// or under the limit, gets exactly the "setxattr <path>:" prefix it always
+// had, unchanged.
+func SetACLError(path string, acl []byte, err error) error {
+	if isNFS4ErrInval(err) && nfs4acl.ACECount(acl) > nfs4acl.FlashArrayDefaultMaxACEs {
+		return fmt.Errorf("setxattr %s: %d ACEs: %s: %w", path, nfs4acl.ACECount(acl), nfs4acl.FlashArrayMaxACEsMessage(), err)
+	}
+	return fmt.Errorf("setxattr %s: %w", path, err)
+}
+
+// isNFS4ErrInval reports whether err is the server's NFS4ERR_INVAL: on the
+// userspace transport a StatusError carrying that status (duck-typed on
+// NFSStatus() uint32, the way internal/auditproof and internal/speccapture
+// match theirs, so a test can fake it), and on the kernel transport the
+// setxattr refusal as syscall.EINVAL.
+func isNFS4ErrInval(err error) bool {
+	var se interface{ NFSStatus() uint32 }
+	if errors.As(err, &se) && se.NFSStatus() == uint32(xdr.NFS4ERR_INVAL) {
+		return true
+	}
+	return errors.Is(err, syscall.EINVAL)
 }
 
 // Options controls optional apply behavior.
@@ -304,7 +337,7 @@ func applyNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 	}
 
 	if err := t.SetACL(ref, aclData); err != nil {
-		return Result{Error: fmt.Errorf("setxattr %s: %w", path, err)}
+		return Result{Error: SetACLError(path, aclData, err)}
 	}
 	return Result{Applied: true, LogMsg: fmt.Sprintf("OK: setxattr nfs4_acl %s", path)}
 }
@@ -526,7 +559,7 @@ func applyKeepDACL(t transport.Transport, ref transport.Ref, perms *spec.RulePer
 	}
 
 	if err := t.SetACL(ref, want); err != nil {
-		return Result{Error: fmt.Errorf("setxattr %s: %w", path, err)}
+		return Result{Error: SetACLError(path, want, err)}
 	}
 	return Result{Applied: true, LogMsg: fmt.Sprintf("OK: setxattr nfs4_acl %s (keep DACL, replace SACL)", path)}
 }
@@ -584,7 +617,7 @@ func applyPreserveSACL(t transport.Transport, ref transport.Ref, perms *spec.Rul
 		return Result{Skipped: true}
 	}
 	if err := t.SetACL(ref, want); err != nil {
-		return Result{Error: fmt.Errorf("setxattr %s: %w", path, err)}
+		return Result{Error: SetACLError(path, want, err)}
 	}
 	if saclCount > 0 {
 		return Result{Applied: true, AuditKept: saclCount, LogMsg: fmt.Sprintf("OK: setxattr nfs4_acl %s (replace DACL, kept %d audit ACEs)", path, saclCount)}
