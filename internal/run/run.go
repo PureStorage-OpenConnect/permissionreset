@@ -1858,8 +1858,18 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	result.MatchCount = matchCount
 	result.MismatchCount = mismatchCount
 	result.UnreadableCount = errCount
+	result.DirFixErrors = prepassResult.Errors
 	result.ReaddirErrors = prepassResult.ReaddirErrors
-	totalErrs := errCount + result.WalkErrors
+	// The same accounting the apply path uses: a directory the walk could not
+	// read removes its whole subtree from the comparison, so every object in
+	// it would otherwise be absent from a verdict that only counts what was
+	// checked. PrepassResult.Errors counts directories whose fix-and-retry
+	// also failed (never in walkErrs), ReaddirErrors counts failed readdirs
+	// the walk could not complete; on the kernel transport a plain
+	// permission-denied directory lands in Errors alone, so it is counted
+	// exactly once here. A listing that failed partway through is counted by
+	// both that counter and walkErrs, exactly as the apply path reports it.
+	totalErrs := errCount + result.WalkErrors + int64(prepassResult.Errors) + int64(prepassResult.ReaddirErrors)
 	result.TotalErrors = totalErrs
 
 	fmt.Fprintln(out, "\n"+summaryHeading("Validation complete", "Validation incomplete", result.Interrupted, result.EvidenceStopped))
@@ -1873,6 +1883,9 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		fmt.Fprintf(out, "  Excluded:   %d (matched an exclude pattern)\n", result.Stats.Excluded)
 	}
 	fmt.Fprintf(out, "  Errors:     %d\n", totalErrs)
+	if unreadableDirs := prepassResult.Errors + prepassResult.ReaddirErrors; unreadableDirs > 0 {
+		fmt.Fprintf(out, "  Unreadable dirs: %d (their subtrees were not checked)\n", unreadableDirs)
+	}
 	fmt.Fprintf(out, "  Elapsed:    %.1fs\n", result.Elapsed.Seconds())
 	checked := matchCount + mismatchCount
 	if result.Elapsed.Seconds() > 0 && checked > 0 {

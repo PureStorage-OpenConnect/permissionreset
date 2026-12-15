@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `--validate` now counts directories it could not read. A directory whose listing fails (for
+  example, permission denied) used to disappear from the validation entirely, so every readable
+  object could match and the run reported success while a whole subtree was never checked.
+  Validation now adds those directories to its error total, prints an
+  `Unreadable dirs: N (their subtrees were not checked)` line in the summary, and exits 1.
+
 - NFS ACL decode and encode now refuse a malformed or oversize ACL with a clear error instead of
   allocating from it. A count in the ACL header that the bytes cannot hold (each ACE needs at least
   16 bytes) or that exceeds 4096 ACEs, and a `who` field over 1024 bytes, are refused by

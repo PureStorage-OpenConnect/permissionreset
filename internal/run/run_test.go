@@ -1738,3 +1738,113 @@ func TestACLWarningKeepDACLAtLeastWording(t *testing.T) {
 		}
 	}
 }
+
+// validateTreeWithUnreadable builds a tree whose every readable object
+// matches the spec, optionally makes one subdirectory unreadable, runs
+// --validate over it, and returns the result, error and summary output.
+//
+// The unreadable directory exercises the blind spot the apply path never had:
+// a directory whose ReadDir fails disappears from the walk, so its subtree is
+// never checked, and a verdict that counts only what was checked reports a
+// green run over a tree it did not see.
+func validateTreeWithUnreadable(t *testing.T, breakSub bool) (Result, error, string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads directories regardless of permission bits")
+	}
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	nested := filepath.Join(sub, "nested")
+	if err := os.MkdirAll(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Files under the broken directory, to prove the subtree is absent from
+	// the walk and not merely matching: nothing under sub is ever checked.
+	if err := os.WriteFile(filepath.Join(nested, "hidden.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "top.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if breakSub {
+		if err := os.Chmod(sub, 0000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(sub, 0755) })
+	}
+	specPath, loadedSpec := writeSpec(t, posixSpec)
+
+	var out, errOut strings.Builder
+	got, err := Run(context.Background(), Config{
+		Root:      root,
+		SpecPath:  specPath,
+		Spec:      loadedSpec,
+		Transport: "kernel",
+		Workers:   1,
+		BatchSize: 1,
+		Validate:  true,
+		Quiet:     true,
+		ErrOut:    &errOut,
+	}, &out)
+	return got, err, out.String()
+}
+
+// TestValidateUnreadableDirectoryIsNotGreen: a directory whose ReadDir fails
+// removes its whole subtree from the comparison. Validation must not report
+// success over a tree it could not fully see.
+func TestValidateUnreadableDirectoryIsNotGreen(t *testing.T) {
+	got, err, summary := validateTreeWithUnreadable(t, true)
+	if !errors.Is(err, errRunFailed) {
+		t.Fatalf("Run() error = %v, want errRunFailed: an unreadable directory must not validate green", err)
+	}
+	if got.TotalErrors <= 0 {
+		t.Errorf("TotalErrors = %d, want > 0", got.TotalErrors)
+	}
+	if got.MatchCount <= 0 {
+		t.Errorf("MatchCount = %d, want > 0: the readable objects still match and must still be counted", got.MatchCount)
+	}
+	if !strings.Contains(summary, "Unreadable dirs: 1") {
+		t.Errorf("summary = %q, want an unreadable-dirs line naming the count", summary)
+	}
+}
+
+// TestValidateAllReadableStillGreen pins the non-regression: the same tree
+// without the unreadable directory validates clean, with no unreadable-dirs
+// line, exactly as before.
+func TestValidateAllReadableStillGreen(t *testing.T) {
+	got, err, summary := validateTreeWithUnreadable(t, false)
+	if err != nil {
+		t.Fatalf("Run() error = %v, want nil over a fully readable matching tree", err)
+	}
+	if got.TotalErrors != 0 {
+		t.Errorf("TotalErrors = %d, want 0", got.TotalErrors)
+	}
+	if got.MatchCount <= 0 {
+		// top.txt, sub, nested and root all match; assert only that the
+		// readable tree was checked, not the exact count.
+		t.Errorf("MatchCount = %d, want > 0", got.MatchCount)
+	}
+	if strings.Contains(summary, "Unreadable dirs") {
+		t.Errorf("summary = %q, want no unreadable-dirs line on a clean run", summary)
+	}
+	if !strings.Contains(summary, "Validation complete") {
+		t.Errorf("summary = %q, want the clean validation heading", summary)
+	}
+}
+
+// TestValidateUnreadableRootSubtreeCountedOnce: the failing directory is one
+// error, not one per object or per nested child under it. The nested
+// directory under the unreadable one is never reached, so it cannot add a
+// count of its own.
+func TestValidateUnreadableRootSubtreeCountedOnce(t *testing.T) {
+	got, err, _ := validateTreeWithUnreadable(t, true)
+	if !errors.Is(err, errRunFailed) {
+		t.Fatalf("Run() error = %v, want errRunFailed", err)
+	}
+	if got.TotalErrors != 1 {
+		t.Errorf("TotalErrors = %d, want 1: the unreadable directory is counted exactly once, not once per nested child", got.TotalErrors)
+	}
+	if got.ReaddirErrors+got.DirFixErrors != 1 {
+		t.Errorf("ReaddirErrors=%d DirFixErrors=%d, want exactly one counter to carry the unreadable directory", got.ReaddirErrors, got.DirFixErrors)
+	}
+}
