@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/fsync"
 )
 
 // StateName is the state file inside the manifest's state_dir.
@@ -177,12 +179,7 @@ func writeAtomic(path string, data []byte) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return fsync.SyncDir(filepath.Dir(path))
 }
 
 // lockDir takes an exclusive, non-blocking lock on dir/lock for the life of

@@ -48,7 +48,11 @@ File fsync does not persist the directory entry that names a new shard, so the w
 `dirDirty` (set at every create, including rotations) and fsyncs the evidence directory (`dirSyncFn`,
 once per dirty batch) in `syncCurrent` and in `closeShard` — after the shard's bytes sync and before
 the barrier ack or the manifest. A directory fsync failure fails the sink like a shard fsync failure.
-`dirSyncFn` is an unexported var seam; the directory is real even when `Create` returns a fake file.
+`dirSyncFn` is an unexported var seam (it aliases `fsync.SyncDir`, shared with internal/partition);
+the directory is real even when `Create` returns a fake file. On Windows the flush goes through
+`internal/fsync`, which opens the directory with write access for `FlushFileBuffers` — `os.Open`
+on a directory gives a read-only handle there; that path has passed the Windows CI test but has
+had no native Windows run yet.
 
 ## Test seam
 

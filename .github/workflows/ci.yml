@@ -241,16 +241,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "go test (cmd/build_spec) exited $LASTEXITCODE" }
 
       # The repair engine's platform seams, on the platform they gate: the
-      # kernel-transport refusal, run's platform refusals (pfind, handoff,
-      # evidence), partition's up-front PlatformSupported refusal,
+      # kernel-transport refusal, run's platform refusals (pfind, handoff),
+      # partition's up-front PlatformSupported refusal,
       # apply's owner/group-validation refusal, and walk's local-walker
       # refusal. These are the only tests of those packages that are not
       # tagged to a Unix build; every other test in them needs the Unix
       # walkers and the kernel transport. A -run matching nothing in a package
       # passes, which is fine -- it means that package carries no seam tests.
+      # internal/evidence runs TestSyncDirWindowsDirectory: the evidence
+      # directory flush on a real Windows directory.
       - name: tests of the Windows repair seams
         run: |
-          go test ./internal/walk/ ./internal/apply/ ./internal/run/ ./internal/partition/ -run 'Windows|PlatformRefusals|PlatformSupported|RefusedOnThisBuild|RefusedWithoutOwnerGroup'
+          go test ./internal/walk/ ./internal/apply/ ./internal/run/ ./internal/partition/ ./internal/evidence/ -run 'Windows|PlatformRefusals|PlatformSupported|RefusedOnThisBuild|RefusedWithoutOwnerGroup|SyncDirWindows'
           if ($LASTEXITCODE -ne 0) { throw "go test (repair seams) exited $LASTEXITCODE" }
 
       - name: build-spec.exe output matches the golden files
@@ -426,10 +428,11 @@ jobs:
           # built from) compiles on Windows as a cross-compile: the platform
           # split lives in tagged files, and the features that would misbehave
           # at runtime (the kernel transport, --pfind and the local walkers,
-          # partitioned runs, evidence output) are refused
+          # partitioned runs) are refused
           # up front instead of ported. Exclude patterns are not refused:
           # they match server paths with slash-path semantics on every
-          # platform. There is no native Windows run or
+          # platform, and evidence's directory flush is implemented for
+          # Windows (internal/fsync). There is no native Windows run or
           # qualification of the repair engine; this step only keeps it
           # compiling and type-checking, tests included (vet covers _test.go).
           # ./... is not used because cmd/sweep, internal/treegen and

@@ -21,11 +21,11 @@ the orchestration.
   top of `Run` before any transport or write. On the restricted platform
   (`restrictedPlatform`, true on Windows: `run_platform_windows.go` /
   `run_platform_other.go`) it refuses what would misbehave at runtime: `--pfind`
-  and the local walkers, non-empty `Config.Handoff` (partitioned runs), and
-  `Config.Evidence` (the sink's directory flush is not implemented there).
+  and the local walkers, and non-empty `Config.Handoff` (partitioned runs).
   Exclude patterns are NOT refused: the matcher (internal/spec) uses slash-path
   semantics on every platform, so they match the server's slash paths correctly
-  everywhere. The
+  everywhere. `Config.Evidence` is not refused either: the evidence writer's
+  directory flush is implemented for Windows (`internal/fsync`). The
   Windows build compiles and vets in CI as a cross-compile; there is no native
   Windows run or qualification. Behavior on other platforms is unchanged.
 - `runValidate(...)` — read-only validation. Enumerates via `walk.Prepass` with a

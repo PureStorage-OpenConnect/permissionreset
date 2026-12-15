@@ -35,6 +35,22 @@ func TestPlatformRefusalsRestrictedAllowsExclude(t *testing.T) {
 	}
 }
 
+// Evidence output is not refused on the restricted platform: the evidence
+// writer's directory flush is implemented there (internal/fsync opens the
+// directory with write access on Windows, so FlushFileBuffers succeeds).
+func TestPlatformRefusalsRestrictedAllowsEvidence(t *testing.T) {
+	sink, err := evidence.Open(evidence.Options{Dir: t.TempDir() + "/ev"})
+	if err != nil {
+		t.Fatalf("evidence.Open: %v", err)
+	}
+	t.Cleanup(func() { sink.Close(false) })
+	cfg := platformTestConfig()
+	cfg.Evidence = sink
+	if err := platformRefusals(cfg, true); err != nil {
+		t.Fatalf("platformRefusals(restricted, evidence set) = %v, want nil", err)
+	}
+}
+
 func TestPlatformRefusalsRestricted(t *testing.T) {
 	tests := []struct {
 		name string
@@ -50,18 +66,6 @@ func TestPlatformRefusalsRestricted(t *testing.T) {
 			name: "handoff",
 			cfg:  Config{Spec: &spec.Spec{}, Handoff: []string{"part-0001"}},
 			want: "partitioned runs are not supported on this platform yet",
-		},
-		{
-			name: "evidence",
-			cfg: func() Config {
-				sink, err := evidence.Open(evidence.Options{Dir: t.TempDir() + "/ev"})
-				if err != nil {
-					t.Fatalf("evidence.Open: %v", err)
-				}
-				t.Cleanup(func() { sink.Close(false) })
-				return Config{Spec: &spec.Spec{}, Evidence: sink}
-			}(),
-			want: "--evidence-dir is not supported on this platform yet",
 		},
 	}
 	for _, tt := range tests {
