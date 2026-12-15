@@ -16,8 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are built from) now builds and vets for Windows in CI as a cross-compile, so a GUI can call
   `run.Run` in-process on a Windows client with the userspace NFSv4.1 transport. There is no
   native Windows run or qualification. On Windows these are refused up front, before any transport
-  is created or anything is written: the kernel transport, `--pfind` and the local walkers,
-  and spec owner/group validation. Partitioned runs and evidence output are not refused:
+  is created or anything is written: the kernel transport, `--pfind` and the local walkers.
+  Owner/group validation is no longer on that list: it reads the object's uid/gid through the
+  transport (`transport.OwnerReader`), so it works without a kernel mount and on Windows; on the
+  userspace transport the server must report numeric ids. Partitioned runs and evidence output are not refused:
   the partition state directory is locked with `LockFileEx` (`internal/partition` maps a held
   lock to the same contention error the Unix `Flock` produces, so two drivers on one state
   directory are refused with the same message), and the directory flush is implemented on

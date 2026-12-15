@@ -119,6 +119,23 @@ type DirBatcher interface {
 	ReadDirBatches(ref Ref, n int, fn func([]Dirent) error) (delivered bool, err error)
 }
 
+// OwnerReader is implemented by a transport that can read an object's numeric
+// owner and group ids. The ids are the object's on the SERVER the transport
+// speaks for, not the client's local kernel view of the path: the kernel
+// transport Lstats the path (identical there, since the kernel client is the
+// mount), and the userspace transport GETATTRs FATTR4_OWNER and
+// FATTR4_OWNER_GROUP off the ref's filehandle. Owner/group validation in
+// internal/apply goes through this interface rather than a local syscall, so
+// it works without a kernel mount and on Windows.
+//
+// A transport that cannot read owner and group omits the interface; a caller
+// that needs them must refuse rather than silently pass. Returning an error
+// is always the right shape for a read that fails -- a stale filehandle the
+// transport could not recover, a server that reports names instead of ids.
+type OwnerReader interface {
+	Owner(ref Ref) (uid, gid int64, err error)
+}
+
 // Transport is the complete set of filesystem operations permissionreset performs.
 //
 // Implementations must be safe for concurrent use by many goroutines: the walk

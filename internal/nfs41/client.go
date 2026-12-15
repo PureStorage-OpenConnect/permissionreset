@@ -1169,6 +1169,63 @@ func (c *Client) Stat(ref transport.Ref) (transport.Attr, error) {
 	}, nil
 }
 
+// Owner reads the object's numeric owner and group ids with one GETATTR of
+// FATTR4_OWNER and FATTR4_OWNER_GROUP on the ref's filehandle. This is what
+// implements transport.OwnerReader on the userspace transport: the ids come
+// off the wire, so ownership validation works without a kernel mount.
+//
+// With AUTH_SYS and no server-side id mapping the values are decimal ids
+// ("1000"). A server that reports names ("alice@domain") fails here with an
+// error naming the value: numeric ids are what gets compared, and a name
+// silently treated as a mismatch would misreport every object.
+//
+// Stat deliberately does not ask for these attributes; the walk never needs
+// them and the attribute cache would pay for the extra bytes on every object.
+func (c *Client) Owner(ref transport.Ref) (int64, int64, error) {
+	attrs, err := c.getAttributes(context.Background(), ref, "get owner", fattr4Owner, fattr4OwnerGroup)
+	if err != nil {
+		return 0, 0, err
+	}
+	uid, err := decodeOwnerAttribute(attrs, fattr4Owner)
+	if err != nil {
+		return 0, 0, fmt.Errorf("nfs41: get owner %s: %w", ref.Path, err)
+	}
+	gid, err := decodeOwnerAttribute(attrs, fattr4OwnerGroup)
+	if err != nil {
+		return 0, 0, fmt.Errorf("nfs41: get owner %s: %w", ref.Path, err)
+	}
+	return uid, gid, nil
+}
+
+// decodeOwnerAttribute decodes one FATTR4_OWNER / FATTR4_OWNER_GROUP value: an
+// XDR string (length-prefixed UTF-8, padded to 4) holding either a decimal id
+// or a name. A name is refused, naming the value.
+func decodeOwnerAttribute(attrs map[uint32][]byte, bit uint32) (int64, error) {
+	raw, ok := attrs[bit]
+	if !ok {
+		return 0, fmt.Errorf("server omitted FATTR4_%s", ownerAttrName(bit))
+	}
+	// Strip the XDR padding the raw framing keeps: DecodeAttrList hands back
+	// complete field encodings, padded to a four-byte boundary.
+	n := binary.BigEndian.Uint32(raw[:4])
+	if uint64(4)+uint64(n) > uint64(len(raw)) {
+		return 0, fmt.Errorf("FATTR4_%s is truncated before its length", ownerAttrName(bit))
+	}
+	value := string(raw[4 : 4+n])
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("FATTR4_%s is %q, not a numeric id: numeric ids are compared, and the server reported a name; enable id mapping or drop owner/group from the spec", ownerAttrName(bit), value)
+	}
+	return id, nil
+}
+
+func ownerAttrName(bit uint32) string {
+	if bit == fattr4OwnerGroup {
+		return "OWNER_GROUP"
+	}
+	return "OWNER"
+}
+
 // SetACL writes one complete fattr4_acl encoding with the anonymous stateid.
 func (c *Client) SetACL(ref transport.Ref, acl []byte) error {
 	if len(acl) == 0 {

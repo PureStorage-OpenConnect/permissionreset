@@ -77,6 +77,19 @@ func kernelDirent(dir string, e os.DirEntry) Dirent {
 	return d
 }
 
+// Owner reads the object's numeric owner and group ids through an Lstat of
+// the path. This is the local kernel view, which on the kernel transport is
+// the mounted server's view -- the kernel NFS client is the authority on
+// uid/gid mapping for its own mount. It does not follow symlinks, matching
+// the Lstat the ownership validation replaced.
+func (k *Kernel) Owner(r Ref) (int64, int64, error) {
+	var st syscall.Stat_t
+	if err := syscall.Lstat(r.Path, &st); err != nil {
+		return 0, 0, fmt.Errorf("lstat %s: %w", r.Path, err)
+	}
+	return int64(st.Uid), int64(st.Gid), nil
+}
+
 // ReadDirBatches lists r n children at a time through one open directory
 // handle (File.ReadDir(n), one or more getdents calls per batch), so the
 // listing never holds more than n entries. It is the DirBatcher the walk uses

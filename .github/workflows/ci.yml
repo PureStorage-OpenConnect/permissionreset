@@ -244,16 +244,16 @@ jobs:
       # kernel-transport refusal, run's platform refusals (pfind),
       # partition's Windows LockFileEx state-directory lock and its
       # up-front PlatformSupported seam,
-      # apply's owner/group-validation refusal, and walk's local-walker
-      # refusal. These are the only tests of those packages that are not
-      # tagged to a Unix build; every other test in them needs the Unix
-      # walkers and the kernel transport. A -run matching nothing in a package
-      # passes, which is fine -- it means that package carries no seam tests.
+      # and walk's local-walker refusal. These are the only tests of those
+      # packages that are not tagged to a Unix build; every other test in them
+      # needs the Unix walkers and the kernel transport. A -run matching
+      # nothing in a package passes, which is fine -- it means that package
+      # carries no seam tests.
       # internal/evidence runs TestSyncDirWindowsDirectory: the evidence
       # directory flush on a real Windows directory.
       - name: tests of the Windows repair seams
         run: |
-          go test ./internal/walk/ ./internal/apply/ ./internal/run/ ./internal/partition/ ./internal/evidence/ -run 'Windows|LockDir|PlatformRefusals|PlatformSupported|RefusedOnThisBuild|RefusedWithoutOwnerGroup|SyncDirWindows'
+          go test ./internal/walk/ ./internal/run/ ./internal/partition/ ./internal/evidence/ -run 'Windows|LockDir|PlatformRefusals|PlatformSupported|RefusedOnThisBuild|SyncDirWindows'
           if ($LASTEXITCODE -ne 0) { throw "go test (repair seams) exited $LASTEXITCODE" }
 
       - name: build-spec.exe output matches the golden files

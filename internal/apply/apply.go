@@ -678,6 +678,41 @@ func withTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d)
 }
 
+// validateOwnership reports how the object's owner and group differ from the
+// spec, or "" when they match. It is portable -- one implementation for every
+// platform -- because the ids are read through the transport (transport.
+// OwnerReader), never by a local syscall on the path: a mountless userspace
+// run has no local view to Lstat, and on Windows it never had one.
+//
+// A transport that cannot read owner and group is refused as a mismatch, never
+// silently passed: a spec naming owner/group that validates green without the
+// ids being read is a run reporting success over objects it never checked.
+func validateOwnership(t transport.Transport, ref transport.Ref, perms *spec.RulePerms) string {
+	if perms.Owner == "" && perms.Group == "" {
+		return ""
+	}
+	wantUID, wantGID, err := resolveOwnerGroup(perms.Owner, perms.Group)
+	if err != nil {
+		return fmt.Sprintf("owner/group resolve: %v", err)
+	}
+	reader, ok := t.(transport.OwnerReader)
+	if !ok {
+		return "owner/group validation: this transport cannot read owner and group"
+	}
+	uid, gid, err := reader.Owner(ref)
+	if err != nil {
+		return fmt.Sprintf("owner/group read: %v", err)
+	}
+	var parts []string
+	if perms.Owner != "" && uid != int64(wantUID) {
+		parts = append(parts, fmt.Sprintf("uid=%d want=%d", uid, wantUID))
+	}
+	if perms.Group != "" && gid != int64(wantGID) {
+		parts = append(parts, fmt.Sprintf("gid=%d want=%d", gid, wantGID))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // ValidateResult reports whether a path's current permissions match the spec.
 type ValidateResult struct {
 	Matches bool
@@ -732,7 +767,7 @@ func validatePosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec
 		}
 	}
 
-	if ownerMismatch := validateOwnership(path, perms); ownerMismatch != "" {
+	if ownerMismatch := validateOwnership(t, ref, perms); ownerMismatch != "" {
 		mismatches = append(mismatches, ownerMismatch)
 	}
 
@@ -800,7 +835,7 @@ func validateNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec
 		}
 	}
 
-	if ownerMismatch := validateOwnership(path, perms); ownerMismatch != "" {
+	if ownerMismatch := validateOwnership(t, ref, perms); ownerMismatch != "" {
 		mismatches = append(mismatches, ownerMismatch)
 	}
 

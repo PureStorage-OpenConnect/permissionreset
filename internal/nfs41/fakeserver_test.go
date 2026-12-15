@@ -126,6 +126,13 @@ type fakeEntry struct {
 	// mutually exclusive with IsDir: a consumer test sets both to prove the
 	// client never descends a link, and NF4LNK wins in that case.
 	IsSymlink bool
+
+	// Owner and OwnerGroup are reported as FATTR4_OWNER and
+	// FATTR4_OWNER_GROUP. Empty falls back to the fake's default
+	// "nobody@fakeserver" / "nogroup@fakeserver", so tests written before
+	// these fields existed keep their meaning.
+	Owner      string
+	OwnerGroup string
 }
 
 // fhTarget is what an effective filehandle resolves to. The fake keeps one
@@ -2299,8 +2306,15 @@ func (s *fakeServer) attrsFor(fh string, request []uint32) xdr.Fattr4 {
 	add(fattr4Filehandle, xdrOpaque([]byte(fh)))
 	add(fattr4MaxFileSize, be64(maxFileSize))
 	add(fattr4Mode, be32(mode))
-	add(fattr4Owner, xdrOpaque([]byte("nobody@fakeserver")))
-	add(fattr4OwnerGroup, xdrOpaque([]byte("nogroup@fakeserver")))
+	owner, ownerGroup := entry.Owner, entry.OwnerGroup
+	if owner == "" {
+		owner = "nobody@fakeserver"
+	}
+	if ownerGroup == "" {
+		ownerGroup = "nogroup@fakeserver"
+	}
+	add(fattr4Owner, xdrOpaque([]byte(owner)))
+	add(fattr4OwnerGroup, xdrOpaque([]byte(ownerGroup)))
 
 	if len(bits) == 0 {
 		return xdr.Fattr4{}
