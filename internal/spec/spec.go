@@ -760,9 +760,20 @@ func RelToRoot(root, path string) (string, error) {
 // relToRoot is RelToRoot's slash-path core: spath.Clean on both sides, then a
 // segment comparison, so no filepath.Rel (host separators) touches a server
 // path. rel "" is the root itself; a path outside the root is an error.
+//
+// The root "/" is its own case: the generic prefix root+"/" is "//", which no
+// clean slash path starts with, so an export rooted at "/" would match no
+// exclude and no match.path rule at all. Every absolute slash path is under
+// "/"; rel drops the single leading separator.
 func relToRoot(root, p string) (string, error) {
 	if p == root {
 		return "", nil
+	}
+	if root == "/" {
+		if !strings.HasPrefix(p, "/") {
+			return "", fmt.Errorf("not under root")
+		}
+		return p[1:], nil
 	}
 	if !strings.HasPrefix(p, root+"/") {
 		return "", fmt.Errorf("not under root")
