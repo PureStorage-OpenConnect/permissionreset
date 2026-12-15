@@ -978,6 +978,98 @@ func TestLastScanSurvivesNewApp(t *testing.T) {
 	}
 }
 
+// TestStartScanInvalidSpecSavesAndEmitsIncompleteReport: a spec that will not
+// parse used to reach the UI as an empty report (verdict "", zero counts)
+// beside an error string, and the empty report was what got persisted for the
+// restart view. scan.Scan now returns a populated incomplete report, and
+// runScan must save and emit it like any other outcome.
+func TestStartScanInvalidSpecSavesAndEmitsIncompleteReport(t *testing.T) {
+	dir := withScanStateDir(t)
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: "protocol: posix\n\tthis is not valid yaml\n"}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := scanDonePayload(t, rt)
+	if done.Report.Verdict != scan.VerdictIncomplete {
+		t.Errorf("emitted verdict = %q, want %q", done.Report.Verdict, scan.VerdictIncomplete)
+	}
+	if done.Report.Complete {
+		t.Error("emitted report Complete = true on a spec that never parsed")
+	}
+	if done.Report.Root != "/root" || done.Report.Server != "array.example.com" || done.Report.Export != "/data" {
+		t.Errorf("report lost the request identity: root=%q server=%q export=%q", done.Report.Root, done.Report.Server, done.Report.Export)
+	}
+	var named bool
+	for _, r := range done.Report.Incomplete {
+		if strings.Contains(r, "parse") {
+			named = true
+		}
+	}
+	if !named {
+		t.Errorf("Incomplete reasons do not name the parse error: %v", done.Report.Incomplete)
+	}
+	if done.Error == "" {
+		t.Error("scan:done Error is empty; the parse failure must be surfaced beside the report")
+	}
+
+	// The restart view sees the same incomplete report, not an empty one.
+	saved, ok, err := scan.Load(dir)
+	if err != nil || !ok {
+		t.Fatalf("saved report missing: ok=%v err=%v", ok, err)
+	}
+	if saved.Verdict != scan.VerdictIncomplete || saved.Complete {
+		t.Errorf("saved verdict/complete = %q/%v, want %q/false", saved.Verdict, saved.Complete, scan.VerdictIncomplete)
+	}
+}
+
+// TestStartScanRefusedExcludeSurfacesReason: run.Run refuses a bad exclude
+// pattern before the walk, printing the reason to ErrOut and returning only
+// the generic run failure. The saved and emitted report must carry the
+// specific "ERROR: ..." line, so the panel says WHY nothing was checked.
+func TestStartScanRefusedExcludeSurfacesReason(t *testing.T) {
+	dir := withScanStateDir(t)
+	withScanTransport(t, buildScanTree(scanTreeOpts{dirs: 2, files: 3}))
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Excludes: []string{"/abs/pattern"}}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := scanDonePayload(t, rt)
+	if done.Report.Verdict != scan.VerdictIncomplete || done.Report.Complete {
+		t.Fatalf("verdict/complete = %q/%v, want %q/false", done.Report.Verdict, done.Report.Complete, scan.VerdictIncomplete)
+	}
+	var inReasons, inProblems bool
+	for _, r := range done.Report.Incomplete {
+		if strings.HasPrefix(r, "ERROR:") && strings.Contains(r, "absolute exclude pattern") {
+			inReasons = true
+		}
+	}
+	for _, p := range done.Report.Problems {
+		if strings.HasPrefix(p, "ERROR:") && strings.Contains(p, "absolute exclude pattern") {
+			inProblems = true
+		}
+	}
+	if !inReasons {
+		t.Errorf("Incomplete reasons lack the ErrOut refusal line: %v", done.Report.Incomplete)
+	}
+	if !inProblems {
+		t.Errorf("Problems lack the ErrOut refusal line: %v", done.Report.Problems)
+	}
+	if done.Error == "" {
+		t.Error("scan:done Error is empty; verdict incomplete with zero enumerated must carry the run error text")
+	}
+	saved, ok, err := scan.Load(dir)
+	if err != nil || !ok {
+		t.Fatalf("saved report missing: ok=%v err=%v", ok, err)
+	}
+	if len(saved.Incomplete) == 0 {
+		t.Error("saved report has no incomplete reasons")
+	}
+}
+
 func TestIdleTickSkippedWhileScanRuns(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := newTestApp(rt)

@@ -428,15 +428,126 @@ func (r *recordingTransport) readCount() int {
 // before checking anything (a refused preflight) never reports "all match".
 func TestReportRunErrorWithCleanResultIsNotAllMatch(t *testing.T) {
 	now := time.Now()
-	r := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), errors.New("preflight refused"))
+	r := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), newLineSink(8), errors.New("preflight refused"))
 	if r.Verdict != VerdictIncomplete || r.Complete {
 		t.Fatalf("verdict=%q complete=%v, want incomplete/false", r.Verdict, r.Complete)
 	}
 	if len(r.Incomplete) == 0 {
 		t.Fatal("no reason recorded")
 	}
-	ok := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), nil)
+	ok := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), newLineSink(8), nil)
 	if ok.Verdict != VerdictAllMatch || !ok.Complete {
 		t.Fatalf("clean run: verdict=%q complete=%v", ok.Verdict, ok.Complete)
+	}
+}
+
+// TestScanRunRefusalSurfacesErrOut: run.Run writes the specific refusal (a bad
+// exclude pattern, a sacl refusal, a preflight failure) to cfg.ErrOut and
+// returns only errRunFailed. The Report must carry those lines -- up to the
+// first five, trimmed, "ERROR:" prefix kept -- as Incomplete reasons and in
+// Problems, so a GUI shows why the tree was not checked, not just "run
+// failed".
+func TestScanRunRefusalSurfacesErrOut(t *testing.T) {
+	rep, err := Scan(context.Background(), Request{
+		Root: "/root", Spec: mustSpec(t),
+		Transport: buildTree(treeOpts{dirs: 2, files: 3}),
+		Exclude:   []string{"/abs/never/*"}, // an absolute pattern ValidateExcludePattern refuses
+		Workers:   2,
+	}, nil, fixedClock(t))
+	if err == nil {
+		t.Fatal("Scan with an refused exclude pattern = nil error, want the run failure")
+	}
+	if rep.Verdict != VerdictIncomplete || rep.Complete {
+		t.Errorf("verdict=%q complete=%v, want incomplete/false", rep.Verdict, rep.Complete)
+	}
+	var inReasons, inProblems bool
+	for _, r := range rep.Incomplete {
+		if strings.HasPrefix(r, "ERROR:") && strings.Contains(r, "absolute exclude pattern") {
+			inReasons = true
+		}
+	}
+	for _, p := range rep.Problems {
+		if strings.HasPrefix(p, "ERROR:") && strings.Contains(p, "absolute exclude pattern") {
+			inProblems = true
+		}
+	}
+	if !inReasons {
+		t.Errorf("Incomplete reasons do not carry the ErrOut refusal line: %v", rep.Incomplete)
+	}
+	if !inProblems {
+		t.Errorf("Problems do not carry the ErrOut refusal line: %v", rep.Problems)
+	}
+}
+
+// TestReportErrOutLinesCappedAtFive: the cap is five lines, trimmed, prefix
+// kept, and only on an incomplete/errored report -- a clean run surfaces
+// nothing. Driven through buildReport so a fake sink can hold more than the
+// cap without a server.
+func TestReportErrOutLinesCappedAtFive(t *testing.T) {
+	now := time.Now()
+	errSink := newLineSink(64)
+	fmt.Fprintln(errSink, "NOTE: audit bypass proven (not a failure reason)")
+	for i := 0; i < 7; i++ {
+		fmt.Fprintf(errSink, "  ERROR: refusal line %d  \n", i)
+	}
+	r := buildReport(Request{Root: "/root"}, now, now, run.Result{}, newLineSink(8), errSink, errors.New("run failed"))
+	for _, line := range r.Incomplete {
+		if strings.HasPrefix(line, "NOTE:") {
+			t.Errorf("NOTE line surfaced as an incomplete reason: %q", line)
+		}
+	}
+	if len(r.Incomplete) == 0 {
+		t.Fatal("no reasons recorded")
+	}
+	var errs []string
+	for _, line := range r.Incomplete {
+		if strings.HasPrefix(line, "ERROR:") {
+			errs = append(errs, line)
+		}
+	}
+	if len(errs) != 5 {
+		t.Fatalf("ErrOut-derived reasons = %d, want 5: %v", len(errs), r.Incomplete)
+	}
+	if errs[0] != "ERROR: refusal line 0" {
+		t.Errorf("first ErrOut reason = %q, want trimmed with ERROR: prefix kept", errs[0])
+	}
+	if len(r.Problems) < 5 {
+		t.Errorf("Problems = %v, want the ErrOut lines too", r.Problems)
+	}
+
+	// A clean run: nothing from ErrOut lands in the report.
+	cleanErr := newLineSink(64)
+	fmt.Fprintln(cleanErr, "ERROR: stray line that a complete run never produces")
+	ok := buildReport(Request{Root: "/root"}, now, now, run.Result{}, newLineSink(8), cleanErr, nil)
+	if len(ok.Incomplete) != 0 || len(ok.Problems) != 0 {
+		t.Errorf("clean run carries ErrOut lines: reasons=%v problems=%v", ok.Incomplete, ok.Problems)
+	}
+}
+
+// TestScanSpecParseFailureReturnsPopulatedReport pins that an unparsable
+// SpecYAML returns a Report that says so (incomplete, with the parse error as
+// a reason and the request's identity), alongside the error -- so a GUI can
+// save and render it like any other outcome instead of an empty one.
+func TestScanSpecParseFailureReturnsPopulatedReport(t *testing.T) {
+	rep, err := Scan(context.Background(), Request{
+		Root:     "/data/export",
+		SpecYAML: []byte("protocol: posix\n\tthis is not valid yaml\n"),
+		Server:   "array.example.com",
+		Export:   "/data",
+	}, nil, fixedClock(t))
+	if err == nil {
+		t.Fatal("Scan with unparsable YAML = nil error, want the parse error")
+	}
+	if rep.Verdict != VerdictIncomplete || rep.Complete {
+		t.Errorf("verdict=%q complete=%v, want incomplete/false", rep.Verdict, rep.Complete)
+	}
+	if rep.Root != "/data/export" || rep.Server != "array.example.com" || rep.Export != "/data" {
+		t.Errorf("report lost the request identity: root=%q server=%q export=%q", rep.Root, rep.Server, rep.Export)
+	}
+	if len(rep.Incomplete) == 0 || !strings.Contains(rep.Incomplete[0], "parse") {
+		t.Errorf("Incomplete reasons do not name the parse error: %v (err=%v)", rep.Incomplete, err)
+	}
+	if rep.StartedAt.IsZero() || rep.FinishedAt.Before(rep.StartedAt) {
+		t.Errorf("timestamps unset on a parse-failure report: %v/%v", rep.StartedAt, rep.FinishedAt)
 	}
 }

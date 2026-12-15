@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,13 @@ import (
 // validate log holds only what went wrong -- mismatches and object errors -- so
 // this is "the first N problems," not a sample of the whole tree.
 const maxProblemLines = 200
+
+// maxErrOutReasons bounds how many of the run's ErrOut lines an incomplete or
+// failed Report carries into Incomplete and Problems. run.Run's refusal
+// reasons -- a bad exclude pattern, a sacl refusal, a preflight failure --
+// arrive there, and the first few lines name the cause well enough for a GUI
+// panel without letting a hint block grow the report.
+const maxErrOutReasons = 5
 
 // defaultBatchSize is the validate worker batch scan.Run hands to run.Run. A GUI
 // scan does not tune it; this is just enough to satisfy run's BatchSize >= 1
@@ -84,15 +92,31 @@ func Scan(ctx context.Context, req Request, progress func(run.Progress), now fun
 		}
 		parsed, err := spec.Parse(req.SpecYAML, "scan-request")
 		if err != nil {
-			return Report{}, fmt.Errorf("scan: parse spec: %w", err)
+			// The tree was never checked, and the caller (the GUI's runScan)
+			// saves and emits the Report like any other outcome: populate it
+			// with the identity and the parse error rather than returning an
+			// empty one next to the error.
+			t := now()
+			return Report{
+				StartedAt:  t,
+				FinishedAt: t,
+				Root:       req.Root,
+				Server:     req.Server,
+				Export:     req.Export,
+				Complete:   false,
+				Incomplete: []string{"the scan stopped before checking the tree: " + err.Error()},
+				Verdict:    VerdictIncomplete,
+			}, fmt.Errorf("scan: parse spec: %w", err)
 		}
 		sp = parsed
 	}
 
 	// Both sinks are bounded so a huge or chatty run cannot grow the GUI's memory.
 	// Log holds only failures and mismatches; ErrOut holds the run's notes,
-	// warnings and any transport messages (the build path only), and is captured
-	// but not surfaced in the Report.
+	// warnings and the specific refusal reasons (a bad exclude pattern, a sacl
+	// refusal, a preflight failure). Up to maxErrOutReasons ErrOut lines ride
+	// into an incomplete or failed Report -- the run's error alone ("permission
+	// repair run failed") would not say why.
 	logSink := newLineSink(maxProblemLines)
 	errSink := newLineSink(64)
 
@@ -123,7 +147,7 @@ func Scan(ctx context.Context, req Request, progress func(run.Progress), now fun
 	res, runErr := run.Run(ctx, cfg, io.Discard)
 	finished := now()
 
-	return buildReport(req, started, finished, res, logSink, runErr), runErr
+	return buildReport(req, started, finished, res, logSink, errSink, runErr), runErr
 }
 
 // Counts is the headline tally of a Scan, derived from run.Result. The mapping is
@@ -189,11 +213,13 @@ type Report struct {
 	Verdict string `json:"verdict"`
 
 	// Problems carries up to the first maxProblemLines lines from the run's error
-	// log: mismatch details and object-error lines, oldest first.
+	// log: mismatch details and object-error lines, oldest first. On an
+	// incomplete or failed run, the up-to-maxErrOutReasons ErrOut refusal
+	// lines (when there are any) come first.
 	Problems []string `json:"problems,omitempty"`
 }
 
-func buildReport(req Request, started, finished time.Time, res run.Result, logSink *lineSink, runErr error) Report {
+func buildReport(req Request, started, finished time.Time, res run.Result, logSink, errSink *lineSink, runErr error) Report {
 	unreadableDirs := int64(res.DirFixErrors + res.ReaddirErrors)
 
 	c := Counts{
@@ -252,7 +278,35 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		reasons = append(reasons, "the scan stopped before checking the tree: "+runErr.Error())
 	}
 
+	// The run's own error is often the generic errRunFailed; the specific
+	// refusal (bad exclude pattern, sacl refusal, preflight failure) went to
+	// ErrOut. On an incomplete or failed run, surface up to the first
+	// maxErrOutReasons of those lines -- trimmed, "ERROR:" prefix kept -- in
+	// Problems always and, while the report is not complete, in Incomplete.
+	// A complete-but-mismatched run (runErr != nil, Complete true) keeps them
+	// out of Incomplete: that field's contract is "empty when Complete".
 	problems, _ := logSink.snapshot()
+	errLines, _ := errSink.snapshot()
+	if runErr != nil || verdict == VerdictIncomplete {
+		var top []string
+		for _, line := range errLines {
+			if len(top) == maxErrOutReasons {
+				break
+			}
+			// Only the run's ERROR lines name failures; ErrOut also carries
+			// NOTE/WARNING chatter (the audit-bypass proof line), which is not
+			// a reason a tree went unchecked.
+			if t := strings.TrimSpace(line); strings.HasPrefix(t, "ERROR:") {
+				top = append(top, t)
+			}
+		}
+		if len(top) > 0 {
+			if !complete {
+				reasons = append(reasons, top...)
+			}
+			problems = append(append([]string{}, top...), problems...)
+		}
+	}
 
 	return Report{
 		StartedAt:  started,

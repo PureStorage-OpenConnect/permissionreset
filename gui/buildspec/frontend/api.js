@@ -383,8 +383,12 @@ function mockApi() {
       mockFinish('cancelled');
       return Promise.resolve();
     },
+    // A deliberately slow restart fetch: the app loads the persisted report
+    // while the startup panel is already live, and a scan started or finished
+    // during those 900 ms must win (app.js drops this response by generation)
+    // -- the exact race a real slow disk or cold config dir produces.
     lastScan: () =>
-      delay(60).then(() => (lastScanReport ? { found: true, report: lastScanReport } : { found: false })),
+      delay(900).then(() => (lastScanReport ? { found: true, report: lastScanReport } : { found: false })),
     disconnect: () => {
       if (mockScan && mockScan.running) mockFinish('cancelled');
       session = null;

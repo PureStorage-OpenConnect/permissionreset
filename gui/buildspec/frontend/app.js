@@ -6,7 +6,11 @@ import { api, isMock, onSessionLost, onBusy, onScanProgress, onScanDone } from '
 
 const state = {
   caps: { os: '', kernelTransport: true, credentialFromProcess: true, version: '' },
-  session: { connected: false, root: '', transport: '', warnings: [], lostReason: '' },
+  // server/export snapshot what the LIVE connection was made to (empty on the
+  // kernel transport, which names a mount path instead). A persisted scan
+  // report is compared against them: a report from another array is never
+  // shown as if it described the current connection.
+  session: { connected: false, root: '', server: '', export: '', transport: '', warnings: [], lostReason: '' },
   rail: {
     server: '192.0.2.50',
     export: '/data',
@@ -46,6 +50,13 @@ const state = {
     useFile: false, // scan the chosen file instead of the captured spec
   },
 };
+
+// scanGeneration counts scan launches and scan completions. The startup
+// LastScan fetch records it before awaiting; if the count moved while the
+// fetch was in flight, a scan started or finished after startup and its
+// result — or the absence of one yet — owns the panel, so the stale persisted
+// report is dropped rather than overwriting it.
+let scanGeneration = 0;
 
 // ---------------------------------------------------------------------
 // DOM helpers
@@ -199,6 +210,8 @@ async function doConnect() {
     state.session = {
       connected: true,
       root: res.root,
+      server: state.rail.transport === 'userspace' ? state.rail.server : '',
+      export: state.rail.transport === 'userspace' ? state.rail.export : '',
       transport: state.rail.transport,
       warnings: res.warnings || [],
       lostReason: '',
@@ -221,7 +234,7 @@ async function doDisconnect() {
   } catch (e) {
     // ignore
   }
-  state.session = { connected: false, root: '', transport: '', warnings: [], lostReason: '' };
+  state.session = { connected: false, root: '', server: '', export: '', transport: '', warnings: [], lostReason: '' };
   state.tree = { nodes: {} };
   state.marks = { dir: null, file: null };
   state.result = null;
@@ -399,9 +412,13 @@ async function doStartScan() {
   render(state);
   try {
     await api.startScan(req);
+    // Launched: this scan's events now own the panel, and a startup LastScan
+    // fetch still in flight is stale from here on.
+    scanGeneration++;
   } catch (e) {
     // Synchronous refusal (no session, kernel transport, a scan already
-    // running, no spec, spec that will not parse): nothing launched.
+    // running, no spec, spec that will not parse): nothing launched, so the
+    // generation does not move and a pending restart report stays eligible.
     state.scan.running = false;
     state.scan.error = String((e && e.message) || e);
     render(state);
@@ -436,14 +453,17 @@ async function doChooseSpec() {
 // replaces it. A corrupt saved file is surfaced in the panel, not as a global
 // error card.
 async function loadLastScan() {
+  const gen = scanGeneration;
+  const stale = () => scanGeneration !== gen; // a scan started or finished meanwhile
   try {
     const res = await api.lastScan();
+    if (stale()) return; // its result (or in-flight state) owns the panel now
     if (res && res.found && res.report) {
       state.scan.done = { report: res.report, error: '', saveError: '' };
       state.scan.fromRestart = true;
     }
   } catch (e) {
-    state.scan.error = String((e && e.message) || e);
+    if (!stale()) state.scan.error = String((e && e.message) || e);
   }
   render(state);
 }
@@ -492,7 +512,7 @@ function applyErrorFix(kind) {
 }
 
 onSessionLost((reason) => {
-  state.session = { connected: false, root: '', transport: '', warnings: [], lostReason: reason || 'unknown' };
+  state.session = { connected: false, root: '', server: '', export: '', transport: '', warnings: [], lostReason: reason || 'unknown' };
   state.tree = { nodes: {} };
   state.marks = { dir: null, file: null };
   state.result = null;
@@ -512,6 +532,9 @@ onScanProgress((p) => {
 });
 
 onScanDone((d) => {
+  // A finished scan ends any pending startup LastScan's claim on the panel,
+  // including one whose response races this event from behind.
+  scanGeneration++;
   state.scan.running = false;
   state.scan.cancelling = false;
   state.scan.live = null;
@@ -1215,14 +1238,28 @@ function statCard(count, label, warn) {
   ]);
 }
 
+// scanConnMismatch reports whether a finished report came from a different
+// endpoint than the live connection: the persisted report is keyed to the
+// scan's server/export, and a "different connection" (or none matching) must
+// be said out loud -- the verdict below describes THAT tree, not this one.
+// While connected, any difference in server or export counts, an unset side
+// included; while disconnected there is no current connection to differ
+// from.
+function scanConnMismatch(rep) {
+  if (!state.session.connected) return false;
+  return (rep.server || '') !== (state.session.server || '') || (rep.export || '') !== (state.session.export || '');
+}
+
 function renderScanDone(d, fromRestart) {
   const rep = d.report || {};
   const c = rep.counts || {};
   const v = scanVerdict(rep);
   const out = [];
 
+  // The report must say WHICH tree it describes: server, export, root, on
+  // every result, so a saved panel can never be read as the current one's.
   const bannerBody = [];
-  if (rep.root) bannerBody.push(rep.root);
+  bannerBody.push([rep.server || '(no server)', rep.export || '(no export)', rep.root || '(no root)'].join(' · '));
   const el1 = fmtElapsedNs(rep.elapsedNs);
   if (el1) bannerBody.push(el1 + ' elapsed');
   if (rep.finishedAt && String(rep.finishedAt).indexOf('0001-01-01') !== 0) {
@@ -1233,14 +1270,22 @@ function renderScanDone(d, fromRestart) {
   (rep.incomplete || []).forEach((r) => lines.push(r));
   if (d.error) lines.push(String(d.error));
 
+  // A report from a different connection is shown in the neutral banner even
+  // when its verdict passed: success styling would vouch for a tree the
+  // operator is not connected to.
+  const otherConn = scanConnMismatch(rep);
   out.push(
-    el('div', { class: 'verifybanner' + (v.passed ? ' is-passed' : '') }, [
+    el('div', { class: 'verifybanner' + (v.passed && !otherConn ? ' is-passed' : '') }, [
       icon(v.iconName, 16),
       el('span', { style: 'display:flex;flex-direction:column;gap:2px' }, [
         el('span', { class: 'verifybanner__title' }, [v.title]),
       ].concat(lines.map((t) => el('span', { class: 'verifybanner__body' }, [t])))),
     ])
   );
+  if (otherConn) {
+    const current = (state.session.server || state.session.root || 'this connection') + (state.session.export ? ' ' + state.session.export : '');
+    out.push(el('span', { class: 'scan-connwarn' }, ['Result from a different connection — current is ' + current + '. Re-run the scan to check this one.']));
+  }
 
   if (fromRestart) {
     const when = rep.finishedAt && String(rep.finishedAt).indexOf('0001-01-01') !== 0

@@ -814,3 +814,7 @@ a:hover { text-decoration: underline; }
 }
 .scan-footnote { font-size: 10.5px; line-height: 1.45; color: var(--ep-walnut); margin: 0; }
 .scan-error { font-size: 11.5px; line-height: 1.45; color: #8a4638; overflow-wrap: anywhere; }
+
+/* A persisted report from another endpoint: cautionary, never the green of
+   .verifybanner.is-passed -- the verdict describes a different array. */
+.scan-connwarn { font-size: 11.5px; line-height: 1.45; color: var(--ep-walnut); font-weight: 600; overflow-wrap: anywhere; }
