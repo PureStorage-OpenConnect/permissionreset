@@ -243,6 +243,15 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		verdict = VerdictAllMatch
 	}
 
+	// run.Run returns an error for a refused preflight or spec as well as for
+	// mismatches. If it failed and nothing above explains it, the tree was not
+	// checked, so the report must not say "all match".
+	if runErr != nil && verdict == VerdictAllMatch {
+		complete = false
+		verdict = VerdictIncomplete
+		reasons = append(reasons, "the scan stopped before checking the tree: "+runErr.Error())
+	}
+
 	problems, _ := logSink.snapshot()
 
 	return Report{

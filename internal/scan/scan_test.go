@@ -423,3 +423,20 @@ func (r *recordingTransport) readCount() int {
 	defer r.mu.Unlock()
 	return r.reads
 }
+
+// TestReportRunErrorWithCleanResultIsNotAllMatch pins that a run that failed
+// before checking anything (a refused preflight) never reports "all match".
+func TestReportRunErrorWithCleanResultIsNotAllMatch(t *testing.T) {
+	now := time.Now()
+	r := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), errors.New("preflight refused"))
+	if r.Verdict != VerdictIncomplete || r.Complete {
+		t.Fatalf("verdict=%q complete=%v, want incomplete/false", r.Verdict, r.Complete)
+	}
+	if len(r.Incomplete) == 0 {
+		t.Fatal("no reason recorded")
+	}
+	ok := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), nil)
+	if ok.Verdict != VerdictAllMatch || !ok.Complete {
+		t.Fatalf("clean run: verdict=%q complete=%v", ok.Verdict, ok.Complete)
+	}
+}
