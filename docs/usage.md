@@ -77,6 +77,9 @@ comparison, so identity-casing differences introduced by idmapd do not produce f
 
 `--validate` reporting zero mismatches means the stored ACLs match the spec. It does not show that
 the spec grants the access you intended: check that as ordinary users before the full run.
+`--validate` exits 1 on any mismatch, and also on a directory it could not read (the summary shows
+an `Unreadable dirs` line): the unreadable directory's subtree was not checked, so the run does not
+count as clean.
 `--apply` and `--validate` write and remove a small disposable probe first
 ([live-read-contract.md](live-read-contract.md)).
 
