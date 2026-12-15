@@ -781,3 +781,36 @@ a:hover { text-decoration: underline; }
 .plist__who { font-family: var(--font-mono); color: var(--ep-ash); word-break: break-all; }
 .plist__kind { color: var(--ep-walnut); }
 .plist__where { color: var(--ep-ink-2); }
+
+/* ---------- Scan panel ---------- */
+.statcards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.statcard {
+  background: var(--ep-white);
+  border: 1px solid var(--ep-stone);
+  border-radius: 12px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.statcard__count { font-size: 17px; font-weight: 700; line-height: 1.1; color: var(--ep-basil); letter-spacing: -0.02em; }
+.statcard.is-warn { border-color: var(--ep-orange); }
+.statcard.is-warn .statcard__count { color: var(--ep-orange); }
+.statcard__label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ep-walnut); }
+.scan-problems {
+  margin: 0;
+  background: var(--ep-white);
+  border: 1px solid var(--ep-stone);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--ep-walnut);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.scan-footnote { font-size: 10.5px; line-height: 1.45; color: var(--ep-walnut); margin: 0; }
+.scan-error { font-size: 11.5px; line-height: 1.45; color: #8a4638; overflow-wrap: anywhere; }

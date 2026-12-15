@@ -11,12 +11,20 @@ const hasGo = !!(window.go && window.go.main && window.go.main.App);
 
 let sessionLostHandlers = [];
 let busyHandlers = [];
+let scanProgressHandlers = [];
+let scanDoneHandlers = [];
 
 function fireSessionLost(reason) {
   for (const cb of sessionLostHandlers) cb(reason);
 }
 function fireBusy(phase) {
   for (const cb of busyHandlers) cb(phase);
+}
+function fireScanProgress(p) {
+  for (const cb of scanProgressHandlers) cb(p);
+}
+function fireScanDone(d) {
+  for (const cb of scanDoneHandlers) cb(d);
 }
 
 // ---------------------------------------------------------------------
@@ -28,6 +36,8 @@ function realApi() {
   if (window.runtime && window.runtime.EventsOn) {
     window.runtime.EventsOn('session:lost', (reason) => fireSessionLost(reason));
     window.runtime.EventsOn('busy', (phase) => fireBusy(phase));
+    window.runtime.EventsOn('scan:progress', (p) => fireScanProgress(p));
+    window.runtime.EventsOn('scan:done', (d) => fireScanDone(d));
   }
   return {
     capabilities: () => App.Capabilities(),
@@ -40,6 +50,10 @@ function realApi() {
     saclPlan: () => App.SaclPlan(),
     savePlan: (json, suggestedName) => App.SavePlan(json, suggestedName),
     chooseScratch: () => App.ChooseScratch(),
+    chooseSpec: () => App.ChooseSpec(),
+    startScan: (req) => App.StartScan(req),
+    cancelScan: () => App.CancelScan(),
+    lastScan: () => App.LastScan(),
     disconnect: () => App.Disconnect(),
     openRunbook: () => {
       if (window.runtime && window.runtime.BrowserOpenURL) {
@@ -210,6 +224,73 @@ function replayError() {
 function mockApi() {
   let session = null; // {transport, mountPath}
 
+  // --- scan mock: a fake walk with timed progress ticks, cancellable, and a
+  // last-report store so lastScan() has something to return after a "restart".
+  let mockScan = null; // {root, n, total, timer, startedAt, running}
+  let lastScanReport = null;
+
+  function mockFinish(verdict) {
+    const sc = mockScan;
+    sc.running = false;
+    clearTimeout(sc.timer);
+    const enumerated = verdict === 'cancelled' ? sc.n : sc.total;
+    const excluded = Math.floor(enumerated / 42);
+    const finishedAt = new Date().toISOString();
+    let report;
+    if (verdict === 'cancelled') {
+      report = {
+        startedAt: sc.startedAt,
+        finishedAt,
+        elapsedNs: Math.round((enumerated / sc.total) * 4) * 1e9,
+        root: sc.root,
+        server: '192.0.2.50',
+        export: '/data',
+        counts: { enumerated, matched: Math.max(0, enumerated - excluded - 2), mismatched: 0, unreadableDirs: 0, excluded, symlinks: 1, objectErrors: 0, walkErrors: 0, errors: 0 },
+        complete: false,
+        incomplete: ['cancelled: the scan was interrupted before it finished'],
+        verdict: 'cancelled',
+        problems: [],
+      };
+    } else {
+      report = {
+        startedAt: sc.startedAt,
+        finishedAt,
+        elapsedNs: 4e9,
+        root: sc.root,
+        server: '192.0.2.50',
+        export: '/data',
+        counts: { enumerated, matched: enumerated - 5, mismatched: 3, unreadableDirs: 0, excluded, symlinks: 2, objectErrors: 0, walkErrors: 0, errors: 3 },
+        complete: true,
+        verdict: 'mismatches',
+        problems: [
+          'MISMATCH: /data/projects/alpha/notes.txt mode=0600 want=0644',
+          'MISMATCH: /data/templates/legacy-smb.dat mode=0777 want=0644',
+          'MISMATCH: /data/templates/archive mode=0700 want=0755',
+        ],
+      };
+    }
+    lastScanReport = report;
+    fireScanDone({ report, error: '', saveError: '' });
+  }
+
+  function mockScanTick() {
+    const sc = mockScan;
+    if (!sc || !sc.running) return;
+    sc.n += 105;
+    if (sc.n >= sc.total) {
+      mockFinish('mismatches');
+      return;
+    }
+    fireScanProgress({
+      enumerated: sc.n,
+      excluded: Math.floor(sc.n / 42),
+      symlinks: Math.floor(sc.n / 140),
+      errors: 0,
+      elapsedMs: Math.round((sc.n / sc.total) * 4000),
+    });
+    sc.timer = setTimeout(mockScanTick, 450);
+  }
+
   function captureLike(dir, file, verified, withDacl) {
     if (session && session.transport === 'kernel' && (session.mountPath || '').indexOf('41') < 0) {
       return Promise.reject(mountError());
@@ -287,7 +368,25 @@ function mockApi() {
       });
     },
     chooseScratch: () => delay(150).then(() => ({ path: '/mnt/fb/scratch' })),
+    chooseSpec: () =>
+      delay(200).then(() => ({ path: '/Users/mock/specs/audit-sacl.yaml', yaml: mockSaclYaml(false) })),
+    startScan: (req) => {
+      if (!session) return Promise.reject(new Error('no active session; connect first'));
+      if (mockScan && mockScan.running) return Promise.reject(new Error('a scan is already running; wait for it or cancel it'));
+      if (!req || !String(req.specYaml || '').trim()) return Promise.reject(new Error('scan needs a spec: capture one in this window or load a spec file'));
+      mockScan = { root: req.root || '/data', n: 0, total: 840, timer: null, startedAt: new Date().toISOString(), running: true };
+      mockScan.timer = setTimeout(mockScanTick, 450);
+      return Promise.resolve();
+    },
+    cancelScan: () => {
+      if (!mockScan || !mockScan.running) return Promise.reject(new Error('no scan is running'));
+      mockFinish('cancelled');
+      return Promise.resolve();
+    },
+    lastScan: () =>
+      delay(60).then(() => (lastScanReport ? { found: true, report: lastScanReport } : { found: false })),
     disconnect: () => {
+      if (mockScan && mockScan.running) mockFinish('cancelled');
       session = null;
       return delay(80).then(() => ({}));
     },
@@ -306,4 +405,10 @@ export function onSessionLost(cb) {
 }
 export function onBusy(cb) {
   busyHandlers.push(cb);
+}
+export function onScanProgress(cb) {
+  scanProgressHandlers.push(cb);
+}
+export function onScanDone(cb) {
+  scanDoneHandlers.push(cb);
 }

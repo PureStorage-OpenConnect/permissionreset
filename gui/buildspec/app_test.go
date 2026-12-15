@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,14 +17,20 @@ import (
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/platform"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/scan"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
 // fakeRuntime is a runtimeSeam for tests, recording emitted events and
-// scripting dialog results.
+// scripting dialog results. Events can arrive from a background scan goroutine,
+// so recording and reading both take mu; eventNames/payload use them.
 type fakeRuntime struct {
+	mu       sync.Mutex
 	events   []string
+	payloads map[string][][]interface{}
 	savePath string
 	saveErr  error
 	dirPath  string
@@ -32,7 +40,50 @@ type fakeRuntime struct {
 }
 
 func (f *fakeRuntime) EventsEmit(ctx context.Context, name string, data ...interface{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.events = append(f.events, name)
+	if f.payloads == nil {
+		f.payloads = map[string][][]interface{}{}
+	}
+	f.payloads[name] = append(f.payloads[name], data)
+}
+
+func (f *fakeRuntime) eventNames() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.events...)
+}
+
+// lastPayload returns the data of the most recent event named name, waiting up
+// to 15s for one to arrive (a scan reports from its own goroutine).
+func (f *fakeRuntime) lastPayload(t *testing.T, name string) interface{} {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		f.mu.Lock()
+		ems := f.payloads[name]
+		f.mu.Unlock()
+		if len(ems) > 0 && len(ems[len(ems)-1]) > 0 {
+			return ems[len(ems)-1][0]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %q event within 15s; events=%v", name, f.eventNames())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func (f *fakeRuntime) countEvents(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, e := range f.events {
+		if e == name {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeRuntime) SaveFileDialog(ctx context.Context, options wailsruntime.SaveDialogOptions) (string, error) {
@@ -453,5 +504,508 @@ func TestSavePlanRefusesExistingFile(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(path); string(b) != "old" {
 		t.Fatalf("existing file changed: %q", b)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Scan: in-memory transport fixtures (the internal/scan fakes are unexported
+// and live in another module, so this package carries its own small copy) plus
+// the StartScan/CancelScan/LastScan tests.
+// ---------------------------------------------------------------------------
+
+const scanSpecYAML = "protocol: posix\ndefault:\n  mode: \"0755\"\nrules:\n" +
+	"  - match:\n      type: directory\n    mode: \"0755\"\n" +
+	"  - match:\n      type: file\n    mode: \"0644\"\n"
+
+// scanTree is a portable in-memory transport.Transport. A path in `denied`
+// fails its ReadDir with permission denied (an unreadable subtree); onRead,
+// when set, fires under no lock after each ReadDir with the running count so a
+// test can gate or cancel the walk mid-tree.
+type scanTree struct {
+	root   string
+	dirs   map[string][]transport.Dirent
+	attrs  map[string]transport.Attr
+	denied map[string]error
+
+	mu     sync.Mutex
+	reads  int
+	onRead func(n int)
+}
+
+func (f *scanTree) Root() (transport.Ref, error) { return transport.Ref{Path: f.root}, nil }
+
+func (f *scanTree) ReadDir(r transport.Ref) ([]transport.Dirent, error) {
+	f.mu.Lock()
+	f.reads++
+	n := f.reads
+	hook := f.onRead
+	f.mu.Unlock()
+	if hook != nil {
+		hook(n)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err, ok := f.denied[r.Path]; ok {
+		return nil, err
+	}
+	ents, ok := f.dirs[r.Path]
+	if !ok {
+		return nil, fmt.Errorf("scanTree: no such directory: %s", r.Path)
+	}
+	return ents, nil
+}
+
+func (f *scanTree) ReadDirSetACL(ref transport.Ref, acl []byte) ([]transport.Dirent, bool, error) {
+	ents, err := f.ReadDir(ref)
+	if err != nil {
+		return nil, false, err
+	}
+	return ents, len(acl) > 0, nil
+}
+
+func (f *scanTree) Stat(r transport.Ref) (transport.Attr, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.attrs[r.Path]
+	if !ok {
+		return transport.Attr{}, fmt.Errorf("scanTree: no attrs for %s", r.Path)
+	}
+	return a, nil
+}
+
+func (f *scanTree) SetACL(transport.Ref, []byte) error   { return nil }
+func (f *scanTree) GetACL(transport.Ref) ([]byte, error) { return nil, nil }
+func (f *scanTree) GetACLBatch(refs []transport.Ref) ([][]byte, error) {
+	return make([][]byte, len(refs)), nil
+}
+func (f *scanTree) Chmod(transport.Ref, uint32) error   { return nil }
+func (f *scanTree) Chown(transport.Ref, int, int) error { return nil }
+func (f *scanTree) Close() error                        { return nil }
+func (f *scanTree) ProbeTarget(transport.Ref) (transport.Ref, bool, func() error, error) {
+	return transport.Ref{Path: f.root + "/probe"}, true, func() error { return nil }, nil
+}
+
+type scanTreeOpts struct {
+	dirs       int
+	files      int
+	deniedDir  string
+	mismatchAt string
+	onRead     func(int)
+}
+
+func buildScanTree(o scanTreeOpts) *scanTree {
+	const root = "/root"
+	f := &scanTree{
+		root:  root,
+		dirs:  map[string][]transport.Dirent{},
+		attrs: map[string]transport.Attr{root: {Mode: 0o755, IsDir: true, Kind: transport.KindDirectory, FSID: 7}},
+	}
+	rootEnts := make([]transport.Dirent, 0, o.dirs)
+	for d := 0; d < o.dirs; d++ {
+		dirPath := fmt.Sprintf("%s/d%04d", root, d)
+		rootEnts = append(rootEnts, transport.Dirent{
+			Name: fmt.Sprintf("d%04d", d), Ref: transport.Ref{Path: dirPath},
+			IsDir: true, AttrsKnown: true, Mode: 0o755, FSID: 7,
+		})
+		children := make([]transport.Dirent, o.files)
+		for i := 0; i < o.files; i++ {
+			filePath := fmt.Sprintf("%s/f%03d", dirPath, i)
+			mode := uint32(0o644)
+			if filePath == o.mismatchAt {
+				mode = 0o600
+			}
+			children[i] = transport.Dirent{
+				Name: fmt.Sprintf("f%03d", i), Ref: transport.Ref{Path: filePath},
+				AttrsKnown: true, Mode: mode, FSID: 7,
+			}
+		}
+		f.dirs[dirPath] = children
+		f.attrs[dirPath] = transport.Attr{Mode: 0o755, IsDir: true, Kind: transport.KindDirectory, FSID: 7}
+	}
+	f.dirs[root] = rootEnts
+	if o.deniedDir != "" {
+		f.denied = map[string]error{o.deniedDir: os.ErrPermission}
+	}
+	f.onRead = o.onRead
+	return f
+}
+
+// recordingScanTransport flags every mutating transport operation, so a scan
+// that wrote anything fails the test cleanly instead of crashing a worker.
+type recordingScanTransport struct {
+	transport.Transport
+	mu     sync.Mutex
+	writes int
+	reads  int
+	ops    []string
+}
+
+func (r *recordingScanTransport) noteWrite(op string) {
+	r.mu.Lock()
+	r.writes++
+	r.ops = append(r.ops, op)
+	r.mu.Unlock()
+}
+
+func (r *recordingScanTransport) SetACL(ref transport.Ref, acl []byte) error {
+	r.noteWrite("SetACL")
+	return r.Transport.SetACL(ref, acl)
+}
+func (r *recordingScanTransport) Chmod(ref transport.Ref, mode uint32) error {
+	r.noteWrite("Chmod")
+	return r.Transport.Chmod(ref, mode)
+}
+func (r *recordingScanTransport) Chown(ref transport.Ref, uid, gid int) error {
+	r.noteWrite("Chown")
+	return r.Transport.Chown(ref, uid, gid)
+}
+func (r *recordingScanTransport) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func() error, error) {
+	r.noteWrite("ProbeTarget")
+	return r.Transport.ProbeTarget(ref)
+}
+func (r *recordingScanTransport) ReadDirSetACL(ref transport.Ref, acl []byte) ([]transport.Dirent, bool, error) {
+	if len(acl) > 0 {
+		r.noteWrite("ReadDirSetACL")
+	}
+	return r.Transport.ReadDirSetACL(ref, acl)
+}
+func (r *recordingScanTransport) ReadDir(ref transport.Ref) ([]transport.Dirent, error) {
+	r.mu.Lock()
+	r.reads++
+	r.mu.Unlock()
+	return r.Transport.ReadDir(ref)
+}
+func (r *recordingScanTransport) offending() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.ops...)
+}
+func (r *recordingScanTransport) readCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reads
+}
+
+// withScanStateDir points the persisted-report directory at a tempdir.
+func withScanStateDir(t *testing.T) string {
+	t.Helper()
+	orig := scanStateDir
+	dir := t.TempDir()
+	scanStateDir = func() string { return dir }
+	t.Cleanup(func() { scanStateDir = orig })
+	return dir
+}
+
+// withScanTransport routes the App's scanFn through the real engine while
+// injecting tr as scan.Request.Transport -- scan's documented seam, so run.Run
+// walks the in-memory tree and never dials a server.
+func withScanTransport(t *testing.T, tr transport.Transport) {
+	t.Helper()
+	orig := scanFn
+	scanFn = func(ctx context.Context, req scan.Request, progress func(run.Progress), now func() time.Time) (scan.Report, error) {
+		req.Transport = tr
+		return scan.Scan(ctx, req, progress, now)
+	}
+	t.Cleanup(func() { scanFn = orig })
+}
+
+// connectedScanApp returns an App bound to a userspace fake session rooted at
+// /root, with the connection identity StartScan snapshots.
+func connectedScanApp(rt *fakeRuntime) *App {
+	a := newTestApp(rt)
+	a.sess = &fakeSess{root: "/root", transport: session.Userspace}
+	a.connServer = "array.example.com"
+	a.connExport = "/data"
+	return a
+}
+
+func scanDonePayload(t *testing.T, rt *fakeRuntime) ScanDone {
+	t.Helper()
+	done, ok := rt.lastPayload(t, "scan:done").(ScanDone)
+	if !ok || done.Report == nil {
+		t.Fatalf("scan:done payload is not a ScanDone with a Report: %+v", done)
+	}
+	return done
+}
+
+func TestStartScanEmitsProgressDoneAndSavedReportIsReloadable(t *testing.T) {
+	withScanStateDir(t)
+	withScanTransport(t, buildScanTree(scanTreeOpts{dirs: 3, files: 4}))
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := scanDonePayload(t, rt)
+	if done.Error != "" {
+		t.Fatalf("clean tree should carry no error text: %q", done.Error)
+	}
+	if done.Report.Verdict != scan.VerdictAllMatch {
+		t.Errorf("verdict = %q, want %q", done.Report.Verdict, scan.VerdictAllMatch)
+	}
+	if !done.Report.Complete {
+		t.Errorf("Complete = false on a clean walk: %v", done.Report.Incomplete)
+	}
+	if rt.countEvents("scan:progress") == 0 {
+		t.Errorf("no scan:progress events; saw %v", rt.eventNames())
+	}
+
+	res, err := a.LastScan()
+	if err != nil || !res.Found {
+		t.Fatalf("LastScan = (%+v, %v), want a found report", res, err)
+	}
+	if res.Report.Verdict != done.Report.Verdict || res.Report.Counts != done.Report.Counts {
+		t.Errorf("saved report differs from the event: %+v vs %+v", res.Report, done.Report)
+	}
+	// The claim is released once the scan unwinds.
+	a.mu.Lock()
+	running := a.scanCancel != nil
+	a.mu.Unlock()
+	if running {
+		t.Error("scan claim still held after scan:done")
+	}
+}
+
+func TestStartScanCountsMatchDirectEngineRun(t *testing.T) {
+	withScanStateDir(t)
+	mismatch := "/root/d0001/f002"
+	withScanTransport(t, buildScanTree(scanTreeOpts{dirs: 4, files: 10, mismatchAt: mismatch}))
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := scanDonePayload(t, rt)
+	if done.Report.Verdict != scan.VerdictMismatches {
+		t.Fatalf("verdict = %q, want %q", done.Report.Verdict, scan.VerdictMismatches)
+	}
+
+	// The same tree, walked directly through the engine, is the reference count.
+	direct, _ := scan.Scan(context.Background(), scan.Request{
+		Root: "/root", SpecYAML: []byte(scanSpecYAML),
+		Transport: buildScanTree(scanTreeOpts{dirs: 4, files: 10, mismatchAt: mismatch}),
+		Workers:   2,
+	}, nil, nil)
+	g := done.Report.Counts
+	if g.Enumerated != direct.Counts.Enumerated || g.Matched != direct.Counts.Matched ||
+		g.Mismatched != direct.Counts.Mismatched || g.Errors != direct.Counts.Errors {
+		t.Errorf("GUI counts %+v differ from direct engine counts %+v", g, direct.Counts)
+	}
+	if g.Mismatched != 1 {
+		t.Errorf("Mismatched = %d, want 1", g.Mismatched)
+	}
+}
+
+func TestStartScanIsReadOnly(t *testing.T) {
+	withScanStateDir(t)
+	rec := &recordingScanTransport{Transport: buildScanTree(scanTreeOpts{dirs: 5, files: 8})}
+	withScanTransport(t, rec)
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	_ = scanDonePayload(t, rt)
+	if ops := rec.offending(); len(ops) != 0 {
+		t.Errorf("Scan performed mutating transport calls, want none: %v", ops)
+	}
+	if rec.readCount() == 0 {
+		t.Error("recording transport saw no reads, so the run did nothing: the write check proves nothing")
+	}
+}
+
+func TestStartScanUnreadableSubtreeIsIncomplete(t *testing.T) {
+	dir := withScanStateDir(t)
+	withScanTransport(t, buildScanTree(scanTreeOpts{dirs: 4, files: 10, deniedDir: "/root/d0002"}))
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := scanDonePayload(t, rt)
+	if done.Report.Complete {
+		t.Errorf("Complete = true despite an unreadable directory: %v", done.Report.Incomplete)
+	}
+	if done.Report.Verdict != scan.VerdictIncomplete {
+		t.Errorf("event verdict = %q, want %q", done.Report.Verdict, scan.VerdictIncomplete)
+	}
+	if done.Report.Counts.UnreadableDirs < 1 {
+		t.Errorf("UnreadableDirs = %d, want >= 1", done.Report.Counts.UnreadableDirs)
+	}
+
+	// The saved file carries the same verdict (what a restart will show).
+	saved, ok, err := scan.Load(dir)
+	if err != nil || !ok {
+		t.Fatalf("Load: ok=%v err=%v", ok, err)
+	}
+	if saved.Verdict != scan.VerdictIncomplete || saved.Complete {
+		t.Errorf("saved verdict/complete = %q/%v, want %q/false", saved.Verdict, saved.Complete, scan.VerdictIncomplete)
+	}
+}
+
+func TestCancelScanStopsRunningScanAndSavesCancelled(t *testing.T) {
+	dir := withScanStateDir(t)
+	var once sync.Once
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	tr := buildScanTree(scanTreeOpts{dirs: 200, files: 40, onRead: func(n int) {
+		if n >= 6 {
+			once.Do(func() { close(started) })
+			<-resume
+		}
+	}})
+	withScanTransport(t, tr)
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	<-started
+
+	if err := a.CancelScan(); err != nil {
+		t.Fatalf("CancelScan: %v", err)
+	}
+	close(resume)
+
+	done := scanDonePayload(t, rt)
+	if done.Report.Verdict != scan.VerdictCancelled {
+		t.Errorf("verdict = %q, want %q", done.Report.Verdict, scan.VerdictCancelled)
+	}
+	if done.Report.Complete {
+		t.Error("Complete = true on a cancelled scan")
+	}
+	saved, ok, err := scan.Load(dir)
+	if err != nil || !ok {
+		t.Fatalf("Load: ok=%v err=%v", ok, err)
+	}
+	if saved.Verdict != scan.VerdictCancelled {
+		t.Errorf("saved verdict = %q, want %q", saved.Verdict, scan.VerdictCancelled)
+	}
+}
+
+func TestStartScanSecondWhileRunningErrors(t *testing.T) {
+	withScanStateDir(t)
+	var once sync.Once
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	tr := buildScanTree(scanTreeOpts{dirs: 200, files: 40, onRead: func(n int) {
+		if n >= 6 {
+			once.Do(func() { close(started) })
+			<-resume
+		}
+	}})
+	withScanTransport(t, tr)
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	<-started
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err == nil {
+		t.Fatal("second StartScan while one runs should error")
+	}
+
+	// Wind the first scan down so no goroutine outlives the test.
+	if err := a.CancelScan(); err != nil {
+		t.Fatalf("CancelScan: %v", err)
+	}
+	close(resume)
+	_ = scanDonePayload(t, rt)
+}
+
+func TestStartScanRefusedWithoutSessionOrOnKernel(t *testing.T) {
+	withScanStateDir(t)
+	a := newTestApp(&fakeRuntime{})
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err == nil {
+		t.Fatal("StartScan with no session should error")
+	}
+
+	rt := &fakeRuntime{}
+	a = newTestApp(rt)
+	a.sess = &fakeSess{root: "/mnt/fb", transport: session.Kernel}
+	err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+	if err == nil {
+		t.Fatal("StartScan on the kernel transport should error")
+	}
+	if !strings.Contains(err.Error(), "userspace") {
+		t.Errorf("kernel refusal should name the userspace requirement: %v", err)
+	}
+
+	// Connected, but no spec: refused with a clear message.
+	a = connectedScanApp(rt)
+	if err := a.StartScan(ScanRequest{}); err == nil {
+		t.Fatal("StartScan with an empty spec should error")
+	}
+}
+
+func TestLastScanSurvivesNewApp(t *testing.T) {
+	withScanStateDir(t)
+	withScanTransport(t, buildScanTree(scanTreeOpts{dirs: 3, files: 5, mismatchAt: "/root/d0000/f001"}))
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := scanDonePayload(t, rt)
+
+	// A brand-new App -- no session, nothing but the state dir -- sees the
+	// report: the restart path the frontend calls on startup.
+	a2 := newTestApp(&fakeRuntime{})
+	res, err := a2.LastScan()
+	if err != nil || !res.Found {
+		t.Fatalf("LastScan after restart = (%+v, %v), want the saved report", res, err)
+	}
+	if res.Report.Verdict != done.Report.Verdict || res.Report.Counts != done.Report.Counts {
+		t.Errorf("restarted report differs: %+v vs %+v", res.Report.Counts, done.Report.Counts)
+	}
+	if res.Report.Root != "/root" {
+		t.Errorf("report root = %q, want /root", res.Report.Root)
+	}
+
+	// No saved scan at all: found=false, no error.
+	scanStateDir = func() string { return t.TempDir() }
+	res, err = a2.LastScan()
+	if err != nil || res.Found {
+		t.Fatalf("LastScan with no saved scan = (%+v, %v), want (not found, nil)", res, err)
+	}
+}
+
+func TestIdleTickSkippedWhileScanRuns(t *testing.T) {
+	rt := &fakeRuntime{}
+	a := newTestApp(rt)
+	fake := &fakeSess{expired: true, transport: session.Userspace}
+	a.sess = fake
+	a.scanCancel = func() {}
+
+	a.tick()
+
+	if a.sess == nil {
+		t.Fatal("idle tick closed the session while a scan ran")
+	}
+	if fake.closed {
+		t.Fatal("idle tick closed the session backend while a scan ran")
+	}
+}
+
+func TestDisconnectCancelsRunningScan(t *testing.T) {
+	rt := &fakeRuntime{}
+	a := newTestApp(rt)
+	a.sess = &fakeSess{root: "/root", transport: session.Userspace}
+	var canceled bool
+	a.scanCancel = func() { canceled = true }
+
+	if err := a.Disconnect(); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if !canceled {
+		t.Fatal("Disconnect did not cancel the running scan")
 	}
 }

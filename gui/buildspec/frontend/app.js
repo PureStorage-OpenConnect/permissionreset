@@ -1,4 +1,4 @@
-import { api, isMock, onSessionLost, onBusy } from './api.js';
+import { api, isMock, onSessionLost, onBusy, onScanProgress, onScanDone } from './api.js';
 
 // ---------------------------------------------------------------------
 // State
@@ -33,6 +33,18 @@ const state = {
   acceptUnproven: false, // build-spec --accept-unproven-read
   plan: null, // {specPath, json, rules, refused} from build-spec --sacl-plan
   outputName: 'permissionreset-spec.yaml',
+  scan: {
+    running: false,
+    cancelling: false,
+    live: null, // {enumerated, excluded, symlinks, errors, elapsedMs} while walking
+    done: null, // {report, error, saveError} from scan:done or LastScan
+    fromRestart: false, // done came from the persisted report, not this session
+    error: '', // synchronous StartScan/LastScan refusal, shown in the panel
+    root: '',
+    excludes: '',
+    specFile: null, // {path, yaml} chosen via ChooseSpec
+    useFile: false, // scan the chosen file instead of the captured spec
+  },
 };
 
 // ---------------------------------------------------------------------
@@ -116,6 +128,20 @@ function scratchCollides() {
   return !!p && (p === state.marks.dir || p === state.marks.file);
 }
 
+// The spec a Scan checks against: the file chosen through ChooseSpec when the
+// operator switched to it, otherwise the spec captured in this window.
+function scanSpecText() {
+  if (state.scan.useFile && state.scan.specFile) return state.scan.specFile.yaml;
+  return state.result ? state.result.yaml : '';
+}
+
+function scanRunDisabled() {
+  if (!state.session.connected) return true;
+  if (!scanSpecText()) return true;
+  if (state.scan.running) return true;
+  return false;
+}
+
 function classifyError(err) {
   const msg = err ? String(err.message || err) : '';
   if (/4\.1|minorversion/.test(msg)) return 'mount';
@@ -180,6 +206,7 @@ async function doConnect() {
     state.tree = { nodes: {} };
     state.marks = { dir: null, file: null };
     state.result = null;
+    state.scan.root = res.root; // default scan root is the session root
     render(state);
     await loadDir(res.root, true);
   } catch (e) {
@@ -199,6 +226,11 @@ async function doDisconnect() {
   state.marks = { dir: null, file: null };
   state.result = null;
   state.error = null;
+  // The backend cancels a running scan on Disconnect; its scan:done event
+  // (verdict "cancelled") will land and fill in the report.
+  state.scan.running = false;
+  state.scan.cancelling = false;
+  state.scan.live = null;
   render(state);
 }
 
@@ -344,6 +376,78 @@ async function doSavePlan() {
   }
 }
 
+// ---------------------------------------------------------------------
+// Scan actions
+// ---------------------------------------------------------------------
+
+async function doStartScan() {
+  if (scanRunDisabled()) return;
+  const req = {
+    specYaml: scanSpecText(),
+    root: state.scan.root || state.session.root,
+    excludes: state.scan.excludes
+      .split(/[,\n]/)
+      .map((x) => x.trim())
+      .filter((x) => !!x),
+  };
+  state.scan.running = true;
+  state.scan.cancelling = false;
+  state.scan.error = '';
+  state.scan.live = null;
+  state.scan.done = null;
+  state.scan.fromRestart = false;
+  render(state);
+  try {
+    await api.startScan(req);
+  } catch (e) {
+    // Synchronous refusal (no session, kernel transport, a scan already
+    // running, no spec, spec that will not parse): nothing launched.
+    state.scan.running = false;
+    state.scan.error = String((e && e.message) || e);
+    render(state);
+  }
+}
+
+async function doCancelScan() {
+  try {
+    await api.cancelScan();
+    state.scan.cancelling = true;
+  } catch (e) {
+    // A cancel racing the scan's own finish is not an error worth surfacing.
+  }
+  render(state);
+}
+
+async function doChooseSpec() {
+  state.scan.error = '';
+  try {
+    const res = await api.chooseSpec();
+    if (res && res.path) {
+      state.scan.specFile = res;
+      state.scan.useFile = true;
+    }
+  } catch (e) {
+    state.scan.error = String((e && e.message) || e);
+  }
+  render(state);
+}
+
+// The last persisted report, shown labelled as pre-restart until a fresh scan
+// replaces it. A corrupt saved file is surfaced in the panel, not as a global
+// error card.
+async function loadLastScan() {
+  try {
+    const res = await api.lastScan();
+    if (res && res.found && res.report) {
+      state.scan.done = { report: res.report, error: '', saveError: '' };
+      state.scan.fromRestart = true;
+    }
+  } catch (e) {
+    state.scan.error = String((e && e.message) || e);
+  }
+  render(state);
+}
+
 function setScratch(path) {
   applyScratch(state.verify.scratch === path ? '' : path);
   state.verify.picking = false;
@@ -398,6 +502,21 @@ onSessionLost((reason) => {
 
 onBusy((phase) => {
   state.busy = phase || '';
+  render(state);
+});
+
+onScanProgress((p) => {
+  state.scan.live = p;
+  if (!state.scan.running) state.scan.running = true;
+  render(state);
+});
+
+onScanDone((d) => {
+  state.scan.running = false;
+  state.scan.cancelling = false;
+  state.scan.live = null;
+  state.scan.done = d || null;
+  state.scan.fromRestart = false;
   render(state);
 });
 
@@ -868,6 +987,7 @@ function renderInspector(s) {
 
   if (s.plan) {
     out.push(renderPlan(s));
+    out.push(...renderScanSection(s));
     return out;
   }
 
@@ -905,6 +1025,7 @@ function renderInspector(s) {
     );
   }
 
+  out.push(...renderScanSection(s));
   return out;
 }
 
@@ -1041,6 +1162,225 @@ function renderSpecBlock(s) {
       el('span', { class: 'chip' }, ['ACE order preserved']),
     ]),
   ]);
+}
+
+// ---------------------------------------------------------------------
+// Render: scan panel
+// ---------------------------------------------------------------------
+
+function baseName(p) {
+  return String(p || '').split(/[\\/]/).pop() || String(p || '');
+}
+
+function fmtCount(n) {
+  return Number(n || 0).toLocaleString();
+}
+
+function fmtElapsedNs(ns) {
+  const s = Number(ns || 0) / 1e9;
+  if (!isFinite(s) || s <= 0) return '';
+  if (s < 90) return s.toFixed(1) + 's';
+  return Math.floor(s / 60) + 'm ' + Math.round(s % 60) + 's';
+}
+
+// Verdict wording, plain words only. "All objects match" is reserved for the
+// engine's own all-match verdict; an incomplete scan must never read as a
+// success and is never styled as one.
+function scanVerdict(rep) {
+  const c = rep.counts || {};
+  switch (rep.verdict) {
+    case 'all match':
+      return { title: 'All objects match', passed: true, iconName: 'shield' };
+    case 'mismatches':
+      return { title: 'Mismatches found', passed: false, iconName: 'alert' };
+    case 'cancelled':
+      return { title: 'Cancelled', passed: false, iconName: 'refresh' };
+    case 'incomplete': {
+      const n = Number(c.unreadableDirs || 0);
+      return {
+        title: n > 0 ? 'Incomplete: ' + fmtCount(n) + ' directories could not be read, their contents were not checked' : 'Incomplete: not every object could be checked',
+        passed: false,
+        iconName: 'alert',
+      };
+    }
+    default:
+      return { title: 'Incomplete: the scan stopped before checking the tree', passed: false, iconName: 'alert' };
+  }
+}
+
+function statCard(count, label, warn) {
+  return el('div', { class: 'statcard' + (warn ? ' is-warn' : '') }, [
+    el('span', { class: 'statcard__count' }, [fmtCount(count)]),
+    el('span', { class: 'statcard__label' }, [label]),
+  ]);
+}
+
+function renderScanDone(d, fromRestart) {
+  const rep = d.report || {};
+  const c = rep.counts || {};
+  const v = scanVerdict(rep);
+  const out = [];
+
+  const bannerBody = [];
+  if (rep.root) bannerBody.push(rep.root);
+  const el1 = fmtElapsedNs(rep.elapsedNs);
+  if (el1) bannerBody.push(el1 + ' elapsed');
+  if (rep.finishedAt && String(rep.finishedAt).indexOf('0001-01-01') !== 0) {
+    bannerBody.push('finished ' + new Date(rep.finishedAt).toLocaleString());
+  }
+  const lines = [];
+  if (bannerBody.length) lines.push(bannerBody.join(' · '));
+  (rep.incomplete || []).forEach((r) => lines.push(r));
+  if (d.error) lines.push(String(d.error));
+
+  out.push(
+    el('div', { class: 'verifybanner' + (v.passed ? ' is-passed' : '') }, [
+      icon(v.iconName, 16),
+      el('span', { style: 'display:flex;flex-direction:column;gap:2px' }, [
+        el('span', { class: 'verifybanner__title' }, [v.title]),
+      ].concat(lines.map((t) => el('span', { class: 'verifybanner__body' }, [t])))),
+    ])
+  );
+
+  if (fromRestart) {
+    const when = rep.finishedAt && String(rep.finishedAt).indexOf('0001-01-01') !== 0
+      ? new Date(rep.finishedAt).toLocaleString()
+      : 'unknown time';
+    out.push(el('span', { class: 'hint' }, ['Result from ' + when + ', before restart']));
+  }
+
+  out.push(
+    el('div', { class: 'statcards' }, [
+      statCard(c.enumerated, 'Enumerated', false),
+      statCard(c.matched, 'Matched', false),
+      statCard(c.mismatched, 'Mismatched', Number(c.mismatched || 0) > 0),
+      statCard(c.unreadableDirs, 'Unreadable dirs', Number(c.unreadableDirs || 0) > 0),
+      statCard(c.excluded, 'Excluded', false),
+      statCard(c.errors, 'Errors', Number(c.errors || 0) > 0),
+    ])
+  );
+
+  const chips = [fmtCount(c.symlinks) + ' symlinks (not followed)', fmtCount(c.objectErrors) + ' unreadable objects', fmtCount(c.walkErrors) + ' walk errors'];
+  out.push(el('div', { class: 'chips' }, chips.map((t) => el('span', { class: 'chip' }, [t]))));
+
+  if ((rep.problems || []).length) {
+    out.push(el('pre', { class: 'scan-problems' }, [rep.problems.join('\n')]));
+    out.push(el('span', { class: 'hint' }, ['First problems only — up to 200 lines of the mismatch/error log.']));
+  }
+  if (d.saveError) {
+    out.push(el('span', { class: 'scan-error' }, ['Report could not be saved for restart: ' + d.saveError]));
+  }
+  return out;
+}
+
+function renderScanSection(s) {
+  const sc = s.scan;
+  const specLabel = sc.useFile && sc.specFile
+    ? 'Spec: ' + baseName(sc.specFile.path)
+    : state.result
+    ? 'Spec: captured in this window'
+    : 'No spec yet — capture one above, or load a spec file.';
+
+  const panel = [
+    el('div', { style: 'display:flex;flex-direction:column;gap:9px' }, [
+      el('div', { style: 'display:flex;align-items:center;justify-content:space-between' }, [
+        el('span', { class: 'ep-eyebrow' }, ['Scan — check the tree against the spec']),
+        el('span', { class: 'chip' }, ['read-only']),
+      ]),
+      el('p', { class: 'hint' }, [
+        'The scan reads every object under a root and compares each one with the spec. It changes nothing on the share.',
+      ]),
+      el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px' }, [
+        el('span', { class: 'hint', style: 'overflow-wrap:anywhere' }, [specLabel]),
+        el('div', { class: 'specblock__actions' }, [
+          el('button', {
+            class: 'btn btn--ghost btn--sm',
+            disabled: sc.running || !!s.busy,
+            title: 'build-spec-compatible YAML spec to scan against',
+            onclick: doChooseSpec,
+          }, ['Load file…']),
+          el('button', {
+            class: 'btn btn--ghost btn--sm',
+            disabled: !state.result || sc.running,
+            onclick: () => { state.scan.useFile = false; render(state); },
+          }, ['Use captured']),
+        ]),
+      ]),
+      el('div', { class: 'row-2' }, [
+        el('label', { class: 'field' }, [
+          el('span', { class: 'field__label' }, ['Scan root']),
+          el('span', { class: 'field__input-row' }, [
+            el('input', {
+              value: sc.root,
+              placeholder: s.session.root || '/data',
+              disabled: sc.running,
+              'data-focus': 'scan.root',
+              oninput: (e) => { state.scan.root = e.target.value; render(state); },
+            }),
+          ]),
+        ]),
+        el('label', { class: 'field' }, [
+          el('span', { class: 'field__label' }, ['Extra excludes']),
+          el('span', { class: 'field__input-row' }, [
+            el('input', {
+              value: sc.excludes,
+              placeholder: 'tmp/**, .snapshot',
+              disabled: sc.running,
+              'data-focus': 'scan.excludes',
+              oninput: (e) => { state.scan.excludes = e.target.value; render(state); },
+            }),
+          ]),
+        ]),
+      ]),
+      el('div', { style: 'display:flex;gap:8px;align-items:center' }, [
+        el('button', {
+          class: 'btn btn--primary',
+          disabled: scanRunDisabled(),
+          title: s.session.connected ? '' : 'Connect first',
+          onclick: doStartScan,
+        }, [
+          sc.running ? el('span', { class: 'spinner' }, []) : null,
+          document.createTextNode(sc.running ? 'Scanning…' : 'Scan'),
+        ]),
+        el('button', {
+          class: 'btn btn--secondary',
+          disabled: !sc.running || sc.cancelling,
+          onclick: doCancelScan,
+        }, [sc.cancelling ? 'Cancelling…' : 'Cancel']),
+      ]),
+    ]),
+  ];
+
+  if (sc.error) {
+    panel.push(el('span', { class: 'scan-error' }, [sc.error]));
+  }
+
+  if (sc.running) {
+    const p = sc.live || { enumerated: 0, excluded: 0, symlinks: 0, errors: 0, elapsedMs: 0 };
+    const liveChips = [
+      'enumerated ' + fmtCount(p.enumerated),
+      'excluded ' + fmtCount(p.excluded),
+      'symlinks ' + fmtCount(p.symlinks),
+      'errors so far ' + fmtCount(p.errors),
+      (Number(p.elapsedMs || 0) / 1000).toFixed(1) + 's',
+    ];
+    panel.push(el('div', { style: 'display:flex;flex-direction:column;gap:5px' }, [
+      el('div', { class: 'chips' }, liveChips.map((t) => el('span', { class: 'chip' }, [t]))),
+      el('span', { class: 'hint' }, ['Live counts from the walk. Match and mismatch totals arrive with the report.']),
+    ]));
+  }
+
+  if (!sc.running && sc.done && sc.done.report) {
+    panel.push(...renderScanDone(sc.done, sc.fromRestart));
+  }
+
+  panel.push(
+    el('p', { class: 'scan-footnote' }, [
+      'Footnote — NFSv4 specs: before walking, the engine proves the audit-bypass privilege by writing and immediately removing one short-lived probe file under the scan root (a spec with sacl: rules also writes the spec’s own ACL to that probe). Posix specs create no probe. Apart from that probe, the scan changes nothing on the share.',
+    ])
+  );
+
+  return [el('div', { class: 'hr' }, []), el('div', { style: 'display:flex;flex-direction:column;gap:11px;padding-top:2px' }, panel)];
 }
 
 // ---------------------------------------------------------------------
@@ -1219,3 +1559,4 @@ export function render(s) {
 render(state);
 loadCapabilities();
 loadExports();
+loadLastScan();

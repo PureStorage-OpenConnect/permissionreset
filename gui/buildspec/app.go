@@ -91,6 +91,18 @@ type App struct {
 	rt   runtimeSeam
 	sess sess
 
+	// Connection identity from the last Connect, kept because a Scan builds its
+	// own transport from Server/Export/Auth rather than borrowing the session's.
+	connServer string
+	connExport string
+	connAuth   *nfs41.AuthSys
+
+	// scanCancel is non-nil while a Scan is in flight. Only the scan's own
+	// goroutine clears it (in runScan); CancelScan and Disconnect call it but
+	// leave the claim held until the engine has unwound, so two scans never
+	// overlap. Guarded by mu; never held across the scan itself.
+	scanCancel context.CancelFunc
+
 	logMu sync.Mutex
 	log   []string
 
@@ -126,9 +138,16 @@ func (a *App) startup(ctx context.Context) {
 // tick checks session idle expiry. Broken out from the ticker goroutine so
 // tests can drive it directly with a fake session whose Expired() returns
 // true, without waiting on a real timer.
+//
+// A running Scan is not session traffic -- but closing the session under the
+// operator's feet mid-scan would strand the UI the scan is reporting into, so
+// expiry waits for the scan to finish and fires on the next tick.
 func (a *App) tick() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.scanActive() {
+		return
+	}
 	if a.sess != nil && a.sess.Expired() {
 		_ = a.sess.Close()
 		a.sess = nil
@@ -139,6 +158,7 @@ func (a *App) tick() {
 func (a *App) shutdown(ctx context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.cancelScanLocked()
 	if a.stopTicker != nil {
 		close(a.stopTicker)
 		a.stopTicker = nil
@@ -311,6 +331,9 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 		return ConnectResult{}, err
 	}
 	a.sess = s
+	a.connServer = req.Server
+	a.connExport = req.Export
+	a.connAuth = auth
 
 	return ConnectResult{Root: s.Root(), Warnings: warnings}, nil
 }
@@ -657,10 +680,13 @@ func (a *App) ChooseScratch() (SaveResult, error) {
 	return SaveResult{Path: path}, nil
 }
 
-// Disconnect closes the active session, if any.
+// Disconnect closes the active session, if any. A running Scan is interrupted
+// first: its endpoint is the connection being dropped, so leaving it walking
+// would report a tree the operator has just walked away from.
 func (a *App) Disconnect() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.cancelScanLocked()
 	if a.sess == nil {
 		return nil
 	}
