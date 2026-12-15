@@ -2,12 +2,11 @@ package spec
 
 import (
 	"fmt"
-	"path"
-	"path/filepath"
+	spath "path"
 	"strings"
 )
 
-// ValidateExcludePattern rejects a pattern filepath.Match cannot compile, and an
+// ValidateExcludePattern rejects a pattern spath.Match cannot compile, and an
 // empty one. Validation happens at spec load time and at flag parse time so a
 // typo fails before a single directory is read, rather than silently matching
 // nothing across a multi-hour traversal.
@@ -15,13 +14,13 @@ func ValidateExcludePattern(p string) error {
 	if strings.TrimSpace(p) == "" {
 		return fmt.Errorf("empty exclude pattern")
 	}
-	if filepath.IsAbs(p) {
+	if strings.HasPrefix(p, "/") {
 		return fmt.Errorf("absolute exclude pattern %q can never match (paths are matched relative to the target root)", p)
 	}
 	if strings.Contains(p, "**") {
-		return fmt.Errorf("exclude pattern %q contains **: Go's filepath.Match has no recursive glob; use a base-name pattern without slashes to match at any depth", p)
+		return fmt.Errorf("exclude pattern %q contains **: Go's spath.Match has no recursive glob; use a base-name pattern without slashes to match at any depth", p)
 	}
-	if _, err := filepath.Match(p, "probe"); err != nil {
+	if _, err := spath.Match(p, "probe"); err != nil {
 		return fmt.Errorf("invalid glob pattern %q: %w", p, err)
 	}
 	return nil
@@ -53,13 +52,15 @@ func MergeExcludes(fromSpec, fromFlags []string) []string {
 
 // Excluder decides whether one path is out of scope for the run.
 //
-// MATCHING RULES, both filepath.Match syntax:
+// MATCHING RULES, both spath.Match syntax, over SERVER paths: every path a run
+// enumerates is slash-separated whatever the client OS, so this matcher uses
+// the `path` package exclusively and means the same thing on every platform.
 //
 //   - A pattern with NO slash is matched against the path's BASE NAME, so
 //     ".snapshot" excludes every .snapshot anywhere in the tree and "*.tmp"
 //     excludes every temp file.
 //   - A pattern WITH a slash is matched against the path relative to the target
-//     root, e.g. "logs/*.gz". filepath.Match's wildcards never cross a
+//     root, e.g. "logs/*.gz". spath.Match's wildcards never cross a
 //     separator, so such a pattern is anchored at the root and matches a fixed
 //     depth. There is no "**". A pattern with a slash that does not describe a
 //     path under the root simply never matches.
@@ -87,18 +88,18 @@ func NewExcluder(root string, patterns []string) (*Excluder, error) {
 			return nil, err
 		}
 	}
-	e := &Excluder{root: filepath.Clean(root)}
-	e.baseGlobs, e.pathGlobs = splitExcludes(patterns, filepath.Clean)
+	e := &Excluder{root: spath.Clean(root)}
+	e.baseGlobs, e.pathGlobs = splitExcludes(patterns, spath.Clean)
 	return e, nil
 }
 
 // SplitExcludes sorts patterns into base-name and root-relative globs the way
-// NewExcluder does, but cleans them with path.Clean, so the split is the one a
+// NewExcluder does, but cleans them with spath.Clean, so the split is the one a
 // Linux run makes whatever OS this runs on. build-spec --sacl-plan hands it to
 // Set-SaclOnly.ps1, which must select exactly what permissionreset would.
 // Both results are non-nil.
 func SplitExcludes(patterns []string) (base, rel []string) {
-	return splitExcludes(patterns, path.Clean)
+	return splitExcludes(patterns, spath.Clean)
 }
 
 // splitExcludes is the one split rule: a cleaned pattern containing "/" is
@@ -123,25 +124,25 @@ func (e *Excluder) Match(path string) bool {
 	if e == nil || path == "" {
 		return false
 	}
-	clean := filepath.Clean(path)
+	clean := spath.Clean(path)
 	if clean == e.root {
 		return false
 	}
-	base := filepath.Base(clean)
+	base := spath.Base(clean)
 	for _, g := range e.baseGlobs {
-		if ok, _ := filepath.Match(g, base); ok {
+		if ok, _ := spath.Match(g, base); ok {
 			return true
 		}
 	}
 	if len(e.pathGlobs) == 0 {
 		return false
 	}
-	rel, err := filepath.Rel(e.root, clean)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	rel, err := relToRoot(e.root, clean)
+	if err != nil || rel == "" {
 		return false
 	}
 	for _, g := range e.pathGlobs {
-		if ok, _ := filepath.Match(g, rel); ok {
+		if ok, _ := spath.Match(g, rel); ok {
 			return true
 		}
 	}
@@ -157,12 +158,12 @@ func (e *Excluder) MatchOrUnder(path string) bool {
 	if e == nil || path == "" {
 		return false
 	}
-	clean := filepath.Clean(path)
+	clean := spath.Clean(path)
 	for clean != e.root && clean != "/" && clean != "." {
 		if e.Match(clean) {
 			return true
 		}
-		clean = filepath.Dir(clean)
+		clean = spath.Dir(clean)
 	}
 	return false
 }

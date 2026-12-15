@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
@@ -1331,18 +1332,19 @@ func targetForKernel(target string) (string, error) {
 
 // targetForUserspace canonicalizes TARGET as a server-side path.
 //
-// Lexical only: filepath.Clean issues no syscall, so nothing here can be answered
+// Lexical only: path.Clean issues no syscall, so nothing here can be answered
 // by -- or misled by -- the local filesystem. An absolute path is required rather
-// than inferred, because the only thing filepath.Abs could prepend is the local
+// than inferred, because the only thing an Abs could prepend is the local
 // working directory, which names nothing on the server.
 //
 // Containment is NOT enforced here. nfs41.normalizeConfig/pathWithinExport already
 // compare the cleaned target against the cleaned export and reject anything outside
 // it, and duplicating that comparison would create a second, drifting definition of
-// what "inside the export" means. filepath.Clean and nfs41's path.Clean agree on
-// every absolute slash-separated path, which is what makes handing the result
-// straight to the client safe -- and is also what lets walk.Prepass recognise the
-// root it is given as the transport's own root and pick up its filehandle.
+// what "inside the export" means. path.Clean and nfs41's own path.Clean agree on
+// every absolute slash-separated path (the server's only path form, on every client
+// OS), which is what makes handing the result straight to the client safe -- and is
+// also what lets walk.Prepass recognise the root it is given as the transport's own
+// root and pick up its filehandle.
 //
 // A target equal to the export root is the ordinary case and is allowed. The bare-/
 // refusal survives only in the one shape where it still says something the export
@@ -1352,8 +1354,8 @@ func targetForUserspace(target, export string) (string, error) {
 	if !strings.HasPrefix(target, "/") {
 		return "", fmt.Errorf("TARGET must be an absolute server-side path with --transport=userspace: %q", target)
 	}
-	clean := filepath.Clean(target)
-	if clean == "/" && filepath.Clean(export) == "/" {
+	clean := path.Clean(target)
+	if clean == "/" && path.Clean(export) == "/" {
 		return "", errors.New("refusing to operate on the entire server root export (TARGET / with --export /)")
 	}
 	return clean, nil

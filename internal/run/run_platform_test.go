@@ -23,6 +23,18 @@ func TestPlatformRefusalsCleanConfigPasses(t *testing.T) {
 	}
 }
 
+// Exclude patterns are not refused on the restricted platform: they match
+// server paths, which are slash-separated on every client OS, and the matcher
+// (internal/spec) uses the `path` package exclusively, so a pattern means the
+// same thing there as on a Unix client.
+func TestPlatformRefusalsRestrictedAllowsExclude(t *testing.T) {
+	cfg := platformTestConfig()
+	cfg.Exclude = []string{"logs/*.gz", ".snapshot"}
+	if err := platformRefusals(cfg, true); err != nil {
+		t.Fatalf("platformRefusals(restricted, exclude set) = %v, want nil (slash-path excludes work on every platform)", err)
+	}
+}
+
 func TestPlatformRefusalsRestricted(t *testing.T) {
 	tests := []struct {
 		name string
@@ -38,11 +50,6 @@ func TestPlatformRefusalsRestricted(t *testing.T) {
 			name: "handoff",
 			cfg:  Config{Spec: &spec.Spec{}, Handoff: []string{"part-0001"}},
 			want: "partitioned runs are not supported on this platform yet",
-		},
-		{
-			name: "exclude",
-			cfg:  Config{Spec: &spec.Spec{}, Exclude: []string{"logs/*.gz"}},
-			want: "--exclude is not supported on this platform yet",
 		},
 		{
 			name: "evidence",

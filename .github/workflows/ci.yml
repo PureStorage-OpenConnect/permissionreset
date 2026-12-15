@@ -242,7 +242,7 @@ jobs:
 
       # The repair engine's platform seams, on the platform they gate: the
       # kernel-transport refusal, run's platform refusals (pfind, handoff,
-      # exclude, evidence), partition's up-front PlatformSupported refusal,
+      # evidence), partition's up-front PlatformSupported refusal,
       # apply's owner/group-validation refusal, and walk's local-walker
       # refusal. These are the only tests of those packages that are not
       # tagged to a Unix build; every other test in them needs the Unix
@@ -426,8 +426,10 @@ jobs:
           # built from) compiles on Windows as a cross-compile: the platform
           # split lives in tagged files, and the features that would misbehave
           # at runtime (the kernel transport, --pfind and the local walkers,
-          # exclude patterns, partitioned runs, evidence output) are refused
-          # up front instead of ported. There is no native Windows run or
+          # partitioned runs, evidence output) are refused
+          # up front instead of ported. Exclude patterns are not refused:
+          # they match server paths with slash-path semantics on every
+          # platform. There is no native Windows run or
           # qualification of the repair engine; this step only keeps it
           # compiling and type-checking, tests included (vet covers _test.go).
           # ./... is not used because cmd/sweep, internal/treegen and

@@ -3,7 +3,7 @@ package spec
 import (
 	"fmt"
 	"os"
-	"path/filepath"
+	spath "path"
 	"strconv"
 	"strings"
 
@@ -33,7 +33,7 @@ type RuleMatch struct {
 	Pattern string `yaml:"pattern"`
 	// Path scopes the rule to objects at a path relative to the run root, as a
 	// '/'-separated glob (pathglob.go): "**" as a whole segment spans depths,
-	// every other segment is one filepath.Match against one path segment. ""
+	// every other segment is one spath.Match against one path segment. ""
 	// (the key omitted) matches at any path, exactly as a spec without it
 	// always has. It ANDs with Type and Pattern, and matching is
 	// case-insensitive only for protocol smb.
@@ -244,7 +244,7 @@ func (s *Spec) validate() error {
 			return fmt.Errorf("%s: unknown match type %q (valid: file, directory)", label, r.Match.Type)
 		}
 		if r.Match.Pattern != "" {
-			if _, err := filepath.Match(r.Match.Pattern, "test"); err != nil {
+			if _, err := spath.Match(r.Match.Pattern, "test"); err != nil {
 				return fmt.Errorf("%s: invalid glob pattern %q: %w", label, r.Match.Pattern, err)
 			}
 		}
@@ -700,7 +700,7 @@ func pathUnderPrefix(p string, prefix []string) bool {
 // path rules, and HasPathRules exists so such a caller can refuse a spec that
 // has them rather than mis-match.
 func (s *Spec) MatchRule(path, rel string, isDir bool) *Rule {
-	base := filepath.Base(path)
+	base := spath.Base(path)
 	ci := s.Protocol == "smb"
 	for i := range s.Rules {
 		r := &s.Rules[i]
@@ -711,7 +711,7 @@ func (s *Spec) MatchRule(path, rel string, isDir bool) *Rule {
 			continue
 		}
 		if r.Match.Pattern != "" {
-			matched, _ := filepath.Match(r.Match.Pattern, base)
+			matched, _ := spath.Match(r.Match.Pattern, base)
 			if !matched {
 				continue
 			}
@@ -750,12 +750,22 @@ func (s *Spec) EffectivePerms(path, rel string, isDir bool) *RulePerms {
 // root-relative rule (exclude.go): a path outside the root is not a run
 // object and gets an error rather than a bogus rel.
 func RelToRoot(root, path string) (string, error) {
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	rel, err := relToRoot(spath.Clean(root), spath.Clean(path))
+	if err != nil {
 		return "", fmt.Errorf("path %q is not under the run root %q", path, root)
 	}
-	if rel == "." {
+	return rel, nil
+}
+
+// relToRoot is RelToRoot's slash-path core: spath.Clean on both sides, then a
+// segment comparison, so no filepath.Rel (host separators) touches a server
+// path. rel "" is the root itself; a path outside the root is an error.
+func relToRoot(root, p string) (string, error) {
+	if p == root {
 		return "", nil
 	}
-	return filepath.ToSlash(rel), nil
+	if !strings.HasPrefix(p, root+"/") {
+		return "", fmt.Errorf("not under root")
+	}
+	return p[len(root)+1:], nil
 }

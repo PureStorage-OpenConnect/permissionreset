@@ -17,12 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `run.Run` in-process on a Windows client with the userspace NFSv4.1 transport. There is no
   native Windows run or qualification. On Windows these are refused up front, before any transport
   is created or anything is written: the kernel transport, `--pfind` and the local walkers,
-  spec owner/group validation, exclude patterns (they would use host path semantics and not match
-  the server's slash paths), partitioned runs, and evidence output (until implemented). The
-  default transport selection is unchanged on every platform. Known gap: server-side paths still
-  use host path functions in places (the CLI target path, handoff keys, partition roots), so a
-  Windows target given as `/export/data` is rejected or mis-normalized rather than written
-  wrongly; an in-process caller must pass slash paths.
+  spec owner/group validation, partitioned runs, and evidence output (until implemented).
+  Exclude patterns are not on that list: spec exclude patterns and `match.path` rules are now
+  matched with slash-path semantics on every platform (the `path` package instead of
+  `path/filepath` for every server-side path), because the server paths they match are always
+  slash-separated, so `logs/*.gz` is a root-anchored path glob on a Windows client exactly as on
+  a Unix one (it used to become `logs\*.gz` there and degrade into a base-name glob, which could
+  let an excluded directory be repaired). The default transport selection is unchanged on every
+  platform. Known gap: some server-side paths still use host path functions in places (handoff
+  keys, partition roots), so an in-process caller must pass slash paths.
 
 ### Fixed
 
