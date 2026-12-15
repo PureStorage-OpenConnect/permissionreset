@@ -104,6 +104,16 @@ type Options struct {
 	// reset (an acl: rule with no sacl: key) refuses any object that already
 	// carries audit ACEs (ErrAuditedObject) instead of writing it.
 	AllowAuditedDACLReset bool
+
+	// DACLMode is the dacl mode: apply through the NFSv4.1 dacl attribute
+	// (attribute 58, via transport.DACLTransport) instead of the acl attribute
+	// (12). In this mode a rule's acl: list is written as the dacl attribute's
+	// ACE array and its dacl_flags:, when given, as the flags word. There is no
+	// fallback to attribute 12 anywhere in this mode: a transport that cannot
+	// write the dacl attribute is refused, never degraded to an attribute 12
+	// write that would lose the flags word. The attribute-12 paths above are
+	// untouched when this is false.
+	DACLMode bool
 }
 
 // ruleRel resolves an object path to the run-root-relative form a rule's
@@ -215,7 +225,11 @@ func ProcessPath(t transport.Transport, ref transport.Ref, isDir bool, s *spec.S
 	case "posix":
 		r = applyPosix(t, ref, isDir, s, opts, cachedMode)
 	case "nfsv4":
-		r = applyNFSv4(t, ref, isDir, s, opts)
+		if opts.DACLMode {
+			r = applyNFSv4DACL(t, ref, isDir, s, opts)
+		} else {
+			r = applyNFSv4(t, ref, isDir, s, opts)
+		}
 	case "smb":
 		r = applySMB(path, isDir, s, opts)
 	default:
@@ -356,6 +370,141 @@ func applyNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 	return Result{Applied: true, LogMsg: fmt.Sprintf("OK: setxattr nfs4_acl %s", path)}
 }
 
+// applyNFSv4DACL is the dacl mode (opts.DACLMode): the rule's acl: list is
+// written as the NFSv4.1 dacl attribute's ACE array, and its dacl_flags:, when
+// the rule names one, as the attribute's flags word. It resolves the rule and
+// skips empty rules exactly as applyNFSv4 does; everything else is separate,
+// because attribute 58 and attribute 12 share no code on the wire.
+//
+// Rules this mode cannot honor are refused, never degraded:
+//
+//   - a rule that names sacl:, in any form -- this mode writes only the DACL;
+//     sacl: is not supported in it. There is no folded-directory write in this
+//     mode either: the run layer's ReadDirSetACL fold is an attribute 12
+//     mechanism, and wiring a dacl equivalent there is later work.
+//   - a transport that does not implement transport.DACLTransport. There is no
+//     fallback to attribute 12: an acl-attribute write cannot carry the flags
+//     word, so serving one here would lose exactly what this mode exists to
+//     write.
+//
+// The flags word: a rule that names dacl_flags: writes that word (`[]` clears
+// all three flags). A rule that omits it reads the object first and writes its
+// current word back, so the ACE array is the part that differs between the
+// rule and the object -- and a failed read blocks the write, since with no
+// flags word known there is nothing safe to write. The write is still a
+// SETATTR of attribute 58, so it replaces the object's whole ACL state in that
+// attribute: this mode reads and writes no SACL attribute of its own, and on
+// FlashBlade the write takes the object's audit entries with it, which is why
+// an object that carries audit ACEs is refused before the write.
+//
+// --compare reads the current dacl attribute and skips when nfs4acl.DACLEqual
+// holds: the flags word exactly and the ordered ACEs, `I` inheritance flags
+// included, identity-aware through the resolver. For a rule that omits
+// dacl_flags: the comparison takes the flags word from the object, so only an
+// ACE difference triggers a write.
+//
+// A dry run neither reads nor writes: it reports WOULD unconditionally, the
+// way applyKeepDACL does.
+//
+// The audit guard: a dacl-attribute write removes the object's audit ACEs (the
+// SACL and its control bits) on FlashBlade, so every object about to be written
+// is read once through the acl attribute (attribute 12, the cheapest read that
+// reports audit ACEs: attribute 58 carries none, and the sacl attribute 59 is
+// not implemented here) and refused when that read shows any audit entry. The
+// read is skipped for an object --compare already skips and is not made on a
+// dry run. It is a read-then-write window, not an atomic check: an audit ACE
+// added between the read and the write is still lost.
+func applyNFSv4DACL(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, opts Options) Result {
+	path := ref.Path
+	rel, err := ruleRel(s, path, opts.MatchRoot)
+	if err != nil {
+		return Result{Error: err}
+	}
+	perms := s.EffectivePerms(path, rel, isDir)
+
+	// sacl: in any form is out of scope for this mode -- it carries audit ACEs,
+	// which are not part of the dacl attribute -- so it is refused before the
+	// empty-rule skip, so a sacl:-only rule (KeepDACL) is reported as a mode
+	// limitation rather than silently skipped.
+	if perms.SaclSet() {
+		return Result{Error: fmt.Errorf("%s: dacl mode writes only the DACL; sacl: is not supported in this mode", path)}
+	}
+	if len(perms.ACL) == 0 {
+		return Result{Skipped: true}
+	}
+
+	dt, ok := t.(transport.DACLTransport)
+	if !ok {
+		return Result{Error: fmt.Errorf("%s: this transport cannot write the NFSv4.1 dacl attribute; use --transport=userspace against a server that offers it; the tool does not fall back to the acl attribute", path)}
+	}
+
+	// The same parsed ACE slice attr 12 would encode, built once by the spec
+	// validator -- never re-parsed here. A rule with sacl: cannot reach this
+	// point, so no SACL tail is folded in.
+	want := nfs4acl.DACL{ACEs: perms.ACLACEs()}
+	if want.ACEs == nil {
+		return Result{Error: fmt.Errorf("decode ACEs for %s: spec rule lists %d ACEs but none parsed", path, len(perms.ACL))}
+	}
+
+	if opts.DryRun {
+		return Result{
+			Applied: true,
+			LogMsg:  fmt.Sprintf("WOULD: setdacl %s", path),
+		}
+	}
+
+	flags, flagsSet := perms.DACLFlags()
+	if !flagsSet || opts.Compare {
+		// Either the write needs the object's current flags word, or --compare
+		// needs the object's current DACL to compare against. One read covers
+		// both; a failed read blocks the write.
+		current, err := dt.GetDACL(ref)
+		if err != nil {
+			return Result{Error: fmt.Errorf("getdacl %s: %w", path, err)}
+		}
+		if !flagsSet {
+			want.Flags = current.Flags
+		} else {
+			want.Flags = flags
+		}
+		if opts.Compare && nfs4acl.DACLEqual(current, want, opts.Idmap) {
+			return Result{Skipped: true}
+		}
+	} else {
+		want.Flags = flags
+	}
+
+	// The audit guard, after the --compare skip (so an equal object is skipped
+	// without a refusal) and before the write: the dacl attribute carries no
+	// audit ACEs, and on FlashBlade a write through it removes the ones the
+	// object has. Read the object's acl attribute -- attribute 12 reports the
+	// DACL and the audit ACEs, and is the cheapest read that does -- and refuse
+	// the object when it carries any. The base transport is used, not the
+	// DACLTransport: the read is the same attribute-12 read every other mode
+	// makes. The window between this read and the write below is not closed
+	// here; see the function comment above.
+	currentACL := opts.CachedACL
+	if currentACL == nil {
+		var err error
+		currentACL, err = t.GetACL(ref)
+		if err != nil {
+			return Result{Error: fmt.Errorf("getacl %s (needed to check for audit ACEs before the dacl write): %w", path, err)}
+		}
+	}
+	_, _, _, auditCount, err := nfs4acl.SplitRaw(currentACL)
+	if err != nil {
+		return Result{Error: fmt.Errorf("parse ACL of %s (needed to check for audit ACEs before the dacl write): %w", path, err)}
+	}
+	if auditCount > 0 {
+		return Result{Error: fmt.Errorf("%s: %w (%d audit ACEs)", path, ErrAuditedObjectDACL, auditCount)}
+	}
+
+	if err := dt.SetDACL(ref, want); err != nil {
+		return Result{Error: fmt.Errorf("setdacl %s: %w", path, err)}
+	}
+	return Result{Applied: true, LogMsg: fmt.Sprintf("OK: setdacl %s", path)}
+}
+
 // ErrNoDACLToKeep reports that a DACL-keeping rule (sacl: with no acl:) matched
 // an object whose current ACL carries no ALLOW/DENY entries at all -- an
 // all-audit ACL, most likely left by an earlier run against a spec that had
@@ -403,6 +552,15 @@ var ErrUnpreservableAudit = errors.New("existing audit ACEs name a principal an 
 // cannot tell the arrays apart, so the text names FlashArray as the reason
 // without claiming the target is one.
 var ErrAuditedObject = errors.New("object carries audit ACEs, so the DACL reset was not written -- on FlashArray an NFS ACL write marks the SACL and DACL protected (S:AI -> S:P, D:AI -> D:P), so reset FlashArray objects over SMB; elsewhere, or to accept that header change, pass --allow-audited-dacl-reset, which keeps the audit ACEs")
+
+// ErrAuditedObjectDACL reports that dacl mode met an object that carries audit
+// ACEs. A write through the NFSv4.1 dacl attribute replaces the whole ACL the
+// server keeps for the object and, on FlashBlade, takes the audit entries (the
+// SACL and its control bits) with it, so the object was not written. There is
+// no override in this mode: use the default acl attribute instead, where the
+// audit entries are kept (--allow-audited-dacl-reset covers the attribute-12
+// mode's own header change), or write the object over SMB.
+var ErrAuditedObjectDACL = errors.New("object carries audit ACEs and a write through the dacl attribute would remove them, so the object was not written; use the default acl attribute with --allow-audited-dacl-reset, which keeps the audit ACEs, or write the object over SMB")
 
 // checkMappedDACL fails with ErrUnmappedPrincipal or ErrSyntheticRangePrincipal,
 // naming the who values, when daclRaw carries a principal an NFS write-back

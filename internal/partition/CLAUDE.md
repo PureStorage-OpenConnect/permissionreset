@@ -20,7 +20,9 @@ Partition manifests for `permissionreset --partitions` (PS-12, #81). Operator do
   Overlap check compares each sorted path with every later one sharing its prefix ("a-b" sorts
   between "a" and "a/b").
 - State without `--resume` is refused, never overwritten. Resume refuses a changed manifest digest,
-  mode, tool version, transport (identities present/absent) or partition root dev/ino.
+  mode, tool version, transport (identities present/absent), NFSv4 ACL attribute
+  (`acl_attribute`, absent on legacy states = the default acl attribute; the refusal fires in
+  `openState`, before any partition is skipped) or partition root dev/ino.
 - Checkpoint is per partition (shared by attempts); evidence and error log are per attempt
   (`attempt-N/`), because an evidence dir must be new.
 - Reachability is judged across residual attempts in `aggregate` (a resumed residual may skip a

@@ -44,6 +44,21 @@ permissionreset --sacl --accept-dacl-flattening --spec examples/nfsv4_sacl_keep_
 # inheritance link (--restore-from keeps its own NOTE and ignores this flag).
 permissionreset --spec permspec.yaml --apply --no-inheritance-note /mnt/fa/data
 
+# NFSv4.1 dacl attribute (opt-in): write the dacl attribute, with its control
+# flags, instead of the acl attribute. Userspace transport only, and only
+# against a server that offers the attribute (FlashBlade); FlashArray does not
+# offer it and is refused, and the tool never falls back to acl. Needs
+# --one-filesystem: attribute support is reported per filesystem and is checked
+# once, on the target root. --validate is not supported in this mode in this
+# release. Set the flags per rule with dacl_flags (docs/spec-guide.md). A dacl
+# write removes the object's audit ACEs on FlashBlade, so any object that
+# carries audit ACEs is refused (one acl-attribute read before each write) and
+# counted as an error; the check is not atomic, and a real apply first proves
+# the array's audit bypass on a disposable probe, because that read can come
+# back filtered.
+permissionreset --spec permspec.yaml --nfs4-acl-attribute=dacl --transport userspace \
+    --one-filesystem --server <server> --export <export> --apply /remote/path
+
 # Checkpoint progress and resume an interrupted run
 permissionreset --spec permspec.yaml --checkpoint run.ckpt /mnt/fb/data
 permissionreset --spec permspec.yaml --checkpoint run.ckpt --resume /mnt/fb/data
@@ -131,7 +146,9 @@ SMB client.
   refused outright.
 - **Allowed:** `--apply`, `--validate`, `--exclude` (matched on target paths), `--checkpoint` and
   `--resume` (with `--apply`), `--evidence-dir`, `--log`, `--json-summary`, `--workers`,
-  `--one-filesystem`. **Refused:** `--spec`, `--sacl`, `--compare`, `--set-owner`, `--partitions`,
+  `--one-filesystem`. **Refused:** `--spec`, `--sacl`, `--nfs4-acl-attribute` (a restore writes the
+  reference's raw acl attribute bytes; there is no dacl form of a restore), `--compare`, `--set-owner`,
+  `--partitions`,
   `--pfind`, `--allow-high-ids` (no flag lifts the per-object high-id refusal), and the userspace
   transport and its flags. Linux, kernel transport only.
 - **Not FlashArray SMB-written data**: an NFS write flattens its inheritance (RISKS.md #11). Use
@@ -169,7 +186,8 @@ SMB client.
 
 ## See also
 
-- [spec-guide.md](spec-guide.md) — writing the spec, including audit ACEs (`--sacl`)
+- [spec-guide.md](spec-guide.md) — writing the spec, including audit ACEs (`--sacl`) and the
+  dacl-mode `dacl_flags` key
 - [transports.md](transports.md) — transport selection and the userspace tunables
 - [NAMESPACE_SEMANTICS.md](NAMESPACE_SEMANTICS.md) — nested mounts, special files, hard links,
   symlinks, renames and exclude patterns

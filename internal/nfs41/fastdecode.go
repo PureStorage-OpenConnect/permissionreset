@@ -417,6 +417,14 @@ func decodeFattr4(c *cursor) (attrList, bool) {
 			if !skipACEs(inner) {
 				return nil, false
 			}
+		case fattr4DACL:
+			// RFC 8881 attribute 58: an aclflag4 word, then the same ACE array
+			// FATTR4_ACL carries, so the same walk applies from offset 4. Like
+			// FATTR4_ACL, the value is left as raw bytes; nfs4acl.DecodeDACL
+			// parses it for callers that want the ACEs.
+			if !inner.skip(4) || !skipACEs(inner) {
+				return nil, false
+			}
 		default:
 			// Unknown width: nothing after this attribute can be located.
 			return nil, false

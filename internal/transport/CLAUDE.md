@@ -56,3 +56,9 @@ The userspace implementation lives in `internal/nfs41/client.go` (nfs41.Client i
 - `var _ Transport = (*Kernel)(nil)` compile-time interface check at bottom of kernel.go
 - No dependency on internal/spec — layering boundary. ProbeTarget returns a target for the caller to apply to.
 - Ref.FH nil is normal on kernel — everything resolves by path. On userspace, nil FH triggers LOOKUP.
+
+## DACLTransport (optional interface)
+
+- `DACLTransport { SupportsDACL(ctx) (bool, error); GetDACL(Ref) (nfs4acl.DACL, error); SetDACL(Ref, nfs4acl.DACL) error }` — deliberately NOT in `Transport`
+- Kernel transport does not implement it (setxattr carries attribute 12 only, no flags word); userspace `*nfs41.Client` does, asserted at compile time in internal/nfs41/dacl.go
+- Callers type-assert and refuse when absent — never fall back to attribute 12, which would drop the flags word

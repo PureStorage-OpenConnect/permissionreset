@@ -68,6 +68,22 @@ type RulePerms struct {
 	// rejecting unknown keys (e.g. a typo'd sacl_mode:) exactly as it does today.
 	Sacl *[]string `yaml:"sacl"`
 
+	// DaclFlags is the dacl-mode control-flag list ("auto_inherit",
+	// "protected", "defaulted") to write as the dacl attribute's flags word,
+	// alongside acl:. Like Sacl it is *[]string, for the same reason: presence
+	// is the meaning. The key absent means "write back the flags value read
+	// just before the write"; `dacl_flags: []` is an explicit, deliberate
+	// empty list that clears
+	// all three flags. It is legal only for protocol nfsv4 and only on a rule
+	// that also names acl:, and it is a separate key from dacl: (the SMB
+	// rule's ACE list), which it does not reuse or affect.
+	//
+	// The pointer-not-slice reasoning is Sacl's: RulePerms is embedded with
+	// `yaml:",inline"` in Rule, so a custom UnmarshalYAML here would not fire
+	// for rules entries, and a plain []string cannot tell the key absent from
+	// an explicit empty list.
+	DaclFlags *[]string `yaml:"dacl_flags"`
+
 	// encodedACL is ACL++SACL in wire form, encoded once when the spec is
 	// validated.
 	//
@@ -86,6 +102,13 @@ type RulePerms struct {
 	// re-parsing the SACL lines, and so a future caller (the privilege preflight)
 	// can ask what audit ACEs a rule carries without re-parsing Sacl itself.
 	saclACEs []nfs4acl.ACE
+
+	// aclACEs is ACL parsed into ACE structs, populated by validatePerms for
+	// the same reason saclACEs is: the dacl-mode apply path needs the parsed
+	// ACE list (the dacl attribute carries a structured ACE array, not
+	// attribute 12's wire bytes), and re-parsing the same handful of lines per
+	// object is the repetition encodedACL exists to avoid.
+	aclACEs []nfs4acl.ACE
 }
 
 // KeepDACL reports whether this is a DACL-keeping rule: sacl: is given and
@@ -110,6 +133,59 @@ func (p *RulePerms) PreserveSACL() bool {
 // empty Sacl means they said "no audit ACEs, on purpose."
 func (p *RulePerms) SaclSet() bool {
 	return p.Sacl != nil
+}
+
+// daclFlagNames maps the spec's dacl_flags: names to the NFSv4.1 aclflag4
+// bits (nfs4acl.ACL4Flag*). The names are the flags spelled the way RFC 8881
+// spells them, minus the ACL4_ prefix.
+var daclFlagNames = map[string]uint32{
+	"auto_inherit": nfs4acl.ACL4FlagAutoInherit,
+	"protected":    nfs4acl.ACL4FlagProtected,
+	"defaulted":    nfs4acl.ACL4FlagDefaulted,
+}
+
+// DACLFlags returns the dacl-mode control-flag word this rule names, and
+// whether it named one at all.
+//
+// set is the presence distinction the *[]string exists for: false means the
+// spec said nothing about the flags word and the caller should keep the
+// object's current one; true means the word is the operator's, `[]` included
+// (which yields 0: clear all three flags). Validation has already rejected
+// unknown names and duplicates for a spec built by Load, so the flags word is
+// a straight map of the listed names.
+func (p *RulePerms) DACLFlags() (flags uint32, set bool) {
+	if p.DaclFlags == nil {
+		return 0, false
+	}
+	for _, name := range *p.DaclFlags {
+		flags |= daclFlagNames[name]
+	}
+	return flags, true
+}
+
+// ACLACEs returns this rule's ALLOW/DENY ACEs (the acl: list), parsed. It is
+// the dacl-mode apply path's input: the dacl attribute carries a structured
+// ACE array, and the parsed slice is built once by validatePerms rather than
+// re-parsed per object.
+//
+// Like SaclACEs, it falls back to an on-demand parse when aclACEs was never
+// populated (a Spec built as a struct literal -- tests, and nothing stops
+// future code from doing the same -- has not been through validate()).
+// Returning nil there would read as "no ACEs configured" for a rule that
+// plainly configures some. Lines that fail to parse return nil, matching
+// SaclACEs's behavior; Load-built specs cannot reach that case.
+func (p *RulePerms) ACLACEs() []nfs4acl.ACE {
+	if p.aclACEs != nil {
+		return p.aclACEs
+	}
+	if len(p.ACL) == 0 {
+		return nil
+	}
+	aces, err := parseACELines(p.ACL)
+	if err != nil {
+		return nil
+	}
+	return aces
 }
 
 // SaclACEs returns this rule's audit ACEs, parsed. It exists so a caller
@@ -204,6 +280,21 @@ type SMBConfig struct {
 // source is used in error messages (e.g. a file path or "<generated>").
 // It shares all validation with Load.
 func Parse(data []byte, source string) (*Spec, error) {
+	// dacl_flags is validated at the node level before the typed decode, for
+	// one reason the typed decode cannot express: yaml.v3 answers a null
+	// (a bare `dacl_flags:` or an explicit `~`, and a null element) by setting
+	// the Go zero value -- nil pointer, empty string -- without an error, so
+	// both shapes would decode into "key absent" and "empty name" silently.
+	// Neither is a legal spelling: null is not a flag list, and no flag is
+	// named by the empty string. See rejectNullDaclFlags.
+	var root yaml.Node
+	if err := yaml.NewDecoder(strings.NewReader(string(data))).Decode(&root); err != nil {
+		return nil, fmt.Errorf("parse spec %s: %w", source, err)
+	}
+	if err := rejectNullDaclFlags(&root); err != nil {
+		return nil, fmt.Errorf("spec %s: %w", source, err)
+	}
+
 	var s Spec
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	dec.KnownFields(true)
@@ -214,6 +305,53 @@ func Parse(data []byte, source string) (*Spec, error) {
 		return nil, fmt.Errorf("spec %s: %w", source, err)
 	}
 	return &s, nil
+}
+
+// rejectNullDaclFlags walks the parsed YAML document and refuses every
+// dacl_flags: key whose value is null, or whose list carries a null element.
+// Only a sequence of non-null strings -- the empty list included -- is a legal
+// value. It walks every mapping, not just the shapes that hold rules today,
+// so a future nesting of the same key cannot reintroduce the hole.
+func rejectNullDaclFlags(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.DocumentNode:
+		for _, c := range n.Content {
+			if err := rejectNullDaclFlags(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, val := n.Content[i], n.Content[i+1]
+			if key.Value != "dacl_flags" {
+				if err := rejectNullDaclFlags(val); err != nil {
+					return err
+				}
+				continue
+			}
+			if val.Tag == "!!null" {
+				return fmt.Errorf("dacl_flags: a null value is not a flag list; omit the key to write each object's current flags word back, or write [] to clear the flags")
+			}
+			if val.Kind == yaml.SequenceNode {
+				for j, el := range val.Content {
+					if el.Tag == "!!null" {
+						return fmt.Errorf("dacl_flags: element %d is null; every element must name a flag (auto_inherit, protected, defaulted)", j+1)
+					}
+				}
+			}
+		}
+		return nil
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			if err := rejectNullDaclFlags(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 func Load(path string) (*Spec, error) {
@@ -302,6 +440,14 @@ func (s *Spec) validatePerms(label string, p *RulePerms) error {
 		fmt.Fprintf(os.Stderr, "NOTE: %s sets owner/group — use --set-owner to apply (requires root or CAP_CHOWN)\n", label)
 	}
 
+	// dacl_flags is a dacl-mode key: it names the flags word of the NFSv4.1
+	// dacl attribute, which the acl-attribute write cannot carry, so it is
+	// meaningless outside protocol nfsv4 (posix mode bits and SMB specs have
+	// no such word).
+	if p.DaclFlags != nil && s.Protocol != "nfsv4" {
+		return fmt.Errorf("%s: dacl_flags is only valid for protocol nfsv4", label)
+	}
+
 	switch s.Protocol {
 	case "posix":
 		if len(p.ACL) > 0 || len(p.DACL) > 0 {
@@ -341,6 +487,29 @@ func (s *Spec) validatePerms(label string, p *RulePerms) error {
 			aclACEs = append(aclACEs, ace)
 		}
 
+		// dacl_flags is presence-sensitive like sacl: (the key absent keeps the
+		// object's current flags word; `[]` is a deliberate clear), it needs an
+		// ACL to describe, and a name that is not one of the three RFC 8881
+		// aclflag4 bits is a typo that would otherwise silently write a flags
+		// word missing that bit -- so it is refused here, at load, with the
+		// same labels the errors above use. Duplicates are refused for the same
+		// reason: a repeated name is a spec mistake, not a stronger one.
+		if p.DaclFlags != nil {
+			if len(p.ACL) == 0 {
+				return fmt.Errorf("%s: dacl_flags requires acl: -- the flags word describes the ACL the rule writes", label)
+			}
+			seen := map[string]bool{}
+			for _, name := range *p.DaclFlags {
+				if _, ok := daclFlagNames[name]; !ok {
+					return fmt.Errorf("%s: unknown dacl_flags name %q (valid: auto_inherit, protected, defaulted)", label, name)
+				}
+				if seen[name] {
+					return fmt.Errorf("%s: duplicate dacl_flags name %q", label, name)
+				}
+				seen[name] = true
+			}
+		}
+
 		var saclACEs []nfs4acl.ACE
 		if p.Sacl != nil {
 			for j, line := range *p.Sacl {
@@ -361,6 +530,7 @@ func (s *Spec) validatePerms(label string, p *RulePerms) error {
 			}
 		}
 		p.saclACEs = saclACEs
+		p.aclACEs = aclACEs
 
 		// Encode once, here, where a failure is still a spec error reported
 		// before traversal rather than a per-object error 400,000 objects in.
@@ -611,6 +781,23 @@ func (s *Spec) OversizedACLRules() []OversizedACLRule {
 		check(fmt.Sprintf("rule[%d]", i), &s.Rules[i].RulePerms)
 	}
 	return out
+}
+
+// UsesDACLFlags reports whether any nfsv4 rule (default included) names a
+// dacl_flags: key at all, empty list included. internal/run consults it to
+// refuse such a spec in the default attribute mode: the flags word exists
+// only in the NFSv4.1 dacl attribute, so a spec that sets it is a dacl-mode
+// spec, whatever else it carries.
+func (s *Spec) UsesDACLFlags() bool {
+	if s.Default.DaclFlags != nil {
+		return true
+	}
+	for i := range s.Rules {
+		if s.Rules[i].DaclFlags != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // HasPathRules reports whether any rule uses match.path. Callers that would

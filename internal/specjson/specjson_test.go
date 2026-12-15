@@ -248,3 +248,61 @@ func readFile(p string) (string, error) {
 	b, err := os.ReadFile(p)
 	return string(b), err
 }
+
+// TestSpecJSONRoundTripsDACLFlags: dacl_flags is presence-sensitive in the
+// spec -- the key absent means "write back the flags value read just before
+// the write", an explicit empty list means "clear the flags word", and a list
+// sets the word -- so spec-JSON must carry all three apart. The JSON form is
+// the same three-valued shape sacl: uses: the key absent (or null), the key
+// present with an empty array, and the key present with names.
+func TestSpecJSONRoundTripsDACLFlags(t *testing.T) {
+	for name, y := range map[string]string{
+		"omitted": "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCy\"\n",
+		"empty":   "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCy\"\n  dacl_flags: []\n",
+		"set":     "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCy\"\n  dacl_flags: [protected, defaulted]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			orig, err := spec.Parse([]byte(y), name)
+			if err != nil {
+				t.Fatalf("spec: %v", err)
+			}
+			doc := FromSpec(orig)
+			js, err := doc.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := Parse(js)
+			if err != nil {
+				t.Fatalf("parse spec-JSON: %v\n%s", err, js)
+			}
+			// The JSON itself distinguishes the three shapes.
+			switch name {
+			case "omitted":
+				if parsed.Default.DaclFlags != nil {
+					t.Errorf("omitted key came back as %v", *parsed.Default.DaclFlags)
+				}
+				if bytes.Contains(js, []byte("dacl_flags")) {
+					t.Errorf("omitted key appears in the JSON:\n%s", js)
+				}
+			case "empty":
+				if parsed.Default.DaclFlags == nil || len(*parsed.Default.DaclFlags) != 0 {
+					t.Errorf("empty list came back as %v", parsed.Default.DaclFlags)
+				}
+				if !bytes.Contains(js, []byte("\"dacl_flags\": []")) {
+					t.Errorf("empty list not in the JSON as []:\n%s", js)
+				}
+			case "set":
+				if parsed.Default.DaclFlags == nil || !reflect.DeepEqual(*parsed.Default.DaclFlags, []string{"protected", "defaulted"}) {
+					t.Errorf("flags came back as %v", parsed.Default.DaclFlags)
+				}
+			}
+			back, err := ToSpec(parsed, name)
+			if err != nil {
+				t.Fatalf("spec-JSON to spec: %v", err)
+			}
+			if !reflect.DeepEqual(back.Default.DaclFlags, orig.Default.DaclFlags) {
+				t.Errorf("round trip: DaclFlags = %v, want %v", back.Default.DaclFlags, orig.Default.DaclFlags)
+			}
+		})
+	}
+}

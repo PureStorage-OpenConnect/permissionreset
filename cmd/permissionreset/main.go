@@ -146,6 +146,7 @@ type flags struct {
 	allowAudited       *bool
 	noInheritanceNote  *bool
 	partitions         *string
+	aclAttribute       *string
 	partitionOnly      *stringList
 	restoreFrom        *string
 	allowWritableRef   *bool
@@ -163,6 +164,7 @@ type buildSummaryOpts struct {
 	connections   int
 	usePfind      bool
 	oneFilesystem bool
+	aclAttribute  string
 	ckptPath      string
 	resume        bool
 	logPath       string
@@ -252,6 +254,7 @@ func registerFlags(fs *flag.FlagSet, errOut io.Writer) (*flag.FlagSet, *flags) {
 	allowHighIDs := cmdflags.RegisterAllowHighIDs(fs)
 	allowAudited := cmdflags.RegisterAllowAuditedDACLReset(fs)
 	noInheritanceNote := cmdflags.RegisterNoInheritanceNote(fs)
+	aclAttribute := cmdflags.RegisterACLAttribute(fs, daclTransportNeeds())
 	unsafeAllowNonPure := fs.Bool("unsafe-allow-non-pure-server", false, "")
 	supportBundle := fs.String("support-bundle", "", "collect a support bundle to PATH.tar.gz instead of running a repair; composes with --spec, --json-summary, --checkpoint and --log naming a previous run's artifacts")
 	noRedact := fs.Bool("no-redact", false, "do not hash principal and owner/group names in the collected support bundle")
@@ -344,6 +347,7 @@ func registerFlags(fs *flag.FlagSet, errOut io.Writer) (*flag.FlagSet, *flags) {
 	f.allowHighIDs = allowHighIDs
 	f.allowAudited = allowAudited
 	f.noInheritanceNote = noInheritanceNote
+	f.aclAttribute = aclAttribute
 	f.partitions = partitions
 	return fs, f
 }
@@ -368,6 +372,15 @@ func postProcessFlags(fs *flag.FlagSet, f *flags, out, errOut io.Writer) (*prefl
 	applyFlag := f.applyFlag
 	cpuProfile, memProfile, memProfileInterval := f.cpuProfile, f.memProfile, f.memProfileInterval
 	g := f.gate
+
+	// --nfs4-acl-attribute names one of two attributes; anything else is a
+	// typo and a usage error, not a run failure.
+	switch *f.aclAttribute {
+	case "acl", "dacl":
+	default:
+		fmt.Fprintf(errOut, "ERROR: --nfs4-acl-attribute must be acl or dacl (got %q)\n", *f.aclAttribute)
+		return nil, 2
+	}
 
 	excludes := *f.excludes
 
@@ -699,6 +712,7 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		connections:   *connections,
 		usePfind:      *usePfindFlag,
 		oneFilesystem: *oneFilesystem,
+		aclAttribute:  *f.aclAttribute,
 		ckptPath:      *ckptPath,
 		resume:        *resume,
 		logPath:       *logPath,
@@ -861,6 +875,9 @@ func buildSummary(res runpkg.Result, exitCode int, opts buildSummaryOpts) (*summ
 			SetOwner:       opts.setOwner,
 			Pfind:          opts.usePfind,
 			OneFilesystem:  opts.oneFilesystem,
+			// Recorded only when the run left the default: an acl-mode summary
+			// stays byte-identical to the ones every earlier release wrote.
+			ACLAttribute:   aclAttributeKey(opts.aclAttribute),
 			Exclude:        res.Excludes,
 			CheckpointPath: opts.ckptPath,
 			Resume:         opts.resume,
@@ -951,6 +968,16 @@ func buildSummary(res runpkg.Result, exitCode int, opts buildSummaryOpts) (*summ
 	return sum, exitCode
 }
 
+// aclAttributeKey maps the typed flag value to what a summary records: only a
+// dacl-mode run records the attribute, so acl-mode output stays byte-identical
+// to what every earlier release wrote.
+func aclAttributeKey(v string) string {
+	if v == "dacl" {
+		return "dacl"
+	}
+	return ""
+}
+
 // buildConfig assembles the tuning parameters, prints the plan block, and
 // builds the runpkg.Config that internal/run will execute. Signal handling
 // stays a caller concern; this function only prepares what the run needs.
@@ -1028,13 +1055,17 @@ func buildConfig(target string, s *spec.Spec, excludes []string, explicit map[st
 		AllowHighIDs:               *f.allowHighIDs,
 		AllowAuditedDACLReset:      *f.allowAudited,
 		NoInheritanceNote:          *f.noInheritanceNote,
-		CheckpointPath:             *f.ckptPath,
-		Resume:                     *f.resume,
-		Exclude:                    excludes,
-		Version:                    version,
-		Log:                        logOut,
-		Evidence:                   sink,
-		ErrOut:                     errOut,
+		// "" or "acl" both mean the default attribute; only "dacl" changes the
+		// run. internal/run refuses anything else, so pass the typed value
+		// through and let one place own the mode.
+		ACLAttribute:   *f.aclAttribute,
+		CheckpointPath: *f.ckptPath,
+		Resume:         *f.resume,
+		Exclude:        excludes,
+		Version:        version,
+		Log:            logOut,
+		Evidence:       sink,
+		ErrOut:         errOut,
 	}
 
 	return &buildConfigResult{
@@ -1443,6 +1474,9 @@ func evidenceOptions(f *flags, errOut io.Writer) (*evidence.Options, error) {
 	return &evidence.Options{
 		Dir: dir, Profile: profile,
 		ShardBytes: int64(*f.evidenceShardMB) << 20, Compress: *f.evidenceGzip,
+		// Recorded only for dacl mode, so an acl run's manifest stays
+		// byte-identical (evidence.Options.ACLAttribute).
+		ACLAttribute: aclAttributeKey(*f.aclAttribute),
 	}, nil
 }
 

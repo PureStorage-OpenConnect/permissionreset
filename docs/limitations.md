@@ -9,6 +9,38 @@ Operator-facing limitations for field deployment are in [field-preview/known-lim
 - `--pfind` keeps two-phase walk (external enumerator cannot be fused with the fix).
 - `--compare`/`--validate` use structural ACL comparison with case-insensitive identity normalization; raw byte differences from idmapd domain casing no longer cause false mismatches.
 - Audit ACEs (SACL) need `--sacl`, on FlashArray and on FlashBlade multiprotocol file systems. A DACL-keeping rule (`sacl:` with no `acl:`) reads each object and writes it back with its own DACL bytes and the spec's SACL. On the kernel transport the read and the write are separate calls, so a DACL change in between is lost; a conditional `VERIFY(change)` write on userspace is designed but not built (and userspace refuses FlashArray today). DACL-keeping directories cannot use the fused `ReadDirSetACL` write, and files are read in batches only on userspace. Without `--sacl`, an `acl:` spec is refused when the target root carries audit ACEs; audit ACEs below a clean root are deleted unless `--compare` is on. Full list: [spec-guide.md](spec-guide.md#limits).
+- `--nfs4-acl-attribute=dacl` writes the NFSv4.1 dacl attribute (attribute 58) instead of the acl
+  attribute (12), through the userspace transport only; the kernel NFS client cannot write it, and
+  FlashArray does not offer the attribute, so a FlashArray userspace connection is refused. There is
+  no fallback to the acl attribute: a server that does not offer the dacl attribute is refused with
+  zero writes sent. The mode writes only the DACL: `--sacl` and any `sacl:` rule (a `sacl:`-only
+  rule included) are refused. A dacl write removes the object's audit ACEs (the SACL and its
+  control bits) on FlashBlade, so dacl mode refuses any object that carries audit ACEs: before
+  each write it reads the object's acl attribute once (attribute 12, the only read that reports
+  audit entries) and a refusal is counted as an error with a reason naming the count. Bit 12's
+  presence proves only that the attribute exists, not that the run's identity reads it unfiltered —
+  a filtered read can come back without the audit entries — so a real (non-dry-run) dacl apply
+  first proves the array's audit bypass on a disposable probe, before any live read or write; a
+  dry run runs no proof. The check is
+  one read before each write and is not atomic — an audit ACE added between the read and the write
+  is still lost. Objects without audit entries are written normally. A run whose server cannot
+  report the acl attribute is refused whole, before any write. The folded directory
+  write (`ReadDirSetACL`) and the batched acl-attribute read are disabled in this mode; every
+  object, directories included, goes through one SETATTR of the dacl attribute. `--validate` is not
+  supported with dacl mode in this release. `--restore-from` refuses it (a restore writes raw acl
+  attribute bytes). Checkpoints and partition state bind the attribute, so a run cannot resume
+  across a change of `--nfs4-acl-attribute`. `--nfs4-acl-attribute` selects the wire attribute only: NFS rules still put their ACEs under `acl:`, and `dacl_flags:` sets the whole ACL control word, not per-ACE flags. dacl mode requires `--one-filesystem`: attribute
+  support is reported per filesystem and is checked once, on the target root, so a run that could
+  cross onto another filesystem would find a missing attribute out per object. An omitted
+  `dacl_flags:` writes back the flags value read just before the write, so a concurrent change to
+  the flags word by another client in between is overwritten; this is the same single-writer
+  assumption `--compare` makes. dacl mode runs only the audit-bypass proof of the preflight, not its spec-ACL write probe: that probe would write the spec ACL through attribute 12, which is the write dacl mode exists to replace, so a rule the server rejects is reported per object, after earlier objects may have been written. dacl mode checks attribute support once, on the target root, before it changes anything there; if the server does not advertise it, no SETATTR is sent for that run or partition, and the tool never falls back to the acl attribute. A server can advertise the attribute and still reject one write; earlier writes are not rolled back, so the mode is not all-or-nothing across objects or partitions. A rule's `acl:` replaces the object's whole ACE list, inherited entries included; keeping the control flags does not keep inherited entries.
+  Whether a later change to a parent folder reaches an object written this way was unverified when
+  this mode shipped; one lab test has since addressed it. The flags word is what is written,
+  exactly as the rule names it. In that one lab test on FlashBlade, a later change to a parent
+  folder's ACL made over SMB reached a child the mode had written with the `auto_inherit` flag,
+  while a sibling the mode had written protected did not follow. Read that as one observation of
+  the mode keeping the inheritance link when `auto_inherit` is set, not as a guarantee.
 - Symlink TOCTOU: trusted-tree model — target namespace assumed stable during run. A regular file can still be swapped for a symlink between the walker's `Lstat` and the apply worker's `Chmod`/`setxattr` (see [RISKS.md](../RISKS.md) item 4). Recommend a FlashBlade snapshot (instantaneous, free) before any run where concurrent filesystem modification is expected.
 - ACL size: FlashArray refuses an NFSv4.1 ACL write carrying more than 128 ACEs by default, with `NFS4ERR_INVAL`. An array setting can raise that limit, and Pure support can change it; FlashBlade accepts more (up to 1820). The tool does not refuse a spec whose ACL exceeds the limit, because FlashBlade accepts it. A dry run and `--validate` print one `WARNING` per rule whose ACL to write carries more than 128 ACEs, naming the rule and its ACE count and saying Pure support can raise the array limit; exactly 128 does not warn. On a real apply the array's refusal is reported as a clear error naming the path, the ACE count and the same advice, with the original error preserved underneath. A rule that keeps each object's DACL (`sacl:` with no `acl:`) writes the object's own DACL too, which cannot be counted at spec time: the warned count covers only the rule's own ACEs, so it is a lower bound — a dry run does not read the objects to count what the write will also carry — and the apply-time error mapping is what reports it if the combined ACL is refused. `--restore-from` warns nothing on a dry run (it reads a snapshot, not the spec's targets), but a real restore write the array refuses for size is mapped the same way. In a partitioned run the warning prints once per rule, not once per partition job.
 - `--max-ops-per-compound` on the userspace transport is accepted and validated but only partially enforced — apply uses fixed two/three-operation COMPOUNDs, validate batches 4×(PUTFH+GETATTR). The flag does not yet cap the validate batch size.

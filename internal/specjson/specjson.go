@@ -50,17 +50,19 @@ type Match struct {
 	Path string `json:"path,omitempty"`
 }
 
-// Perms is what a rule (or the default) sets. Sacl is three-valued, as in
-// YAML: nil (JSON null or absent) is no sacl: key, a pointer to an empty slice is
-// sacl: [], and a list sets the audit ACEs. ACL and DACL do not distinguish an
-// empty list from an absent one.
+// Perms is what a rule (or the default) sets. Sacl and DaclFlags are
+// three-valued, as in YAML: nil (JSON null or absent) is no key, a pointer to
+// an empty slice is the explicit empty list (sacl: [] / dacl_flags: []), and
+// a list sets the audit ACEs / the dacl attribute's flags word. ACL and DACL
+// do not distinguish an empty list from an absent one.
 type Perms struct {
-	Mode  string    `json:"mode"`
-	ACL   []string  `json:"acl"`
-	DACL  []string  `json:"dacl"`
-	Owner string    `json:"owner"`
-	Group string    `json:"group"`
-	Sacl  *[]string `json:"sacl"`
+	Mode      string    `json:"mode"`
+	ACL       []string  `json:"acl"`
+	DACL      []string  `json:"dacl"`
+	Owner     string    `json:"owner"`
+	Group     string    `json:"group"`
+	Sacl      *[]string `json:"sacl"`
+	DaclFlags *[]string `json:"dacl_flags,omitempty"`
 }
 
 // SMB is the spec's smb: block, which the loader parses and does not yet run.
@@ -103,6 +105,10 @@ func fromPerms(p *spec.RulePerms) Perms {
 	if p.Sacl != nil {
 		l := nonNil(*p.Sacl)
 		out.Sacl = &l
+	}
+	if p.DaclFlags != nil {
+		l := nonNil(*p.DaclFlags)
+		out.DaclFlags = &l
 	}
 	return out
 }
@@ -240,6 +246,13 @@ func permsNode(p *Perms, match *yaml.Node) *yaml.Node {
 			add(n, "sacl", &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle})
 		} else {
 			add(n, "sacl", seq(*p.Sacl))
+		}
+	}
+	if p.DaclFlags != nil {
+		if len(*p.DaclFlags) == 0 {
+			add(n, "dacl_flags", &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle})
+		} else {
+			add(n, "dacl_flags", seq(*p.DaclFlags))
 		}
 	}
 	return n

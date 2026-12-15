@@ -206,7 +206,7 @@ It does **not** gate phases 1-3. A rejection affects only this subdirectory — 
 
 ---
 
-## Modifications: four, all marked inline
+## Modifications: five, all marked inline
 
 Apache-2.0 section 4(b) requires stating that files were modified. Both `.x` files and
 `types.go` carry a `MODIFIED BY EVERPURE` header, and every change below is marked at
@@ -235,6 +235,22 @@ Marked `TLS INJECTION POINT 2 of 2`. The marker string is exactly
 `TLS INJECTION POINT` so that `grep -rn "TLS INJECTION POINT" internal/nfs41/` finds
 the complete set. Point 1 of 2 is the `Dialer` seam in `rpc.go` and lands with that
 file; until then this grep returns only point 2.
+
+**2b. `FATTR4_DACL = 58` — `nfs4.x` and `xdr_generated.go` (hand-applied to both)**
+
+From **RFC 5661 section 5.2** (attribute numbering) and **RFC 8881 section 6.2.2**
+(the `nfsacl41` value form: `aclflag4` followed by the same ACE array `FATTR4_ACL`
+carries). Upstream stops the recommended-attribute constants at 55, so 58 is absent.
+
+This is the **one modification made to `xdr_generated.go` as well as to the `.x`**.
+goxdr was not reachable in the offline environment the change was made in, so the
+`const FATTR4_DACL = 58` line was written into the generated file by hand, in the
+exact form goxdr emits for this block (`const NAME = n`, in `.x` declaration order,
+after `FATTR4_MOUNTED_ON_FILEID`). A later `make regen-xdr` that can reach the
+module must reproduce it byte-for-byte from the marked `.x` block and leave the
+tree clean; if it does not, the `.x` and the hand-applied line disagree and the
+`.x` is the one to trust. No `FATTR4_SACL` (59) was added: the client never writes
+a SACL through attribute 59.
 
 ### Removed
 

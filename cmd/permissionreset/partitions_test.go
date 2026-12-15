@@ -365,3 +365,39 @@ func TestACLWarningPartitionsOncePerInvocation(t *testing.T) {
 		t.Errorf("warning printed %d times across %d jobs, want exactly once per invocation\n%s", n, len(cfgs), jobOut.String())
 	}
 }
+
+// TestPartitionedDACLGuardRefusesBeforeStateCreated: the dacl-mode guards run
+// before Execute creates anything -- no state directory, no attempt files, no
+// checkpoints. (This refusal is the kernel-transport case; the rest of the
+// guard set is shared with Run and pinned there.)
+func TestPartitionedDACLGuardRefusesBeforeStateCreated(t *testing.T) {
+	requireKernelTransport(t)
+	_, manifest := partitionFixture(t)
+	dir := filepath.Dir(manifest)
+	specPath := filepath.Join(dir, "dacl.yaml")
+	daclSpec := "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::OWNER@:rwaDxtTnNcCy\"\n"
+	if err := os.WriteFile(specPath, []byte(daclSpec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daclManifest := filepath.Join(dir, "dacl-m.yaml")
+	if err := os.WriteFile(daclManifest, []byte(strings.Replace(string(body), "spec: spec.yaml", "spec: dacl.yaml", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	if code := runWithFlagSet([]string{"--partitions", daclManifest, "--apply", "--workers=2", "--quiet",
+		"--nfs4-acl-attribute=dacl"}, &out, &errOut); code != 1 {
+		t.Fatalf("exit = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "the kernel NFS client cannot write the NFSv4.1 dacl attribute") {
+		t.Errorf("unexpected refusal:\n%s", errOut.String())
+	}
+	// The state directory -- and everything else Execute would have created --
+	// must not exist.
+	if _, err := os.Stat(filepath.Join(dir, "state")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state directory exists after the refusal: %v", err)
+	}
+}

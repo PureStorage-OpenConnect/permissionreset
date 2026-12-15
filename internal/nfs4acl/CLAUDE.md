@@ -82,3 +82,18 @@ per ACE:
 
 All offline, no mounts needed. Cover parsing, encoding round-trips, padding edge cases,
 case-insensitive who comparison, 64-ACE stress test, and the group-flag normalization gap.
+
+## The NFSv4.1 dacl attribute (stage 1)
+
+- `dacl.go` holds the typed value for FATTR4_DACL (RFC 8881 attribute 58):
+  `DACL{Flags uint32; ACEs []ACE}` — an `aclflag4` word, then the same ACE
+  array attribute 12 carries. Flag constants `ACL4FlagAutoInherit` (0x1),
+  `ACL4FlagProtected` (0x2), `ACL4FlagDefaulted` (0x4).
+- `EncodeDACL` reuses `EncodeChecked`'s limits (MaxACEs, MaxWhoLen);
+  `DecodeDACL` reuses `DecodeACL`'s guards (checkACECount, truncation) after
+  its own flags-word length check. Unknown flag bits are preserved, never
+  rejected.
+- `DACLEqual(a, b, resolver)` compares the flags word exactly — no masking —
+  then the ordered ACEs via `ACEsEqualIdent`, so the `I` (INHERITED_ACE) flag
+  difference is a difference.
+- `Encode`/`Decode`/`ParseACLSpec` (attribute 12) are untouched by this stage.

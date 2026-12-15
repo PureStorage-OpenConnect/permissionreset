@@ -48,7 +48,11 @@ type Options struct {
 	// skipped on one filesystem boundary, and continuing on another would trust
 	// skips made under different rules.
 	OneFilesystem bool
-	ToolVersion   string
+	// ACLAttribute is the run's --nfs4-acl-attribute: "" or "acl" for the
+	// default, "dacl" for dacl mode. It is recorded in the state and a --resume
+	// whose value differs is refused, for the same reason OneFilesystem is.
+	ACLAttribute string
+	ToolVersion  string
 	// Identities is CheckIdentity's result, or nil on the userspace transport.
 	Identities map[string]Identity
 	Out        io.Writer
@@ -82,6 +86,11 @@ type Report struct {
 	// EvidenceComplete is true when evidence is on and every partition's
 	// final attempt closed its evidence complete.
 	EvidenceComplete bool `json:"evidence_complete"`
+	// ACLAttribute records the run's --nfs4-acl-attribute under the one
+	// encoding used everywhere: "dacl" for a dacl-mode run, absent (omitempty)
+	// for the acl attribute, matching the state file and the per-attempt
+	// summaries.
+	ACLAttribute string `json:"acl_attribute,omitempty"`
 	// IncompleteEvidenceAttempts counts attempts, final or superseded, whose
 	// evidence closed incomplete. Superseded ones are kept: they are the record
 	// of what those attempts changed.
@@ -113,7 +122,7 @@ func Execute(ctx context.Context, p *Plan, o Options, runOne RunFunc) (*Report, 
 
 	var st *State
 	if o.Mode == ModeDryRun {
-		st = newState(p, o.Mode, o.OneFilesystem, o.ToolVersion, o.Identities)
+		st = newState(p, o.Mode, o.OneFilesystem, o.ToolVersion, o.Identities, o.ACLAttribute)
 	} else {
 		if err := os.MkdirAll(p.StateDir, 0o755); err != nil {
 			return nil, err
@@ -213,7 +222,7 @@ func openState(p *Plan, o Options) (*State, error) {
 		if o.Resume {
 			return nil, fmt.Errorf("--resume: no %s; nothing to resume", statePath)
 		}
-		return newState(p, o.Mode, o.OneFilesystem, o.ToolVersion, o.Identities), nil
+		return newState(p, o.Mode, o.OneFilesystem, o.ToolVersion, o.Identities, o.ACLAttribute), nil
 	}
 	if !o.Resume {
 		return nil, fmt.Errorf("%s already records a partitioned run; pass --resume to continue it, or give the manifest a new state_dir", statePath)
@@ -224,6 +233,12 @@ func openState(p *Plan, o Options) (*State, error) {
 			statePath, prev.ManifestDigest, p.Digest)
 	case prev.Mode != o.Mode:
 		return nil, fmt.Errorf("%s records a %s run; it cannot be resumed as %s", statePath, prev.Mode, o.Mode)
+	case aclAttributeOf(prev) != aclAttributeOfOptions(o):
+		// A state written before acl_attribute existed decodes as "": that is
+		// the legacy meaning (the acl attribute), so such a state still resumes
+		// with the default and is refused with dacl.
+		return nil, fmt.Errorf("%s was written with --nfs4-acl-attribute=%s; it cannot be resumed with --nfs4-acl-attribute=%s: the partitions recorded complete were written through a different ACL attribute, so give the manifest a new state_dir",
+			statePath, aclAttributeOf(prev), aclAttributeOfOptions(o))
 	case prev.OneFilesystem != o.OneFilesystem:
 		// A state file written before this field existed decodes as false: that
 		// is the legacy meaning (the flag off), so such a state still resumes
@@ -254,6 +269,23 @@ func openState(p *Plan, o Options) (*State, error) {
 		}
 	}
 	return prev, nil
+}
+
+// aclAttributeOf normalizes a state file's recorded attribute: empty means
+// the default (the acl attribute), which is what a legacy state decodes to.
+func aclAttributeOf(s *State) string {
+	if s.ACLAttribute == "dacl" {
+		return "dacl"
+	}
+	return "acl"
+}
+
+// aclAttributeOfOptions normalizes the run's requested attribute the same way.
+func aclAttributeOfOptions(o Options) string {
+	if o.ACLAttribute == "dacl" {
+		return "dacl"
+	}
+	return "acl"
 }
 
 func attemptPaths(p *Plan, mode, name string, n int) AttemptPaths {
@@ -340,6 +372,7 @@ func aggregate(p *Plan, st *State, mode string) *Report {
 	rep := &Report{
 		Mode: mode, ManifestPath: p.Path, ManifestDigest: p.Digest, Root: p.Root,
 		Partitions: st.Partitions, Complete: true, EvidenceComplete: p.Evidence && mode != ModeDryRun,
+		ACLAttribute: st.ACLAttribute,
 	}
 	if mode != ModeDryRun {
 		rep.StateDir = p.StateDir

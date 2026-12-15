@@ -115,15 +115,19 @@ type Spec struct {
 // values, not what was typed: --workers unset on a FlashBlade userspace run
 // records 1024, because 1024 is what ran.
 type Opts struct {
-	Workers        int      `json:"workers"`
-	BatchSize      int      `json:"batch_size"`
-	Connections    int      `json:"connections,omitempty"`
-	WorkersDefault bool     `json:"workers_defaulted"`
-	DryRun         bool     `json:"dry_run"`
-	Compare        bool     `json:"compare"`
-	SetOwner       bool     `json:"set_owner"`
-	Pfind          bool     `json:"pfind"`
-	OneFilesystem  bool     `json:"one_filesystem"`
+	Workers        int  `json:"workers"`
+	BatchSize      int  `json:"batch_size"`
+	Connections    int  `json:"connections,omitempty"`
+	WorkersDefault bool `json:"workers_defaulted"`
+	DryRun         bool `json:"dry_run"`
+	Compare        bool `json:"compare"`
+	SetOwner       bool `json:"set_owner"`
+	Pfind          bool `json:"pfind"`
+	OneFilesystem  bool `json:"one_filesystem"`
+	// ACLAttribute is recorded only when the run left the default: "dacl" for
+	// a dacl-mode run, absent otherwise, so an acl-mode summary stays
+	// byte-identical to what earlier releases wrote.
+	ACLAttribute   string   `json:"acl_attribute,omitempty"`
 	Exclude        []string `json:"exclude,omitempty"`
 	CheckpointPath string   `json:"checkpoint_path,omitempty"`
 	Resume         bool     `json:"resume"`

@@ -12,6 +12,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- dacl mode (`--nfs4-acl-attribute=dacl`) no longer writes an object that carries audit ACEs. A
+  write through the NFSv4.1 dacl attribute removes the object's audit ACEs (the SACL and its
+  control bits) on FlashBlade, and the mode read nothing before writing, so an audited object was
+  silently stripped. Now every object is read once through the acl attribute (attribute 12, the
+  only read that reports audit entries) before its dacl write, and one carrying audit entries is
+  refused with a clear reason and counted as an error; objects without audit entries are written
+  normally. The check is one read before each write and is not atomic: an audit ACE added between
+  the read and the write is still lost. A run whose server cannot report the acl attribute is
+  refused whole, before any write. Because bit 12's presence proves only that the attribute
+  exists, not that the run's identity reads it unfiltered (a filtered read can come back without
+  the audit entries, which would pass the check and then lose them), a real (non-dry-run) dacl
+  apply now runs the audit-bypass proof on a disposable probe before any live read or write; a
+  dry run runs no proof. `--compare` still skips an already-equal object without the
+  read, and a dry run still reads nothing.
+
+### Changed
+
+- dacl mode's inheritance wording no longer says propagation is unverified: in one lab test on
+  FlashBlade, a later change to a parent folder's ACL made over SMB reached a child the mode had
+  written with the `auto_inherit` flag, while a sibling the mode had written protected did not
+  follow. The docs (and the run's NOTE) state this as one observation of the mode keeping the
+  inheritance link when `auto_inherit` is set, not as a guarantee; the flags word is still what is
+  written, exactly as the rule names it. FlashArray remains unsupported in dacl mode.
+
 - NFS ACL decode and encode now refuse a malformed or oversize ACL with a clear error instead of
   allocating from it. A count in the ACL header that the bytes cannot hold (each ACE needs at least
   16 bytes) or that exceeds 4096 ACEs, and a `who` field over 1024 bytes, are refused by
@@ -37,6 +61,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (partitioned runs are not separately tested). Offline kill-simulation test; not hardware-qualified (`docs/evidence.md`).
 
 ### Added
+
+- `--nfs4-acl-attribute=acl|dacl` (default `acl`) selects which NFSv4 attribute an `nfsv4` apply
+  writes. The default writes the acl attribute (attribute 12) exactly as every earlier release did;
+  `dacl` writes the NFSv4.1 dacl attribute (attribute 58) with its control flags, set per rule by
+  the spec's `dacl_flags:` key (an omitted key keeps each object's current flags). dacl mode needs
+  `--transport=userspace` and a server that offers the attribute (FlashBlade); the kernel transport,
+  FlashArray, `--sacl` or any `sacl:` rule, `--validate` and `--restore-from` are each refused, and
+  a server without the attribute is refused with zero writes sent -- the tool never falls back to
+  the acl attribute. Checkpoints, partition state, the evidence manifest and the JSON summary bind
+  or record the attribute; an acl-mode run's outputs are byte-identical to earlier releases'.
+  `docs/spec-guide.md` documents the mode and `dacl_flags`; `docs/limitations.md` records what it
+  does not claim (inheritance propagation is unconfirmed).
 
 - A normal `--apply` on an `nfsv4` spec now prints one NOTE before its first object write, after
   every guard that can refuse the run: an ACL written over NFS cannot keep the Windows inheritance

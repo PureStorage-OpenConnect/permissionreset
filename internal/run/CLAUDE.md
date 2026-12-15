@@ -209,6 +209,37 @@ is set, so existing checkpoints stay valid.
   reads run.go source and asserts that apply call sites pass `.Ref()` not
   `transport.Ref{Path: e.Path}`. Update the regex if loop variables are renamed.
 
+## dacl mode (`--nfs4-acl-attribute=dacl`)
+
+`Config.ACLAttribute` ("" / "acl" = default, "dacl") selects the attribute family. In dacl mode every
+guard runs before the transport opens, on dry runs and `--validate` too: non-nfsv4 spec, kernel
+transport, `--sacl` or any `sacl:` rule, DACL-keeping rules, `--validate`, missing
+`--one-filesystem` (attribute support is per filesystem and is checked once, on the target root),
+and `--evidence-profile=detailed` (the before-state is not recorded from the dacl attribute) — all
+inside `CheckDACLMode`, which `--partitions` also calls before any state exists — and, outside
+dacl mode, a spec naming `dacl_flags` — "dacl_flags needs --nfs4-acl-attribute=dacl". After the
+userspace client connects, `SupportsDACL` is proved before any read or write; a server without the
+attribute (or a FlashArray connection, refused even under the unsafe override via
+`nfs41.Config.RefuseFlashArray`) is refused with zero writes and no attribute-12 fallback, and so is
+a server whose `SupportsACLRead` (attribute 12, the read that reports audit ACEs) comes back false:
+a dacl write removes audit ACEs on FlashBlade, so a run that could not check for them is refused
+whole. The folded
+directory write (`popts.DirACL`), the batched acl read (`useACLBatch`) and the detailed-evidence
+read (`detailedRead`) are all disabled in dacl mode, so every object reaches
+`apply.ProcessPath` with `Options.DACLMode` set; on a real (non-dry-run) apply the run executes
+only `proveAuditBypass` of the preflight, not the full `runPreflight`: the per-object audit check
+reads attribute 12, and bit 12 proves the attribute exists, not that this identity's read is
+unfiltered, so the bypass is proven on a disposable probe before any live read or write — while
+the full preflight is skipped because its probe would write the spec ACL through attribute 12, the
+very write dacl mode replaces (a dry run runs neither; the per-object audit check lives in
+`applyNFSv4DACL` itself). The apply NOTE has a
+dacl variant (`applyDACLInheritanceNote`), same once-per-invocation flag and same silencers; it
+states the one lab observation (a parent change over SMB reached an auto_inherit child) and calls
+it that, not a guarantee. A dacl resume never offers the
+pre-binding-v2 legacy hash, so a legacy acl-attribute checkpoint is refused. Checkpoints hash the
+attribute via `checkpoint.RunHashMode` (acl mode = legacy bytes); partition state records
+`acl_attribute`.
+
 ## Test seams
 
 - `closeTransport` / `closeCheckpoint` — package-level vars replaced by tests

@@ -1983,6 +1983,7 @@ func TestEveryFlagIsClassified(t *testing.T) {
 		"allow-high-ids":           true,
 		"allow-audited-dacl-reset": true,
 		"no-inheritance-note":      true,
+		"nfs4-acl-attribute":       true,
 		"partitions":               true,
 		"partition":                true,
 		// transport is value-gated, not presence-gated: the flag is portable,
