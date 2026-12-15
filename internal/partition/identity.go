@@ -42,7 +42,7 @@ func CheckIdentity(p *Plan, oneFilesystem bool) (map[string]Identity, error) {
 		if !fi.IsDir() {
 			return nil, fmt.Errorf("partition %q: %s is not a directory", j.Name, j.Root)
 		}
-		dev, ino, ok := fileID(fi)
+		dev, ino, ok := fileID(j.Root, fi)
 		if !ok {
 			return nil, fmt.Errorf("partition %q: no device/inode for %s", j.Name, j.Root)
 		}

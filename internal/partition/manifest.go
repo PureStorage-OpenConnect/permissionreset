@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -131,10 +132,17 @@ func (p *Plan) resolve() error {
 	if m.Version != manifestVersion {
 		return fmt.Errorf("version: want %d, got %d", manifestVersion, m.Version)
 	}
-	if m.Root == "" || !filepath.IsAbs(m.Root) {
+	// The manifest root and every partition path are server-side paths, which
+	// are slash-separated on every client OS; host path functions would
+	// rewrite them to backslash paths on a Windows client and the walk would
+	// never match them. They are therefore cleaned and joined with the `path`
+	// package. The manifest file's own directory, the spec path, the state
+	// dir, evidence and log paths below stay host paths: they live on the
+	// client.
+	if m.Root == "" || !path.IsAbs(m.Root) {
 		return fmt.Errorf("root: must be an absolute path, got %q", m.Root)
 	}
-	p.Root = filepath.Clean(m.Root)
+	p.Root = path.Clean(m.Root)
 	if p.Root == "/" {
 		return errors.New("root: may not be /")
 	}
@@ -199,7 +207,7 @@ func (p *Plan) resolve() error {
 		// residual prunes its ancestor (or it) as an exclusion before the
 		// handoff, and the partition itself would repair what the operator
 		// excluded.
-		full := filepath.Join(p.Root, rel)
+		full := path.Join(p.Root, rel)
 		if excluder.MatchOrUnder(full) {
 			return fmt.Errorf("%s.path: %s is excluded (by the spec or manifest exclude list) or sits under an excluded directory", label, rel)
 		}
@@ -227,10 +235,10 @@ func cleanRel(s string) (string, error) {
 	switch {
 	case s == "":
 		return "", errors.New("required")
-	case filepath.IsAbs(s):
+	case path.IsAbs(s):
 		return "", fmt.Errorf("%q must be relative to root", s)
-	case filepath.Clean(s) != s:
-		return "", fmt.Errorf("%q is not clean (want %q)", s, filepath.Clean(s))
+	case path.Clean(s) != s:
+		return "", fmt.Errorf("%q is not clean (want %q)", s, path.Clean(s))
 	case s == "." || s == ".." || strings.HasPrefix(s, "../"):
 		return "", fmt.Errorf("%q must name a directory strictly under root", s)
 	case strings.ContainsAny(s, `*?[]\`):

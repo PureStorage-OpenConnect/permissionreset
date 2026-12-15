@@ -21,8 +21,11 @@ the orchestration.
   top of `Run` before any transport or write. On the restricted platform
   (`restrictedPlatform`, true on Windows: `run_platform_windows.go` /
   `run_platform_other.go`) it refuses what would misbehave at runtime: `--pfind`
-  and the local walkers, and non-empty `Config.Handoff` (partitioned runs).
-  Exclude patterns are NOT refused: the matcher (internal/spec) uses slash-path
+  and the local walkers.
+  Partitioned runs (`Config.Handoff`) are NOT refused: the partition state
+  directory is locked with `LockFileEx` on Windows (`internal/partition`), and
+  every handoff path is a slash path (below). Exclude patterns are NOT refused
+  either: the matcher (internal/spec) uses slash-path
   semantics on every platform, so they match the server's slash paths correctly
   everywhere. `Config.Evidence` is not refused either: the evidence writer's
   directory flush is implemented for Windows (`internal/fsync`). The
@@ -204,7 +207,10 @@ and appends `before=<ACL>`, but hands `CachedACL` to the apply only for rules th
 `Config.Handoff` (absolute dirs another partition owns) is compiled by `newHandoff` (`handoff.go`)
 into an exact-path set consulted first in both `countingExclude` predicates: a hit prunes the dir,
 writes `HANDOFF:` to evidence and lands in `Result.HandedOff`, never in `Stats.Excluded`. Refused
-with `--pfind`. `Config.ExcludeRoot` anchors slash excludes (default `Root`). Both enter the
+with `--pfind`. The handoffs and `Root` are server-side slash paths: `newHandoff` cleans them with
+the `path` package and checks strict slash-prefix descent (`p == root || strings.HasPrefix(p,
+root+"/")`), so a sibling whose name extends the root's is refused and the semantics are identical
+on every client OS. `Config.ExcludeRoot` anchors slash excludes (default `Root`). Both enter the
 checkpoint binding via `handoffSet.binding`, which returns the exclude list unchanged when neither
 is set, so existing checkpoints stay valid.
 

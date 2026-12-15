@@ -8,8 +8,9 @@ import (
 )
 
 // PlatformSupported reports whether partitioned runs work on this platform.
-// Unix is where they do; the !unix twin refuses the driver before any state is
-// created.
+// Unix is where they do; Windows locks the state directory with LockFileEx
+// (lock_windows.go), and any other platform refuses the driver before any
+// state is created (lock_unsupported.go).
 func PlatformSupported() error { return nil }
 
 // flockExclusive takes an exclusive, non-blocking advisory lock on f.

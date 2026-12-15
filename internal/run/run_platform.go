@@ -11,6 +11,12 @@ import "fmt"
 // that gets Windows path semantics. It is a pure function of cfg and the
 // platform constant, so the refusals are unit-testable everywhere.
 //
+// Partitioned runs (--partitions, Config.Handoff) are NOT refused: the
+// partition state directory is locked with LockFileEx on Windows
+// (internal/partition's lock_windows.go), and every server path the handoff
+// and manifest carry is a slash path, matched with the same `path` semantics
+// as the exclude matcher.
+//
 // Each refusal mirrors a seam that already reports the same need lazily and
 // incompletely: the local walkers return errLocalStat only once the walk is
 // underway. Exclude patterns are NOT refused: they match server paths, which
@@ -20,11 +26,8 @@ func platformRefusals(cfg Config, restricted bool) error {
 	if !restricted {
 		return nil
 	}
-	switch {
-	case cfg.Pfind:
+	if cfg.Pfind {
 		return fmt.Errorf("--pfind is not supported on this platform: pfind and the local walkers need a Unix client")
-	case len(cfg.Handoff) > 0:
-		return fmt.Errorf("partitioned runs are not supported on this platform yet: --partitions needs a Unix client")
 	}
 	return nil
 }

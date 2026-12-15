@@ -62,11 +62,6 @@ func TestPlatformRefusalsRestricted(t *testing.T) {
 			cfg:  Config{Spec: &spec.Spec{}, Pfind: true},
 			want: "--pfind is not supported on this platform",
 		},
-		{
-			name: "handoff",
-			cfg:  Config{Spec: &spec.Spec{}, Handoff: []string{"part-0001"}},
-			want: "partitioned runs are not supported on this platform yet",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -78,6 +73,18 @@ func TestPlatformRefusalsRestricted(t *testing.T) {
 				t.Errorf("refusal %q does not name %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// Partitioned runs are not refused on the restricted platform: the partition
+// state directory is locked with LockFileEx there (internal/partition's
+// lock_windows.go), and the handoff and manifest paths are slash paths matched
+// with `path` semantics, exactly like the exclude patterns above.
+func TestPlatformRefusalsRestrictedAllowsHandoff(t *testing.T) {
+	cfg := platformTestConfig()
+	cfg.Handoff = []string{"/export/data/part-0001"}
+	if err := platformRefusals(cfg, true); err != nil {
+		t.Fatalf("platformRefusals(restricted, handoff set) = %v, want nil (partitioned runs work on every platform)", err)
 	}
 }
 

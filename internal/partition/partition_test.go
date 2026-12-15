@@ -443,3 +443,16 @@ func TestShippedExampleManifestLoads(t *testing.T) {
 		t.Errorf("example has %d jobs, want residual plus 3", len(p.Jobs))
 	}
 }
+
+// TestManifestServerRootIsSlashAbsolute pins the manifest root's server-path
+// semantics: it is an absolute slash path exactly as a server names one, never
+// a host path. On Linux path.IsAbs == filepath.IsAbs, so the pinned behavior
+// is the Unix behavior.
+func TestManifestServerRootIsSlashAbsolute(t *testing.T) {
+	if _, err := Load(writeManifest(t, "/export/data", "  - {name: a, path: a}\n")); err != nil {
+		t.Errorf("absolute slash root /export/data: %v", err)
+	}
+	if _, err := Load(writeManifest(t, "export/data", "  - {name: a, path: a}\n")); err == nil {
+		t.Error("relative root: want refusal")
+	}
+}

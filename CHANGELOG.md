@@ -17,19 +17,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `run.Run` in-process on a Windows client with the userspace NFSv4.1 transport. There is no
   native Windows run or qualification. On Windows these are refused up front, before any transport
   is created or anything is written: the kernel transport, `--pfind` and the local walkers,
-  spec owner/group validation, and partitioned runs. Evidence output is not refused: its directory
-  flush is implemented on Windows (`internal/fsync.SyncDir` opens the directory with write access
+  and spec owner/group validation. Partitioned runs and evidence output are not refused:
+  the partition state directory is locked with `LockFileEx` (`internal/partition` maps a held
+  lock to the same contention error the Unix `Flock` produces, so two drivers on one state
+  directory are refused with the same message), and the directory flush is implemented on
+  Windows (`internal/fsync.SyncDir` opens the directory with write access
   so `FlushFileBuffers` succeeds, where `os.Open` on a directory gives a read-only handle and
-  `Sync` fails with an access error). That implementation has passed the Windows CI test but has
-  had no native Windows run yet.
+  `Sync` fails with an access error). Those implementations have passed the Windows CI tests but
+  have had no native Windows run yet.
   Exclude patterns are not on that list: spec exclude patterns and `match.path` rules are now
   matched with slash-path semantics on every platform (the `path` package instead of
   `path/filepath` for every server-side path), because the server paths they match are always
   slash-separated, so `logs/*.gz` is a root-anchored path glob on a Windows client exactly as on
   a Unix one (it used to become `logs\*.gz` there and degrade into a base-name glob, which could
-  let an excluded directory be repaired). The default transport selection is unchanged on every
-  platform. Known gap: some server-side paths still use host path functions in places (handoff
-  keys, partition roots), so an in-process caller must pass slash paths.
+  let an excluded directory be repaired). The same holds for every server path the partition
+  handoff and manifests carry: run's handoff descendant check and the partition manifest's root,
+  partition paths and job roots are `path` operations, so they name the same directories on a
+  Windows client as on a Unix one. The default transport selection is unchanged on every
+  platform.
 
 ### Fixed
 
