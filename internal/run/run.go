@@ -125,8 +125,11 @@ func needsAuditBypassProof(cfg Config) bool {
 // proveAuditBypass runs only the audit-bypass proof and renders a failure the
 // way runPreflight does. --validate uses it for a spec with no sacl: key: the
 // full preflight would also write the spec's ACL to the probe, which proves
-// nothing a read-only run needs.
-func proveAuditBypass(tr transport.Transport, cfg Config, errOut io.Writer) error {
+// nothing a read-only run needs. A real (non-dry-run) dacl apply uses it too:
+// its audit check reads attribute 12, and that read needs the bypass proven.
+// It is a variable for the same reason runPreflight is -- tests stand in for
+// it, since the probe write needs a live NFSv4 filesystem.
+var proveAuditBypass = func(tr transport.Transport, cfg Config, errOut io.Writer) error {
 	if err := proveAndReport(tr, cfg, errOut); err != nil {
 		return renderPreflightErr(err, cfg, errOut)
 	}
@@ -583,7 +586,7 @@ const ApplyInheritanceNote = applyInheritanceNote
 // what the mode writes and what it does not claim: whether a later change to
 // a parent folder reaches an object written this way is unverified, so the
 // NOTE does not say it does.
-const applyDACLInheritanceNote = "NOTE: --nfs4-acl-attribute=dacl writes the NFSv4.1 DACL attribute with the control flags from dacl_flags (an omitted dacl_flags writes back the flags value read just before the write). The ACEs of each rule replace the object's whole ACE list, inherited entries included. Whether a later change to a parent folder reaches an object written this way is unverified; see docs/limitations.md"
+const applyDACLInheritanceNote = "NOTE: --nfs4-acl-attribute=dacl writes the NFSv4.1 DACL attribute with the control flags from dacl_flags (an omitted dacl_flags writes back the flags value read just before the write). The ACEs of each rule replace the object's whole ACE list, inherited entries included. An object whose ACL carries audit ACEs is refused and counted as an error, because a dacl write would remove them. In one lab test on FlashBlade a later parent ACL change made over SMB reached a child written with the auto_inherit flag; that is one observation, not a guarantee; see docs/limitations.md"
 
 // ApplyDACLInheritanceNote exposes applyDACLInheritanceNote for the same
 // reason ApplyInheritanceNote does.
@@ -630,9 +633,13 @@ func CheckDACLMode(cfg Config, profile evidence.Profile, errOut io.Writer) error
 		fmt.Fprintln(errOut, "Remove the sacl:-only rules, or run without --nfs4-acl-attribute=dacl.")
 		// A plain acl: rule (no sacl: key) is the normal dacl-mode spec, not
 		// a refusal: its attr-12 PreserveSACL semantics ("keep the object's
-		// existing audit ACEs") are accepted here, because a dacl
-		// write never touches the SACL at all. Refusing it would leave no
-		// rule shape this mode can write.
+		// existing audit ACEs") are accepted here, because an object that
+		// actually carries audit ACEs is refused outright in this mode -- a
+		// dacl write replaces the object's whole ACL state through attribute
+		// 58 and takes the audit entries with it on FlashBlade, so the mode
+		// refuses audited objects rather than write them. This mode reads and
+		// writes no SACL attribute itself. Refusing the rule shape would leave
+		// no rule this mode can write.
 	case cfg.Validate:
 		fmt.Fprintln(errOut, "ERROR: --validate is not supported with --nfs4-acl-attribute=dacl in this release: validation compares the acl attribute's bytes, and dacl mode writes the dacl attribute")
 	case cfg.Transport == "kernel":
@@ -1014,6 +1021,20 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			fmt.Fprintln(errOut, "ERROR: --nfs4-acl-attribute=dacl: the server does not offer the NFSv4.1 dacl attribute; nothing was written, and the tool does not fall back to the acl attribute")
 			return result, errRunFailed
 		}
+		// A dacl write removes the object's audit ACEs on FlashBlade, so every
+		// object is checked against the acl attribute (12) before it is
+		// written. A server that does not report that attribute makes the
+		// check impossible, and the run would silently drop audit entries, so
+		// the run is refused here too, still with zero writes sent.
+		aclRead, err := dt.SupportsACLRead(ctx)
+		if err != nil {
+			fmt.Fprintf(errOut, "ERROR: --nfs4-acl-attribute=dacl: %v\n", err)
+			return result, errRunFailed
+		}
+		if !aclRead {
+			fmt.Fprintln(errOut, "ERROR: --nfs4-acl-attribute=dacl: the server does not report the acl attribute, so audit entries cannot be checked before a dacl write; nothing was written")
+			return result, errRunFailed
+		}
 	}
 
 	workersExplicit := cfg.Workers != 0
@@ -1256,13 +1277,20 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	fmt.Fprintln(out)
 
 	if !cfg.DryRun {
-		// dacl mode skips the audit-bypass preflight on purpose: every guard it
-		// exists for is about sacl: rules and attribute-12 reads (audit ACEs,
-		// DACL-keeping writes, inherited SACLs emptied by a read), and a dacl
-		// spec is refused if it names sacl: anywhere and writes only the dacl
-		// attribute, so it reads no attribute 12 at all. The identity checks
-		// above and the high-id guard below still run in this mode.
-		if !daclMode {
+		// dacl mode runs only the audit-bypass proof, not the full preflight:
+		// its audit check reads each object's acl attribute (12) before the
+		// write, and bit 12's presence proves only that the attribute exists,
+		// not that this identity's read is unfiltered -- an unprivileged read
+		// can come back without the audit entries, which would pass the check
+		// and then lose them to the write. The rest of the preflight is skipped
+		// because its probe would write the spec ACL through attribute 12,
+		// which is exactly the write dacl mode exists to replace. The identity
+		// checks above and the high-id guard below still run in this mode.
+		if daclMode {
+			if err := proveAuditBypass(tr, cfg, errOut); err != nil {
+				return result, err
+			}
+		} else {
 			if err := runPreflight(tr, cfg, errOut); err != nil {
 				return result, err
 			}

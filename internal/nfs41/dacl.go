@@ -37,6 +37,38 @@ type daclCapability struct {
 	raw []byte
 }
 
+// supportedAttrsOnce returns the server's FATTR4_SUPPORTED_ATTRS value, reading
+// it once and caching it for the life of the client. Both capability questions
+// -- dacl (bit 58) and acl-read (bit 12) -- are answered from these bytes, so
+// the probe is shared and neither question depends on the other's verdict or
+// call order: whichever method is called first pays the one GETATTR, and every
+// later call on either method replays the cache.
+func (c *Client) supportedAttrsOnce(ctx context.Context) ([]byte, error) {
+	c.daclMu.Lock()
+	defer c.daclMu.Unlock()
+	if c.daclCap != nil {
+		return c.daclCap.raw, nil
+	}
+
+	root, err := c.Root()
+	if err != nil {
+		return nil, fmt.Errorf("nfs41: probe dacl support: %w", err)
+	}
+	attrs, err := c.getAttributes(ctx, root, "probe dacl support", fattr4SupportedAttrs)
+	if err != nil {
+		return nil, fmt.Errorf("nfs41: probe dacl support: %w", err)
+	}
+	raw, ok := attrs[fattr4SupportedAttrs]
+	if !ok {
+		return nil, fmt.Errorf("nfs41: probe dacl support: server omitted FATTR4_SUPPORTED_ATTRS")
+	}
+	// The reading is cached even when the answer is no: the capability bit is
+	// negotiated once per server, and re-asking every call would put a GETATTR
+	// ahead of every ACL write on a server that will never say yes.
+	c.daclCap = &daclCapability{supported: supportedAttrsHasBit(raw, fattr4DACL), raw: append([]byte(nil), raw...)}
+	return c.daclCap.raw, nil
+}
+
 // SupportsDACL reports whether the server offered the NFSv4.1 dacl attribute
 // (RFC 8881 attribute 58) in FATTR4_SUPPORTED_ATTRS. The answer is read once
 // and cached for the life of the client; every later call replays it.
@@ -46,35 +78,36 @@ type daclCapability struct {
 // ACL types attribute 12 can carry, not whether attribute 58 exists, and a
 // server can advertise aclsupport while rejecting every dacl write.
 func (c *Client) SupportsDACL(ctx context.Context) (bool, error) {
-	c.daclMu.Lock()
-	defer c.daclMu.Unlock()
-	if c.daclCap != nil {
-		if !c.daclCap.supported {
-			return false, ErrDACLNotSupported
-		}
-		return true, nil
-	}
-
-	root, err := c.Root()
+	raw, err := c.supportedAttrsOnce(ctx)
 	if err != nil {
-		return false, fmt.Errorf("nfs41: probe dacl support: %w", err)
+		return false, err
 	}
-	attrs, err := c.getAttributes(ctx, root, "probe dacl support", fattr4SupportedAttrs)
-	if err != nil {
-		return false, fmt.Errorf("nfs41: probe dacl support: %w", err)
-	}
-	raw, ok := attrs[fattr4SupportedAttrs]
-	if !ok {
-		return false, fmt.Errorf("nfs41: probe dacl support: server omitted FATTR4_SUPPORTED_ATTRS")
-	}
-	// The reading is cached even when the answer is no: the capability bit is
-	// negotiated once per server, and re-asking every call would put a GETATTR
-	// ahead of every ACL write on a server that will never say yes.
-	c.daclCap = &daclCapability{supported: supportedAttrsHasBit(raw, fattr4DACL), raw: append([]byte(nil), raw...)}
-	if !c.daclCap.supported {
+	if !supportedAttrsHasBit(raw, fattr4DACL) {
 		return false, ErrDACLNotSupported
 	}
 	return true, nil
+}
+
+// SupportsACLRead reports whether the server's FATTR4_SUPPORTED_ATTRS offers
+// the acl attribute (RFC 8881 attribute 12), the only read here that reports
+// audit ACEs: the dacl attribute (58) carries none, and the sacl attribute
+// (59) is not implemented. dacl mode needs this read before every write, to
+// refuse an object whose ACL carries audit entries, so a server that does not
+// offer attribute 12 cannot be written in that mode at all.
+//
+// The answer comes from the supported_attrs bytes the dacl probe already read
+// and cached (a server that cannot even be probed errors here too); a second
+// call costs no GETATTR. It is independent of the dacl verdict: a server
+// advertising bit 12 but not bit 58 still reports (true, nil), whichever
+// method is called first, and a server advertising bit 58 but not bit 12
+// reports (false, nil). A missing bit 12 yields (false, nil); the caller
+// words the refusal.
+func (c *Client) SupportsACLRead(ctx context.Context) (bool, error) {
+	raw, err := c.supportedAttrsOnce(ctx)
+	if err != nil {
+		return false, err
+	}
+	return supportedAttrsHasBit(raw, fattr4ACL), nil
 }
 
 // supportedAttrsHasBit reports whether raw -- the complete bitmap4 encoding of
@@ -199,7 +232,7 @@ func (c *Client) SetDACL(ref transport.Ref, d nfs4acl.DACL) error {
 		return fmt.Errorf("nfs41: set DACL %s: %w", ref.Path, err)
 	}
 
-	reply, err := c.callRefFast(ctx, ref, "set DACL", func(fh []byte) []xdr.Nfs_argop4 {
+	reply, err := c.callRefFastPinned(ctx, ref, "set DACL", func(fh []byte) []xdr.Nfs_argop4 {
 		return []xdr.Nfs_argop4{OpPutFH(fh), OpSetDACL(encoded)}
 	})
 	if err != nil {

@@ -220,13 +220,22 @@ inside `CheckDACLMode`, which `--partitions` also calls before any state exists 
 dacl mode, a spec naming `dacl_flags` — "dacl_flags needs --nfs4-acl-attribute=dacl". After the
 userspace client connects, `SupportsDACL` is proved before any read or write; a server without the
 attribute (or a FlashArray connection, refused even under the unsafe override via
-`nfs41.Config.RefuseFlashArray`) is refused with zero writes and no attribute-12 fallback. The folded
+`nfs41.Config.RefuseFlashArray`) is refused with zero writes and no attribute-12 fallback, and so is
+a server whose `SupportsACLRead` (attribute 12, the read that reports audit ACEs) comes back false:
+a dacl write removes audit ACEs on FlashBlade, so a run that could not check for them is refused
+whole. The folded
 directory write (`popts.DirACL`), the batched acl read (`useACLBatch`) and the detailed-evidence
 read (`detailedRead`) are all disabled in dacl mode, so every object reaches
-`apply.ProcessPath` with `Options.DACLMode` set; the audit-bypass preflight is skipped (its guards
-are all about sacl: rules and attribute-12 reads, which dacl mode refuses). The apply NOTE has a
+`apply.ProcessPath` with `Options.DACLMode` set; on a real (non-dry-run) apply the run executes
+only `proveAuditBypass` of the preflight, not the full `runPreflight`: the per-object audit check
+reads attribute 12, and bit 12 proves the attribute exists, not that this identity's read is
+unfiltered, so the bypass is proven on a disposable probe before any live read or write — while
+the full preflight is skipped because its probe would write the spec ACL through attribute 12, the
+very write dacl mode replaces (a dry run runs neither; the per-object audit check lives in
+`applyNFSv4DACL` itself). The apply NOTE has a
 dacl variant (`applyDACLInheritanceNote`), same once-per-invocation flag and same silencers; it
-claims nothing about inheritance propagation — that is unconfirmed. A dacl resume never offers the
+states the one lab observation (a parent change over SMB reached an auto_inherit child) and calls
+it that, not a guarantee. A dacl resume never offers the
 pre-binding-v2 legacy hash, so a legacy acl-attribute checkpoint is refused. Checkpoints hash the
 attribute via `checkpoint.RunHashMode` (acl mode = legacy bytes); partition state records
 `acl_attribute`.

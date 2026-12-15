@@ -189,6 +189,15 @@ func withDACLDisabled() fakeOpt {
 	return func(s *fakeServer) { s.daclEnabled = false }
 }
 
+// withACLAttrDisabled makes the fake's FATTR4_SUPPORTED_ATTRS come back
+// without bit 12 (the acl attribute), independently of the dacl bit: the two
+// capabilities are separate words of the same bitmap4, and the SupportsACLRead
+// tests need each one settable without the other. The fake also stops serving
+// the attribute's value, matching what a server without the capability does.
+func withACLAttrDisabled() fakeOpt {
+	return func(s *fakeServer) { s.aclAttrEnabled = false }
+}
+
 // withImplID makes the fake return an eir_server_impl_id in its EXCHANGE_ID
 // reply. Without it the array is empty, which is what a server that declines
 // to identify itself sends.
@@ -341,6 +350,11 @@ type fakeServer struct {
 	// It defaults to TRUE so the DACL tests have a capable server; withDACLDisabled
 	// opts out for the refusal tests.
 	daclEnabled bool
+	// aclAttrEnabled models whether the server offers the acl attribute (12).
+	// It defaults to TRUE so the fake's supported_attrs always carries bit 12;
+	// withACLAttrDisabled clears it independently of daclEnabled, so a test can
+	// advertise each of the two bits without the other.
+	aclAttrEnabled bool
 	// modes records FATTR4_MODE writes, so a SETATTR of mode is observable
 	// through GETATTR rather than silently dropped.
 	modes map[string]uint32
@@ -465,6 +479,7 @@ func startFakeServer(t *testing.T, opts ...fakeOpt) *fakeServer {
 		acls:             make(map[string][]byte),
 		dacls:            make(map[string][]byte),
 		daclEnabled:      true,
+		aclAttrEnabled:   true,
 		modes:            make(map[string]uint32),
 		conns:            make(map[int]*fakeConn),
 		perConn:          make(map[int]int),
@@ -2302,6 +2317,7 @@ func (s *fakeServer) attrsFor(fh string, request []uint32) xdr.Fattr4 {
 	acl := s.acls[fh]
 	dacl, haveDACL := s.dacls[fh]
 	daclEnabled := s.daclEnabled
+	aclAttrEnabled := s.aclAttrEnabled
 	mode, haveMode := s.modes[fh]
 	maxFileSize := s.maxFileSize
 	s.mu.Unlock()
@@ -2352,18 +2368,26 @@ func (s *fakeServer) attrsFor(fh string, request []uint32) xdr.Fattr4 {
 		fsidMajor, fsidMinor = entry.FSID, 0
 	}
 	add(fattr4FSID, append(be64(fsidMajor), be64(fsidMinor)...))
-	add(fattr4ACL, aclValue(acl))
+	if aclAttrEnabled {
+		add(fattr4ACL, aclValue(acl))
+	}
 	// A bitmap4 of two words: this fake's answer to FATTR4_SUPPORTED_ATTRS.
-	// Word 1 carries bit 26 (attribute 58) only when the fake offers the dacl
-	// attribute; SUPPORTED_ATTRS itself is mandatory, so it is offered either
-	// way. Only the DACL bit is named because it is the only capability
-	// anything in this package asks the fake about; a test that needs another
-	// bit named extends this word pair.
+	// Word 0 carries bit 12 (attribute 12, the acl attribute) unless the fake
+	// was built withACLAttrDisabled; word 1 carries bit 26 (attribute 58) only
+	// when the fake offers the dacl attribute. SUPPORTED_ATTRS itself is
+	// mandatory, so it is offered either way, and the two capability bits are
+	// set independently so a test can advertise either without the other.
+	// These are the only capabilities anything in this package asks the fake
+	// about; a test that needs another bit named extends this word pair.
 	daclBit := uint32(0)
 	if daclEnabled {
 		daclBit = 1 << (fattr4DACL - 32)
 	}
-	supportedAttrs := append(be32(2), append(be32(0), be32(daclBit)...)...)
+	aclBit := uint32(0)
+	if aclAttrEnabled {
+		aclBit = 1 << fattr4ACL
+	}
+	supportedAttrs := append(be32(2), append(be32(aclBit), be32(daclBit)...)...)
 	add(fattr4SupportedAttrs, supportedAttrs)
 	if daclEnabled {
 		// No DACL stored yet still has a well-formed answer: flags 0, no ACEs.

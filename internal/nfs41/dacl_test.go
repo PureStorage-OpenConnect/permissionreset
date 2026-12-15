@@ -467,3 +467,142 @@ func TestDACLMixedAttributeReaddirParity(t *testing.T) {
 		}
 	}
 }
+
+// TestSupportsACLReadsSupportedAttrs checks the acl-attribute question is
+// answered from FATTR4_SUPPORTED_ATTRS bit 12, out of the bytes the dacl probe
+// already read and cached: a second call sends no GETATTR.
+func TestSupportsACLReadsSupportedAttrs(t *testing.T) {
+	srv := startFakeServer(t)
+	srv.AddTree(daclTestTree())
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/fs"})
+	ctx := context.Background()
+
+	// The dacl probe populates the supported-attrs cache SupportsACLRead reads.
+	if _, err := cl.SupportsDACL(ctx); err != nil {
+		t.Fatalf("SupportsDACL: %v", err)
+	}
+	ok, err := cl.SupportsACLRead(ctx)
+	if err != nil {
+		t.Fatalf("SupportsACLRead: %v", err)
+	}
+	if !ok {
+		t.Fatal("SupportsACLRead = false, want true for a fake advertising bit 12")
+	}
+
+	before := srv.CallCount(uint32(xdr.OP_GETATTR))
+	if _, err := cl.SupportsACLRead(ctx); err != nil {
+		t.Fatalf("second SupportsACLRead: %v", err)
+	}
+	if got := srv.CallCount(uint32(xdr.OP_GETATTR)) - before; got != 0 {
+		t.Fatalf("cached SupportsACLRead sent %d more GETATTRs, want 0", got)
+	}
+}
+
+// TestSetDACLStaleHandleDoesNotReresolve pins the pinned-handle rule on the
+// dacl write: a SETATTR answered NFS4ERR_STALE fails SetDACL, and the fake
+// sees no re-lookup and no second SETATTR -- the path is not re-resolved and
+// the operation is not retried against whatever object the name now resolves
+// to. The audit check that preceded the write read ref's handle; a recovery
+// that re-resolved could write an object that check never saw.
+func TestSetDACLStaleHandleDoesNotReresolve(t *testing.T) {
+	srv := startFakeServer(t)
+	srv.AddTree(daclTestTree())
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/fs"})
+	srv.InjectOnce(uint32(xdr.OP_SETATTR), uint32(xdr.NFS4ERR_STALE))
+
+	err := cl.SetDACL(transport.Ref{Path: "/fs/a", FH: []byte("a")}, daclTestDACL())
+	if err == nil {
+		t.Fatal("SetDACL on a stale handle succeeded, want an error")
+	}
+	if got := srv.CallCount(uint32(xdr.OP_SETATTR)); got != 1 {
+		t.Errorf("stale-handle SetDACL sent %d SETATTRs, want 1 (no retry)", got)
+	}
+	if got := srv.LookupCount("a"); got != 0 {
+		t.Errorf("stale-handle SetDACL re-looked-up %q %d times, want 0 -- the path is not re-resolved", "a", got)
+	}
+	if srv.DACLFor("a") != nil {
+		t.Error("the fake holds a DACL for the object after the refused write")
+	}
+}
+
+// TestSupportsACLReadFalseWhenBit12Clear: a server advertising bit 58 but not
+// bit 12 supports the dacl attribute and still cannot serve the audit check's
+// acl-attribute read, so SupportsACLRead is false -- independently of the dacl
+// verdict, which stays true.
+func TestSupportsACLReadFalseWhenBit12Clear(t *testing.T) {
+	srv := startFakeServer(t, withACLAttrDisabled())
+	srv.AddTree(daclTestTree())
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/fs"})
+	ctx := context.Background()
+
+	daclOK, err := cl.SupportsDACL(ctx)
+	if err != nil || !daclOK {
+		t.Fatalf("SupportsDACL = (%v, %v), want (true, nil) for a fake advertising bit 58", daclOK, err)
+	}
+	before := srv.CallCount(uint32(xdr.OP_GETATTR))
+	ok, err := cl.SupportsACLRead(ctx)
+	if err != nil {
+		t.Fatalf("SupportsACLRead: %v", err)
+	}
+	if ok {
+		t.Fatal("SupportsACLRead = true, want false for a fake with bit 12 clear")
+	}
+	if got := srv.CallCount(uint32(xdr.OP_GETATTR)) - before; got != 0 {
+		t.Errorf("SupportsACLRead after SupportsDACL sent %d more GETATTRs, want 0 (cache hit)", got)
+	}
+}
+
+// TestSupportsACLReadIndependentOfDACLVerdict: the acl-read answer comes from
+// the same cached supported_attrs bytes as the dacl verdict but depends on
+// neither the verdict nor the call order. A server advertising bit 12 but not
+// bit 58 answers SupportsACLRead true with no error, whichever method is
+// called first -- including after SupportsDACL has returned
+// ErrDACLNotSupported and cached its no -- and the first SupportsACLRead call
+// adds no GETATTR beyond the one probe either order pays.
+func TestSupportsACLReadIndependentOfDACLVerdict(t *testing.T) {
+	t.Run("SupportsACLRead first", func(t *testing.T) {
+		srv := startFakeServer(t, withDACLDisabled())
+		srv.AddTree(daclTestTree())
+		cl := newTestClient(t, srv, Config{Connections: 1, Export: "/fs"})
+		ctx := context.Background()
+
+		// The client's setup may send GETATTRs of its own; measure from here so
+		// the assertion counts only the two capability questions.
+		before := srv.CallCount(uint32(xdr.OP_GETATTR))
+		ok, err := cl.SupportsACLRead(ctx)
+		if err != nil {
+			t.Fatalf("SupportsACLRead: %v, want a clean true for a fake advertising bit 12 without bit 58", err)
+		}
+		if !ok {
+			t.Fatal("SupportsACLRead = false, want true for a fake advertising bit 12")
+		}
+		if _, err := cl.SupportsDACL(ctx); !errors.Is(err, ErrDACLNotSupported) {
+			t.Fatalf("SupportsDACL error = %v, want ErrDACLNotSupported", err)
+		}
+		if got := srv.CallCount(uint32(xdr.OP_GETATTR)) - before; got != 1 {
+			t.Errorf("both capability questions cost %d GETATTRs, want 1 (one shared probe)", got)
+		}
+	})
+
+	t.Run("SupportsDACL first", func(t *testing.T) {
+		srv := startFakeServer(t, withDACLDisabled())
+		srv.AddTree(daclTestTree())
+		cl := newTestClient(t, srv, Config{Connections: 1, Export: "/fs"})
+		ctx := context.Background()
+
+		if _, err := cl.SupportsDACL(ctx); !errors.Is(err, ErrDACLNotSupported) {
+			t.Fatalf("SupportsDACL error = %v, want ErrDACLNotSupported", err)
+		}
+		before := srv.CallCount(uint32(xdr.OP_GETATTR))
+		ok, err := cl.SupportsACLRead(ctx)
+		if err != nil {
+			t.Fatalf("SupportsACLRead: %v, want a clean true even after the cached dacl refusal", err)
+		}
+		if !ok {
+			t.Fatal("SupportsACLRead = false, want true for a fake advertising bit 12")
+		}
+		if got := srv.CallCount(uint32(xdr.OP_GETATTR)) - before; got != 0 {
+			t.Errorf("first SupportsACLRead after SupportsDACL sent %d more GETATTRs, want 0 (cache hit)", got)
+		}
+	})
+}

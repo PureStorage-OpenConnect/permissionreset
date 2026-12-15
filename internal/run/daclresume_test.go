@@ -62,6 +62,11 @@ func TestResumeAcrossACLAttributeRefused(t *testing.T) {
 		specPath, s := writeSpec(t, daclSpec)
 		fake := &fakeDACLTransport{supportsDACL: true}
 		withFakeDACLTransport(t, root, fake)
+		// The dacl first run proves the audit bypass before it writes; the
+		// probe needs a live NFSv4 filesystem, which the fake's local kernel
+		// transport is not, so the proof is stubbed like the acl side's
+		// preflight above.
+		spyAuditProof(t, fake)
 		ckpt := t.TempDir() + "/ckpt"
 		var out, errOut strings.Builder
 		cfg := Config{

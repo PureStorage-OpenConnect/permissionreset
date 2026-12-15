@@ -147,6 +147,13 @@ type DACLTransport interface {
 	// SetDACL writes one object's dacl attribute: the flags word and the
 	// ordered ACE list, exactly as given.
 	SetDACL(Ref, nfs4acl.DACL) error
+
+	// SupportsACLRead reports whether the server offers the acl attribute
+	// (RFC 8881 attribute 12), the only read that reports audit ACEs. A dacl
+	// write removes those entries on FlashBlade, so a run that cannot read
+	// them cannot check objects before writing: dacl mode requires this
+	// alongside SupportsDACL.
+	SupportsACLRead(ctx context.Context) (bool, error)
 }
 
 // Transport is the complete set of filesystem operations permissionreset performs.

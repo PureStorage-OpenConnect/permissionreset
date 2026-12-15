@@ -389,8 +389,13 @@ func applyNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 //
 // The flags word: a rule that names dacl_flags: writes that word (`[]` clears
 // all three flags). A rule that omits it reads the object first and writes its
-// current word back, so only the ACE list changes -- and a failed read blocks
-// the write, since with no flags word known there is nothing safe to write.
+// current word back, so the ACE array is the part that differs between the
+// rule and the object -- and a failed read blocks the write, since with no
+// flags word known there is nothing safe to write. The write is still a
+// SETATTR of attribute 58, so it replaces the object's whole ACL state in that
+// attribute: this mode reads and writes no SACL attribute of its own, and on
+// FlashBlade the write takes the object's audit entries with it, which is why
+// an object that carries audit ACEs is refused before the write.
 //
 // --compare reads the current dacl attribute and skips when nfs4acl.DACLEqual
 // holds: the flags word exactly and the ordered ACEs, `I` inheritance flags
@@ -400,6 +405,15 @@ func applyNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 //
 // A dry run neither reads nor writes: it reports WOULD unconditionally, the
 // way applyKeepDACL does.
+//
+// The audit guard: a dacl-attribute write removes the object's audit ACEs (the
+// SACL and its control bits) on FlashBlade, so every object about to be written
+// is read once through the acl attribute (attribute 12, the cheapest read that
+// reports audit ACEs: attribute 58 carries none, and the sacl attribute 59 is
+// not implemented here) and refused when that read shows any audit entry. The
+// read is skipped for an object --compare already skips and is not made on a
+// dry run. It is a read-then-write window, not an atomic check: an audit ACE
+// added between the read and the write is still lost.
 func applyNFSv4DACL(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, opts Options) Result {
 	path := ref.Path
 	rel, err := ruleRel(s, path, opts.MatchRoot)
@@ -460,6 +474,31 @@ func applyNFSv4DACL(t transport.Transport, ref transport.Ref, isDir bool, s *spe
 		want.Flags = flags
 	}
 
+	// The audit guard, after the --compare skip (so an equal object is skipped
+	// without a refusal) and before the write: the dacl attribute carries no
+	// audit ACEs, and on FlashBlade a write through it removes the ones the
+	// object has. Read the object's acl attribute -- attribute 12 reports the
+	// DACL and the audit ACEs, and is the cheapest read that does -- and refuse
+	// the object when it carries any. The base transport is used, not the
+	// DACLTransport: the read is the same attribute-12 read every other mode
+	// makes. The window between this read and the write below is not closed
+	// here; see the function comment above.
+	currentACL := opts.CachedACL
+	if currentACL == nil {
+		var err error
+		currentACL, err = t.GetACL(ref)
+		if err != nil {
+			return Result{Error: fmt.Errorf("getacl %s (needed to check for audit ACEs before the dacl write): %w", path, err)}
+		}
+	}
+	_, _, _, auditCount, err := nfs4acl.SplitRaw(currentACL)
+	if err != nil {
+		return Result{Error: fmt.Errorf("parse ACL of %s (needed to check for audit ACEs before the dacl write): %w", path, err)}
+	}
+	if auditCount > 0 {
+		return Result{Error: fmt.Errorf("%s: %w (%d audit ACEs)", path, ErrAuditedObjectDACL, auditCount)}
+	}
+
 	if err := dt.SetDACL(ref, want); err != nil {
 		return Result{Error: fmt.Errorf("setdacl %s: %w", path, err)}
 	}
@@ -513,6 +552,15 @@ var ErrUnpreservableAudit = errors.New("existing audit ACEs name a principal an 
 // cannot tell the arrays apart, so the text names FlashArray as the reason
 // without claiming the target is one.
 var ErrAuditedObject = errors.New("object carries audit ACEs, so the DACL reset was not written -- on FlashArray an NFS ACL write marks the SACL and DACL protected (S:AI -> S:P, D:AI -> D:P), so reset FlashArray objects over SMB; elsewhere, or to accept that header change, pass --allow-audited-dacl-reset, which keeps the audit ACEs")
+
+// ErrAuditedObjectDACL reports that dacl mode met an object that carries audit
+// ACEs. A write through the NFSv4.1 dacl attribute replaces the whole ACL the
+// server keeps for the object and, on FlashBlade, takes the audit entries (the
+// SACL and its control bits) with it, so the object was not written. There is
+// no override in this mode: use the default acl attribute instead, where the
+// audit entries are kept (--allow-audited-dacl-reset covers the attribute-12
+// mode's own header change), or write the object over SMB.
+var ErrAuditedObjectDACL = errors.New("object carries audit ACEs and a write through the dacl attribute would remove them, so the object was not written; use the default acl attribute with --allow-audited-dacl-reset, which keeps the audit ACEs, or write the object over SMB")
 
 // checkMappedDACL fails with ErrUnmappedPrincipal or ErrSyntheticRangePrincipal,
 // naming the who values, when daclRaw carries a principal an NFS write-back

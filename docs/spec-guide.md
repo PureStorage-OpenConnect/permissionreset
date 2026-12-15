@@ -873,8 +873,16 @@ attribute instead:
   `--one-filesystem` is required: attribute support is reported per filesystem and is checked
   once, on the target root.
 - **DACL only.** `--sacl` and any `sacl:` rule are refused. A plain `acl:` rule is the normal
-  dacl-mode spec; this tool does not read or write the object's SACL in this mode. That is a statement about the
-  requests sent; it does not prove the server leaves audit entries unchanged.
+  dacl-mode spec. A write through the dacl attribute removes the object's audit ACEs (the SACL and
+  its control bits) on FlashBlade, so before each write the mode reads the object's acl attribute
+  once (attribute 12, the only read that reports audit entries) and refuses any object that
+  carries audit ACEs. The refusal is a normal per-object error naming the audit count, and the
+  object is not written. The check is one read before each write and is not atomic: an audit ACE
+  added between the read and the write is still lost. Objects without audit entries are written
+  normally. A server that cannot report the acl attribute refuses the whole run before any write.
+  Because bit 12's presence proves only that the attribute exists, not that the run's identity
+  reads it unfiltered, a real (non-dry-run) dacl apply first proves the array's audit bypass on a
+  disposable probe, before any live read or write; a dry run runs no proof.
 - A rule's `acl:` entries become the dacl attribute's ACE array. There is no folded directory write
   and no batched read in this mode: every object, directories included, gets one SETATTR of the
   dacl attribute.
@@ -908,7 +916,11 @@ default:
 - `null` is refused in every spelling — a bare `dacl_flags:`, an explicit `~`, and a null element
   (`[protected, ~]`) — because none of them names a flag list: omit the key, or write `[]`.
 - A rule that omits it reads the object's flags word just before the write and writes that value
-  back, so only the ACE list changes. A failed read blocks the write for that object: with no
+  back, so the ACE array is the part that differs between the rule and the object. The write is
+  still a SETATTR of attribute 58, so it replaces the object's whole ACL state in that attribute:
+  dacl mode reads and writes no SACL attribute of its own, and on FlashBlade the write takes the
+  object's audit entries with it — which is why objects carrying audit ACEs are refused before the
+  write (see the DACL-only bullet above). A failed read blocks the write for that object: with no
   flags word known there is nothing safe to write. Because the read and the write are two calls,
   a flags word another client changes in between is overwritten — the same single-writer
   assumption `--compare` makes.
@@ -916,8 +928,11 @@ default:
 With `--compare`, a dacl-mode run skips objects whose current dacl attribute equals the rule's
  ACEs and flags word exactly (an omitted `dacl_flags` compares the object's current word).
 
-**What the mode does not claim:** whether a later change to a parent folder reaches an object
-written this way is unverified. See `docs/limitations.md`. The run prints a
+**What the mode does not claim:** the flags word is what is written, exactly as the rule names
+it. On inheritance propagation one lab test on FlashBlade saw a later change to a parent folder's
+ACL made over SMB reach a child the mode had written with the `auto_inherit` flag, while a
+sibling the mode had written protected did not follow — one observation, not a guarantee.
+See `docs/limitations.md`. The run prints a
 NOTE saying this, once per invocation, silenced by `--no-inheritance-note` like the acl-attribute
 NOTE.
 

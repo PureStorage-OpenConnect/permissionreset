@@ -175,9 +175,13 @@ overrides both. Platform recorded as `PlatformFlashBlade` or `PlatformFlashArray
 
 - `dacl.go`: `Client.GetDACL` / `Client.SetDACL` (attribute 58, same
   anonymous-stateid handling as GetACL/SetACL) and `Client.SupportsDACL(ctx)`,
-  which reads FATTR4_SUPPORTED_ATTRS (attr 0) once, caches it in
-  `Client.daclCap`, and tests bit 58 — never ACLSUPPORT. No batch read, no
-  folded-directory write in this stage.
+  which reads FATTR4_SUPPORTED_ATTRS (attr 0) once (`supportedAttrsOnce`, the shared probe cached
+  in `Client.daclCap`), and tests bit 58 — never ACLSUPPORT. `Client.SupportsACLRead(ctx)`
+  answers bit 12 (FATTR4_ACL) from the same cached bytes, independently of the dacl verdict and of
+  call order: whichever method is called first pays the one GETATTR, bit 58 missing does not
+  change the bit-12 answer, and a server advertising bit 12 without bit 58 returns a clean
+  `(true, nil)` — the read that reports audit ACEs, which dacl mode needs before every write. No
+  batch read, no folded-directory write in this stage.
 - `OpSetDACL` mirrors `OpSetACL`; the value is a complete nfsacl41 encoding
   (`nfs4acl.EncodeDACL` output: flags word then the ACE array).
 - A server without bit 58 yields `ErrDACLNotSupported` (errors.go) with zero

@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -34,6 +35,11 @@ type fakeDACLTransport struct {
 	transport.Transport
 	supportsDACL bool
 
+	// lacksACLRead inverts SupportsACLRead so only the test that needs a
+	// server without the acl attribute sets anything; the zero value is the
+	// supported case every other test assumes.
+	lacksACLRead bool
+
 	// mu guards the counters and paths below. The apply workers run
 	// concurrently, so an unsynchronized counter is a data race the race
 	// detector catches, not a theoretical one.
@@ -61,6 +67,10 @@ func (f *fakeDACLTransport) daclPaths() []string {
 
 func (f *fakeDACLTransport) SupportsDACL(context.Context) (bool, error) {
 	return f.supportsDACL, nil
+}
+
+func (f *fakeDACLTransport) SupportsACLRead(context.Context) (bool, error) {
+	return !f.lacksACLRead, nil
 }
 
 func (f *fakeDACLTransport) SetACL(transport.Ref, []byte) error {
@@ -144,6 +154,58 @@ func runForDACL(t *testing.T, cfg Config, fake *fakeDACLTransport, specBody stri
 	cfg.OneFilesystem = true
 	_, err := Run(context.Background(), cfg, &out)
 	return errOut.String(), err
+}
+
+// auditProofSpy records the SetDACL count a run had reached at each
+// audit-bypass proof call.
+type auditProofSpy struct {
+	mu    sync.Mutex
+	calls []int
+}
+
+func (s *auditProofSpy) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.calls)
+}
+
+// writesAt returns the SetDACL count recorded at the i-th proof call (0-based).
+func (s *auditProofSpy) writesAt(i int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls[i]
+}
+
+// spyAuditProof replaces proveAuditBypass with a stub that records and passes.
+// A real proof needs a live NFSv4 filesystem -- the probe writes
+// system.nfs4_acl, which the local kernel transport behind fakeDACLTransport
+// refuses -- so every test that runs a real dacl apply past the guards stands
+// in for the proof the same way the attribute-12 tests stand in for
+// runPreflight with passPreflight. The seam is restored on cleanup.
+func spyAuditProof(t *testing.T, fake *fakeDACLTransport) *auditProofSpy {
+	t.Helper()
+	spy := &auditProofSpy{}
+	prev := proveAuditBypass
+	proveAuditBypass = func(transport.Transport, Config, io.Writer) error {
+		_, _, _, _, setDACLs, _ := fake.counts()
+		spy.mu.Lock()
+		spy.calls = append(spy.calls, setDACLs)
+		spy.mu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() { proveAuditBypass = prev })
+	return spy
+}
+
+// failAuditProof replaces proveAuditBypass with a stub that fails, for the
+// test that pins the refusal: a run whose proof fails writes nothing.
+func failAuditProof(t *testing.T) {
+	t.Helper()
+	prev := proveAuditBypass
+	proveAuditBypass = func(transport.Transport, Config, io.Writer) error {
+		return errors.New("audit bypass proof failed (stub)")
+	}
+	t.Cleanup(func() { proveAuditBypass = prev })
 }
 
 // TestDACLModeRefusesKernelTransport: the kernel NFS client has no way to
@@ -297,6 +359,7 @@ func TestDACLModeRefusesFlashArray(t *testing.T) {
 // ever taken.
 func TestDACLModeDisablesFoldedWriteAndBatchRead(t *testing.T) {
 	fake := &fakeDACLTransport{supportsDACL: true}
+	spyAuditProof(t, fake)
 	stderr, err := runForDACL(t, Config{Apply: true, ACLAttribute: "dacl"}, fake, daclSpec)
 	if err != nil {
 		t.Fatalf("dacl apply: %v\n%s", err, stderr)
@@ -308,8 +371,11 @@ func TestDACLModeDisablesFoldedWriteAndBatchRead(t *testing.T) {
 	if getACLBatch != 0 {
 		t.Errorf("dacl mode used the batched acl-attribute read %d times", getACLBatch)
 	}
-	if setACLs != 0 || getACLs != 0 {
-		t.Errorf("dacl mode touched the acl attribute: SetACL %d, GetACL %d", setACLs, getACLs)
+	if setACLs != 0 {
+		t.Errorf("dacl mode wrote the acl attribute: SetACL %d", setACLs)
+	}
+	if getACLs != setDACLs {
+		t.Errorf("dacl mode read the acl attribute %d times for %d SetDACL writes, want one audit check read per write", getACLs, setDACLs)
 	}
 	if setDACLs == 0 {
 		t.Fatal("dacl mode wrote nothing through SetDACL, so the assertions above prove nothing")
@@ -330,7 +396,9 @@ func TestDACLModeDisablesFoldedWriteAndBatchRead(t *testing.T) {
 // InheritanceNoted flag, and it never prints the attribute-12 NOTE.
 func TestDACLModeNoteOnceAndSilenceable(t *testing.T) {
 	daclNote := "NOTE: --nfs4-acl-attribute=dacl writes the NFSv4.1 DACL attribute"
-	stderr, err := runForDACL(t, Config{Apply: true, ACLAttribute: "dacl"}, &fakeDACLTransport{supportsDACL: true}, daclSpec)
+	fake := &fakeDACLTransport{supportsDACL: true}
+	spyAuditProof(t, fake)
+	stderr, err := runForDACL(t, Config{Apply: true, ACLAttribute: "dacl"}, fake, daclSpec)
 	if err != nil {
 		t.Fatalf("dacl apply: %v\n%s", err, stderr)
 	}
@@ -348,7 +416,8 @@ func TestDACLModeNoteOnceAndSilenceable(t *testing.T) {
 	}
 
 	// --no-inheritance-note silences it outright.
-	fake := &fakeDACLTransport{supportsDACL: true}
+	fake = &fakeDACLTransport{supportsDACL: true}
+	spyAuditProof(t, fake)
 	stderr, err = runForDACL(t, Config{Apply: true, ACLAttribute: "dacl", NoInheritanceNote: true}, fake, daclSpec)
 	if err != nil {
 		t.Fatalf("dacl apply: %v\n%s", err, stderr)
@@ -366,6 +435,7 @@ func sharedNotedForDACL(t *testing.T) int {
 	specPath, s := writeSpec(t, daclSpec)
 	fake := &fakeDACLTransport{supportsDACL: true}
 	withFakeDACLTransport(t, root, fake)
+	spyAuditProof(t, fake)
 	noted := new(atomic.Bool)
 	var count int
 	for i := 0; i < 2; i++ {
@@ -388,12 +458,14 @@ func sharedNotedForDACL(t *testing.T) int {
 // TestDACLModeEndToEndWritesSetDACLOnly: with a fake DACLTransport behind the
 // userspace seam, a full dacl-mode apply writes every object through SetDACL
 // and never through SetACL, ReadDirSetACL or GetACLBatch, and the per-object
-// records name the dacl write.
+// records name the dacl write. GetACL runs once per written object: the audit
+// check that refuses an object carrying audit ACEs.
 func TestDACLModeEndToEndWritesSetDACLOnly(t *testing.T) {
 	fake := &fakeDACLTransport{supportsDACL: true}
 	root := handoffTree(t)
 	specPath, s := writeSpec(t, daclSpec)
 	withFakeDACLTransport(t, root, fake)
+	spyAuditProof(t, fake)
 	ev := newEvidence(t, evidence.Options{})
 	var out, errOut strings.Builder
 	res, err := Run(context.Background(), Config{
@@ -407,9 +479,12 @@ func TestDACLModeEndToEndWritesSetDACLOnly(t *testing.T) {
 	if _, _, _, _, setDACLs, _ := fake.counts(); setDACLs == 0 {
 		t.Fatal("no SetDACL call was recorded")
 	}
-	if setACLs, getACLs, getACLBatch, readDirSet, _, _ := fake.counts(); setACLs != 0 || getACLs != 0 || getACLBatch != 0 || readDirSet != 0 {
-		t.Errorf("dacl apply used an attribute-12 path: SetACL %d GetACL %d GetACLBatch %d ReadDirSetACL %d",
-			setACLs, getACLs, getACLBatch, readDirSet)
+	if _, getACLs, getACLBatch, readDirSet, setDACLs, _ := fake.counts(); getACLs != setDACLs || getACLBatch != 0 || readDirSet != 0 {
+		t.Errorf("dacl apply used an attribute-12 write path: GetACL %d (want %d, one audit check per write) GetACLBatch %d ReadDirSetACL %d",
+			getACLs, setDACLs, getACLBatch, readDirSet)
+	}
+	if setACLs, _, _, _, _, _ := fake.counts(); setACLs != 0 {
+		t.Errorf("dacl apply wrote the acl attribute: SetACL %d", setACLs)
 	}
 	text := evidenceText(t, ev, res)
 	if !strings.Contains(text, "OK: setdacl") {
@@ -496,6 +571,7 @@ func TestDACLModeRefusesDetailedEvidence(t *testing.T) {
 	root2 := handoffTree(t)
 	specPath2, s2 := writeSpec(t, daclSpec)
 	withFakeDACLTransport(t, root2, fake2)
+	spyAuditProof(t, fake2)
 	var out2, errOut2 strings.Builder
 	if _, err := Run(context.Background(), Config{
 		Root: root2, SpecPath: specPath2, Spec: s2, Transport: "userspace",
@@ -616,5 +692,86 @@ func TestDACLModeFoldSelectorNil(t *testing.T) {
 		if dirACLSelector(cfg, root) != nil {
 			t.Errorf("%s: fold selector is not nil", name)
 		}
+	}
+}
+
+// TestDACLRefusedWhenServerLacksACLRead: dacl mode reads each object's acl
+// attribute before writing it, to refuse an object that carries audit ACEs
+// (a dacl write would remove them). A server that does not report the acl
+// attribute makes that check impossible, so the whole run is refused after
+// the connection, before any write.
+func TestDACLRefusedWhenServerLacksACLRead(t *testing.T) {
+	fake := &fakeDACLTransport{supportsDACL: true, lacksACLRead: true}
+	stderr, err := runForDACL(t, Config{Apply: true, ACLAttribute: "dacl"}, fake, daclSpec)
+	if err == nil {
+		t.Fatal("server without the acl attribute was accepted in dacl mode")
+	}
+	if !strings.Contains(stderr, "does not report the acl attribute") ||
+		!strings.Contains(stderr, "audit entries cannot be checked") {
+		t.Errorf("unexpected refusal:\n%s", stderr)
+	}
+	if _, _, _, _, setDACLs, _ := fake.counts(); setDACLs != 0 {
+		t.Errorf("refused run wrote %d SetDACLs, want 0", setDACLs)
+	}
+}
+
+// TestDACLRealApplyRunsAuditBypassProofFirst: a real (non-dry-run) dacl apply
+// reads each object's acl attribute (12) to check for audit ACEs, and bit 12
+// only proves the attribute exists, not that this identity's read comes back
+// unfiltered -- an unprivileged read can be served without the audit entries,
+// which would pass the check and then lose them to the write. So the run
+// proves the audit bypass on a disposable probe before any live read or
+// write: exactly one proof call, and zero SetDACL writes behind it.
+func TestDACLRealApplyRunsAuditBypassProofFirst(t *testing.T) {
+	fake := &fakeDACLTransport{supportsDACL: true}
+	spy := spyAuditProof(t, fake)
+	stderr, err := runForDACL(t, Config{Apply: true, ACLAttribute: "dacl"}, fake, daclSpec)
+	if err != nil {
+		t.Fatalf("dacl apply: %v\n%s", err, stderr)
+	}
+	if got := spy.count(); got != 1 {
+		t.Fatalf("real dacl apply ran the audit-bypass proof %d times, want 1\n%s", got, stderr)
+	}
+	if got := spy.writesAt(0); got != 0 {
+		t.Errorf("the proof ran after %d SetDACL writes, want 0 -- it must come before any live write", got)
+	}
+	if _, _, _, _, setDACLs, _ := fake.counts(); setDACLs == 0 {
+		t.Error("the run wrote nothing through SetDACL, so the proof's place proves nothing")
+	}
+}
+
+// TestDACLAuditBypassProofFailureRefusesRun: the proof is a gate, not a
+// warning. A real dacl apply whose audit-bypass proof fails is refused before
+// any live read or write -- zero GetACL audit-check reads and zero SetDACL
+// writes -- because on an identity the array filters, the check would pass
+// empty and the writes would strip audit entries it never saw.
+func TestDACLAuditBypassProofFailureRefusesRun(t *testing.T) {
+	fake := &fakeDACLTransport{supportsDACL: true}
+	failAuditProof(t)
+	stderr, err := runForDACL(t, Config{Apply: true, ACLAttribute: "dacl"}, fake, daclSpec)
+	if err == nil {
+		t.Fatalf("a failed audit-bypass proof was accepted; the run should be refused\n%s", stderr)
+	}
+	setACLs, getACLs, getACLBatch, readDirSet, setDACLs, _ := fake.counts()
+	if setDACLs != 0 || setACLs != 0 || readDirSet != 0 {
+		t.Errorf("refused run wrote: SetDACL %d, SetACL %d, ReadDirSetACL %d, want 0", setDACLs, setACLs, readDirSet)
+	}
+	if getACLs != 0 || getACLBatch != 0 {
+		t.Errorf("refused run read the acl attribute: GetACL %d, GetACLBatch %d, want 0", getACLs, getACLBatch)
+	}
+}
+
+// TestDACLDryRunRunsNoProof: the proof's probe is a write, and a dry run
+// writes nothing anywhere, so a dacl dry run runs no proof -- the guard sits
+// under the same !DryRun condition as the acl-mode preflight.
+func TestDACLDryRunRunsNoProof(t *testing.T) {
+	fake := &fakeDACLTransport{supportsDACL: true}
+	spy := spyAuditProof(t, fake)
+	stderr, err := runForDACL(t, Config{Apply: true, DryRun: true, ACLAttribute: "dacl"}, fake, daclSpec)
+	if err != nil {
+		t.Fatalf("dacl dry run: %v\n%s", err, stderr)
+	}
+	if got := spy.count(); got != 0 {
+		t.Errorf("dacl dry run ran the audit-bypass proof %d times, want 0", got)
 	}
 }

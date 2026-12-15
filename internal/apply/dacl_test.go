@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -66,7 +67,8 @@ default:
 
 // TestApplyDACLOmittedFlagsKeepsCurrent covers the no-dacl_flags: rule: the
 // object is read first and its current flags word (here PROTECTED) is written
-// back, so only the ACE list changes.
+// back, so the ACE array is the part that differs between the rule and the
+// object.
 func TestApplyDACLOmittedFlagsKeepsCurrent(t *testing.T) {
 	s := daclSpec(t, `
 default:
@@ -349,5 +351,178 @@ default:
 	}
 	if len(rec.daclSetCalls) != 0 || rec.daclGetCalls != 0 {
 		t.Errorf("dacl traffic in default mode: SetDACL %d, GetDACL %d; want none", len(rec.daclSetCalls), rec.daclGetCalls)
+	}
+}
+
+// daclAuditedACL is the attr-12 answer a fake server gives for an object that
+// carries one audit ACE beside the ALLOW entry the rule would write: exactly
+// what the audit check must refuse on.
+func daclAuditedACL() []byte {
+	allow, _ := nfs4acl.ParseACELine(daclACELine)
+	return nfs4acl.Encode([]nfs4acl.ACE{
+		allow,
+		{Type: nfs4acl.TypeAudit, Flags: nfs4acl.FlagSuccessAccess, Who: "EVERYONE@", Mask: nfs4acl.MaskReadData},
+	})
+}
+
+// TestDACLAuditedObjectRefused: a dacl-attribute write removes the object's
+// audit ACEs on FlashBlade, so an object whose attribute-12 read shows audit
+// entries is refused with ErrAuditedObjectDACL and no SetDACL is sent.
+func TestDACLAuditedObjectRefused(t *testing.T) {
+	s := daclSpec(t, `
+default:
+  acl:
+    - "`+daclACELine+`"
+  dacl_flags:
+    - protected
+`)
+	rec := &recordingTransport{getACL: daclAuditedACL()}
+	r := ProcessPath(rec, transport.Ref{Path: "/tree/obj"}, false, s, Options{DACLMode: true}, 0)
+	if r.Error == nil {
+		t.Fatal("audited object accepted in dacl mode")
+	}
+	if !errors.Is(r.Error, ErrAuditedObjectDACL) {
+		t.Errorf("error = %v, want it to wrap ErrAuditedObjectDACL", r.Error)
+	}
+	if !strings.Contains(r.Error.Error(), "1 audit ACEs") {
+		t.Errorf("error does not name the audit count: %v", r.Error)
+	}
+	if len(rec.daclSetCalls) != 0 {
+		t.Errorf("SetDACL calls = %d, want 0 (a refused object is never written)", len(rec.daclSetCalls))
+	}
+}
+
+// TestDACLUnauditedObjectStillWritten: the audit check reads attribute 12 but
+// an object with no audit entries is written as before.
+func TestDACLUnauditedObjectStillWritten(t *testing.T) {
+	s := daclSpec(t, `
+default:
+  acl:
+    - "`+daclACELine+`"
+  dacl_flags:
+    - protected
+`)
+	allow, err := nfs4acl.ParseACELine(daclACELine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingTransport{getACL: nfs4acl.Encode([]nfs4acl.ACE{allow})}
+	r := ProcessPath(rec, transport.Ref{Path: "/tree/obj"}, false, s, Options{DACLMode: true}, 0)
+	if r.Error != nil {
+		t.Fatalf("apply error: %v", r.Error)
+	}
+	if len(rec.daclSetCalls) != 1 {
+		t.Fatalf("SetDACL calls = %d, want 1", len(rec.daclSetCalls))
+	}
+	if rec.getACLCalls != 1 {
+		t.Errorf("GetACL calls = %d, want 1 (the audit check reads attribute 12 once)", rec.getACLCalls)
+	}
+}
+
+// TestDACLAuditReadFailureBlocksWrite: a failed attribute-12 read leaves the
+// audit state unknown, so the write is blocked for that object.
+func TestDACLAuditReadFailureBlocksWrite(t *testing.T) {
+	s := daclSpec(t, `
+default:
+  acl:
+    - "`+daclACELine+`"
+  dacl_flags:
+    - protected
+`)
+	rec := &recordingTransport{getACLErr: fmt.Errorf("getxattr failed")}
+	r := ProcessPath(rec, transport.Ref{Path: "/tree/obj"}, false, s, Options{DACLMode: true}, 0)
+	if r.Error == nil {
+		t.Fatal("audit read failure accepted; want an error and no write")
+	}
+	if !strings.Contains(r.Error.Error(), "getxattr failed") {
+		t.Errorf("error does not wrap the read failure: %v", r.Error)
+	}
+	if len(rec.daclSetCalls) != 0 {
+		t.Errorf("SetDACL calls = %d, want 0 (an unreadable audit state blocks the write)", len(rec.daclSetCalls))
+	}
+}
+
+// TestDACLCompareEqualSkipsAuditCheck: an object already equal under
+// --compare is skipped before the audit check, so no attribute-12 read is
+// made and an audited-but-equal object is skipped, not refused.
+func TestDACLCompareEqualSkipsAuditCheck(t *testing.T) {
+	s := daclSpec(t, `
+default:
+  acl:
+    - "`+daclACELine+`"
+  dacl_flags:
+    - protected
+`)
+	wantACE, err := nfs4acl.ParseACELine(daclACELine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingTransport{
+		getACL: daclAuditedACL(),
+		daclGet: nfs4acl.DACL{
+			Flags: nfs4acl.ACL4FlagProtected,
+			ACEs:  []nfs4acl.ACE{wantACE},
+		},
+	}
+	r := ProcessPath(rec, transport.Ref{Path: "/tree/obj"}, false, s, Options{DACLMode: true, Compare: true}, 0)
+	if r.Error != nil {
+		t.Fatalf("compare-equal audited object refused: %v", r.Error)
+	}
+	if !r.Skipped {
+		t.Fatal("Skipped = false, want a compare skip")
+	}
+	if rec.getACLCalls != 0 {
+		t.Errorf("GetACL calls = %d, want 0 (a skipped object needs no audit read)", rec.getACLCalls)
+	}
+	if len(rec.daclSetCalls) != 0 {
+		t.Errorf("SetDACL calls = %d, want 0", len(rec.daclSetCalls))
+	}
+}
+
+// TestDACLDryRunReadsNothing: the dry-run report is unconditional and no
+// attribute-12 read (nor any dacl read) is made for it.
+func TestDACLDryRunReadsNothing(t *testing.T) {
+	s := daclSpec(t, `
+default:
+  acl:
+    - "`+daclACELine+`"
+`)
+	rec := &recordingTransport{getACLErr: fmt.Errorf("getxattr failed")}
+	r := ProcessPath(rec, transport.Ref{Path: "/tree/obj"}, false, s, Options{DACLMode: true, DryRun: true}, 0)
+	if r.Error != nil {
+		t.Fatalf("dry run errored: %v", r.Error)
+	}
+	if r.LogMsg != "WOULD: setdacl /tree/obj" {
+		t.Errorf("LogMsg = %q, want %q", r.LogMsg, "WOULD: setdacl /tree/obj")
+	}
+	if rec.getACLCalls != 0 {
+		t.Errorf("GetACL calls = %d, want 0 (a dry run reads nothing)", rec.getACLCalls)
+	}
+	if rec.daclGetCalls != 0 || len(rec.daclSetCalls) != 0 {
+		t.Errorf("dacl traffic on a dry run: GetDACL %d, SetDACL %d", rec.daclGetCalls, len(rec.daclSetCalls))
+	}
+}
+
+// TestDACLCachedACLUsedForAuditCheck: when the run layer hands the audit
+// check a cached attribute-12 read, no extra GetACL is made.
+func TestDACLCachedACLUsedForAuditCheck(t *testing.T) {
+	s := daclSpec(t, `
+default:
+  acl:
+    - "`+daclACELine+`"
+  dacl_flags:
+    - protected
+`)
+	rec := &recordingTransport{}
+	r := ProcessPath(rec, transport.Ref{Path: "/tree/obj"}, false, s,
+		Options{DACLMode: true, CachedACL: daclAuditedACL()}, 0)
+	if !errors.Is(r.Error, ErrAuditedObjectDACL) {
+		t.Fatalf("error = %v, want ErrAuditedObjectDACL from the cached ACL", r.Error)
+	}
+	if rec.getACLCalls != 0 {
+		t.Errorf("GetACL calls = %d, want 0 (the cached read answers the check)", rec.getACLCalls)
+	}
+	if len(rec.daclSetCalls) != 0 {
+		t.Errorf("SetDACL calls = %d, want 0", len(rec.daclSetCalls))
 	}
 }

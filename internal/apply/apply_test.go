@@ -126,6 +126,12 @@ func (r *recordingTransport) GetACL(transport.Ref) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.getACLCalls++
+	if r.getACL == nil && r.getACLErr == nil {
+		// Nothing was staged: a well-formed empty ACL, the answer the dacl
+		// mode's audit check needs to parse. A test that wants an audited or
+		// unreadable object sets getACL or getACLErr.
+		return nfs4acl.Encode(nil), nil
+	}
 	return r.getACL, r.getACLErr
 }
 
@@ -144,6 +150,10 @@ func (r *recordingTransport) GetACLBatch(refs []transport.Ref) ([][]byte, error)
 // SupportsDACL reports the fake's fixed answer. It is part of the optional
 // transport.DACLTransport interface, so the attribute-12 tests never reach it.
 func (r *recordingTransport) SupportsDACL(context.Context) (bool, error) { return true, nil }
+
+// SupportsACLRead reports the fake's fixed answer. It is part of the optional
+// transport.DACLTransport interface, so the attribute-12 tests never reach it.
+func (r *recordingTransport) SupportsACLRead(context.Context) (bool, error) { return true, nil }
 
 func (r *recordingTransport) GetDACL(transport.Ref) (nfs4acl.DACL, error) {
 	r.mu.Lock()

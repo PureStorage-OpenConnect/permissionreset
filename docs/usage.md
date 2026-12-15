@@ -50,7 +50,12 @@ permissionreset --spec permspec.yaml --apply --no-inheritance-note /mnt/fa/data
 # offer it and is refused, and the tool never falls back to acl. Needs
 # --one-filesystem: attribute support is reported per filesystem and is checked
 # once, on the target root. --validate is not supported in this mode in this
-# release. Set the flags per rule with dacl_flags (docs/spec-guide.md).
+# release. Set the flags per rule with dacl_flags (docs/spec-guide.md). A dacl
+# write removes the object's audit ACEs on FlashBlade, so any object that
+# carries audit ACEs is refused (one acl-attribute read before each write) and
+# counted as an error; the check is not atomic, and a real apply first proves
+# the array's audit bypass on a disposable probe, because that read can come
+# back filtered.
 permissionreset --spec permspec.yaml --nfs4-acl-attribute=dacl --transport userspace \
     --one-filesystem --server <server> --export <export> --apply /remote/path
 

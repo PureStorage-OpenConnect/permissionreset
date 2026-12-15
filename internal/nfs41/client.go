@@ -1950,6 +1950,26 @@ func (c *Client) callRefFast(ctx context.Context, ref transport.Ref, label strin
 	})
 }
 
+// callRefFastPinned is callRefFast without the stale-handle recovery: a
+// STALE or BADHANDLE reply fails the call instead of re-resolving ref.Path
+// and sending the same operations to whatever object now sits there. dacl
+// mode uses it for its write, because the audit check before the write was
+// made against ref's handle; a retry on a re-resolved path could write an
+// object the check never saw.
+func (c *Client) callRefFastPinned(ctx context.Context, ref transport.Ref, label string, build func([]byte) []xdr.Nfs_argop4) (readDirReply, error) {
+	fh, err := c.filehandleForRef(ctx, ref)
+	if err != nil {
+		return readDirReply{}, fmt.Errorf("nfs41: %s %s: %w", label, ref.Path, err)
+	}
+	entry, err := c.pickEntry()
+	if err != nil {
+		return readDirReply{}, fmt.Errorf("nfs41: %s %s: %w", label, ref.Path, err)
+	}
+	return retryCall(c, ctx, entry, label+" "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
+		return c.sessionDoFast(callCtx, entry, build(append([]byte(nil), fh...)))
+	}, nil)
+}
+
 func (c *Client) pickEntry() (*poolEntry, error) {
 	if err := c.checkOpen(); err != nil {
 		return nil, err
