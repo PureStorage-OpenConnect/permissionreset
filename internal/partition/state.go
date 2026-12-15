@@ -194,7 +194,7 @@ func lockDir(dir string) (release func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flockExclusive(f); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, fmt.Errorf("another partitioned run holds %s", filepath.Join(dir, "lock"))
@@ -202,7 +202,7 @@ func lockDir(dir string) (release func(), err error) {
 		return nil, err
 	}
 	return func() {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		flockRelease(f)
 		f.Close()
 	}, nil
 }

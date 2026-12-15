@@ -581,6 +581,14 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	if errOut == nil {
 		errOut = io.Discard
 	}
+	// The platform refusals come before everything, evidence close included:
+	// on the restricted platform (windows) the refused features would misbehave
+	// at runtime rather than fail cleanly, and a refusal here has made no
+	// change and opened no transport.
+	if err := platformRefusals(cfg, restrictedPlatform); err != nil {
+		fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		return result, errRunFailed
+	}
 	// reachedEnd is set once the run has done everything it was going to do,
 	// so the evidence can be called complete; any earlier return leaves it false.
 	var reachedEnd bool
@@ -794,7 +802,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	var tr transport.Transport
 	switch cfg.Transport {
 	case "kernel":
-		tr, err = transport.NewKernel(cfg.Root)
+		tr, err = newKernelTransport(cfg.Root)
 	case "userspace":
 		// The transport's own messages -- the server gate, the session slot
 		// grant, a session rebuild, the unsafe-override WARNINGs -- are about

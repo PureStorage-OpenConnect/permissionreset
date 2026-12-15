@@ -13,6 +13,19 @@ the orchestration.
 
 - `Run(ctx, Config, out) (Result, error)` — the main entry point. Branches early
   on `cfg.Validate` to `runValidate`, otherwise runs the apply path.
+- `newKernelTransport(root)` — seam over `transport.NewKernel`, so the package
+  builds on Windows: `run_kernel_unix.go` calls it, `run_kernel_windows.go`
+  refuses with the userspace-only message. Default transport selection is
+  untouched (`cmd/permissionreset/platform.go` owns that).
+- `platformRefusals(cfg, restrictedPlatform)` — pure function, called at the very
+  top of `Run` before any transport or write. On the restricted platform
+  (`restrictedPlatform`, true on Windows: `run_platform_windows.go` /
+  `run_platform_other.go`) it refuses what would misbehave at runtime: `--pfind`
+  and the local walkers, non-empty `Config.Handoff` (partitioned runs), exclude
+  patterns (host path semantics would not match the server's slash paths), and
+  `Config.Evidence` (the sink's directory flush is not implemented there). The
+  Windows build compiles and vets in CI as a cross-compile; there is no native
+  Windows run or qualification. Behavior on other platforms is unchanged.
 - `runValidate(...)` — read-only validation. Enumerates via `walk.Prepass` with a
   no-op fix (so it works under userspace). Batches ACL reads via `GetACLBatch`
   for NFSv4 (4 per COMPOUND).

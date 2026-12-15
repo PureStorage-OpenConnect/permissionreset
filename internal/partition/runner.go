@@ -101,6 +101,13 @@ var ErrIncomplete = errors.New("partitioned run incomplete")
 // independent of it. Cancellation does: the partition in flight is recorded as
 // failed and nothing after it starts.
 func Execute(ctx context.Context, p *Plan, o Options, runOne RunFunc) (*Report, error) {
+	// Before anything: no state directory is created, no lock taken, no
+	// partition started on a platform that cannot run them (lock_other.go on
+	// !unix). The CLI's --partitions command checks this too, before Load even
+	// reads the manifest; this is the in-process entry point's own guard.
+	if err := PlatformSupported(); err != nil {
+		return nil, err
+	}
 	out := o.Out
 	if out == nil {
 		out = io.Discard

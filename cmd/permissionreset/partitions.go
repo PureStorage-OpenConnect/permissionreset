@@ -51,6 +51,13 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 			return 1
 		}
 	}
+	// Before Load, before any state directory exists: a platform that cannot
+	// run partitioned jobs (lock_other.go on !unix) refuses here, with the same
+	// message Execute would give its in-process callers.
+	if err := partition.PlatformSupported(); err != nil {
+		fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		return 1
+	}
 	plan, err := partition.Load(*f.partitions)
 	if err != nil {
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)

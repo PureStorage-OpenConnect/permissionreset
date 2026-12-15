@@ -80,7 +80,10 @@ from a missing or failed read to a SetACL call.
 - `--compare` uses `nfs4acl.ACLEqual` (structural), not `bytes.Equal` — arrays normalize stored ACLs.
 - A matching rule REPLACES the default entirely. Fields the rule omits are zero, not inherited.
 - ref.Path must always be set (spec matching, logging, stale-FH recovery). ref.FH may be nil.
-- Ownership validation uses `syscall.Lstat` (kernel mount authority), not the transport.
+- Ownership validation uses `syscall.Lstat` (kernel mount authority), not the transport. It lives in
+  `apply_unix.go`; `apply_other.go` (Windows) has the twin that refuses when the spec names
+  owner/group, and passes a spec without them identically. There is no native Windows run or
+  qualification of this package: it builds and vets in CI as a cross-compile only.
 
 ## Test seam
 
@@ -93,7 +96,10 @@ from a missing or failed read to a SetACL call.
 - `uidGidCache` is package-level `sync.Map` — survives across calls, caches nsswitch lookups.
 - SMB backend exists but is broken (RISKS.md #8: passes local paths, smbcacls expects share-relative). Protocol "smb" is rejected at spec validation.
 - `cachedMode == 0` means "unknown" (stat again), not "mode is 0000".
-- `validateOwnership` bypasses the transport and calls `syscall.Lstat` directly — correct under userspace because the kernel mount is the uid/gid authority.
+- `validateOwnership` (in `apply_unix.go`) bypasses the transport and calls `syscall.Lstat` directly
+  — correct under userspace because the kernel mount is the uid/gid authority. The `!unix` twin in
+  `apply_other.go` cannot stat, so it reports the refusal as a validation mismatch on every object
+  an owner/group rule covers.
 - `ProbePreflight` builds its fallback probe ACL with `nfs4acl.SplitACL`/`JoinACL` now, the same
   raw-split functions `applyKeepDACL` uses for the real write — there is no separate
   `keepAllowDeny` helper anymore; one split/join implementation means the probe's prediction of

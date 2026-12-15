@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Go repair engine (`internal/walk`, `internal/apply`, `internal/run`, and the packages they
+  are built from) now builds and vets for Windows in CI as a cross-compile, so a GUI can call
+  `run.Run` in-process on a Windows client with the userspace NFSv4.1 transport. There is no
+  native Windows run or qualification. On Windows these are refused up front, before any transport
+  is created or anything is written: the kernel transport, `--pfind` and the local walkers,
+  spec owner/group validation, exclude patterns (they would use host path semantics and not match
+  the server's slash paths), partitioned runs, and evidence output (until implemented). The
+  default transport selection is unchanged on every platform. Known gap: server-side paths still
+  use host path functions in places (the CLI target path, handoff keys, partition roots), so a
+  Windows target given as `/export/data` is rejected or mis-normalized rather than written
+  wrongly; an in-process caller must pass slash paths.
+
 ### Fixed
 
 - NFS ACL decode and encode now refuse a malformed or oversize ACL with a clear error instead of

@@ -26,7 +26,6 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/summary"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/tuning"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -46,7 +45,6 @@ var (
 	executablePath = os.Executable
 	openMounts     = func() (io.ReadCloser, error) { return os.Open("/proc/mounts") }
 	hostname       = os.Hostname
-	getRlimit      = unix.Getrlimit
 )
 
 // writeHeapProfile writes a live-heap profile to path, through a temporary file
@@ -1290,9 +1288,8 @@ func announceParams(effective, fromFile tuning.Params, typed map[string]bool) st
 // fixed schema and range validation still run.
 func validateTuningParams(params tuning.Params, transportName string, explicit map[string]bool) error {
 	var soft uint64 = ^uint64(0)
-	var nofile unix.Rlimit
-	if err := getRlimit(unix.RLIMIT_NOFILE, &nofile); err == nil {
-		soft = nofile.Cur
+	if nofile, ok := nofileSoftLimit(); ok {
+		soft = nofile
 	}
 	return tuning.ValidateParams(params, transportName, explicit, soft)
 }

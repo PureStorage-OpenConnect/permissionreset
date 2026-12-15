@@ -1,3 +1,5 @@
+//go:build !windows
+
 package nfs41
 
 import (
