@@ -687,6 +687,11 @@ func withTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 // A transport that cannot read owner and group is refused as a mismatch, never
 // silently passed: a spec naming owner/group that validates green without the
 // ids being read is a run reporting success over objects it never checked.
+//
+// A field the server reports as a name rather than an id arrives as the -1
+// sentinel (see transport.OwnerReader): reported as a clear detail only when
+// the rule names that field, and ignored entirely otherwise, so an owner-only
+// rule over an export that groups by name still validates.
 func validateOwnership(t transport.Transport, ref transport.Ref, perms *spec.RulePerms) string {
 	if perms.Owner == "" && perms.Group == "" {
 		return ""
@@ -703,12 +708,38 @@ func validateOwnership(t transport.Transport, ref transport.Ref, perms *spec.Rul
 	if err != nil {
 		return fmt.Sprintf("owner/group read: %v", err)
 	}
-	var parts []string
-	if perms.Owner != "" && uid != int64(wantUID) {
-		parts = append(parts, fmt.Sprintf("uid=%d want=%d", uid, wantUID))
+	// A -1 is OwnerReader's sentinel for "the server reported a name for this
+	// field, not a numeric id". It is a read result only for the field the
+	// rule asked about: an unrequested name-valued field says nothing about
+	// this object's conformance, so it must not surface -- not as
+	// "uid=-1 want=..." and not at all. A requested one gets a detail naming
+	// what the server sent, because a numeric-mismatch detail over the
+	// sentinel would claim we compared an id we never read.
+	var parts, nameFields []string
+	if perms.Owner != "" {
+		switch {
+		case uid < 0:
+			nameFields = append(nameFields, "owner")
+		case uid != int64(wantUID):
+			parts = append(parts, fmt.Sprintf("uid=%d want=%d", uid, wantUID))
+		}
 	}
-	if perms.Group != "" && gid != int64(wantGID) {
-		parts = append(parts, fmt.Sprintf("gid=%d want=%d", gid, wantGID))
+	if perms.Group != "" {
+		switch {
+		case gid < 0:
+			nameFields = append(nameFields, "group")
+		case gid != int64(wantGID):
+			parts = append(parts, fmt.Sprintf("gid=%d want=%d", gid, wantGID))
+		}
+	}
+	if len(nameFields) > 0 {
+		var detail string
+		if len(nameFields) == 2 {
+			detail = "owner/group read: server returned names for owner and group, not numeric ids"
+		} else {
+			detail = fmt.Sprintf("owner/group read: server returned a name for %s, not a numeric id", nameFields[0])
+		}
+		parts = append([]string{detail}, parts...)
 	}
 	return strings.Join(parts, ", ")
 }

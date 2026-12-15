@@ -81,6 +81,47 @@ func TestValidateOwnershipThroughTransport(t *testing.T) {
 			read:  ownerRead{uid: 999999, gid: 1001},
 			want:  "",
 		},
+		// The -1 sentinel (transport.OwnerReader): the server reported a
+		// name for that field, not a numeric id. A requested -1 must never
+		// print as a numeric comparison over the sentinel.
+		{
+			name:  "requested owner is a name on the server",
+			perms: spec.RulePerms{Owner: "1000"},
+			read:  ownerRead{uid: -1, gid: 1001},
+			want:  "owner/group read: server returned a name for owner, not a numeric id",
+		},
+		{
+			name:  "requested group is a name on the server",
+			perms: spec.RulePerms{Group: "1001"},
+			read:  ownerRead{uid: 1000, gid: -1},
+			want:  "owner/group read: server returned a name for group, not a numeric id",
+		},
+		{
+			name:  "both requested both names",
+			perms: spec.RulePerms{Owner: "1000", Group: "1001"},
+			read:  ownerRead{uid: -1, gid: -1},
+			want:  "owner/group read: server returned names for owner and group, not numeric ids",
+		},
+		{
+			// The finding this guards: group "staff@example.com" on an
+			// export without id mapping must not sink an owner-only rule.
+			name:  "name-valued group ignored when rule names only owner",
+			perms: spec.RulePerms{Owner: "1000"},
+			read:  ownerRead{uid: 1000, gid: -1},
+			want:  "",
+		},
+		{
+			name:  "name-valued owner ignored when rule names only group",
+			perms: spec.RulePerms{Group: "1001"},
+			read:  ownerRead{uid: -1, gid: 1001},
+			want:  "",
+		},
+		{
+			name:  "numeric field still compares beside a name-valued one",
+			perms: spec.RulePerms{Owner: "1000", Group: "1001"},
+			read:  ownerRead{uid: 5, gid: -1},
+			want:  "owner/group read: server returned a name for group, not a numeric id, uid=5 want=1000",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

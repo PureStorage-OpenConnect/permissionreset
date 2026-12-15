@@ -1175,9 +1175,13 @@ func (c *Client) Stat(ref transport.Ref) (transport.Attr, error) {
 // off the wire, so ownership validation works without a kernel mount.
 //
 // With AUTH_SYS and no server-side id mapping the values are decimal ids
-// ("1000"). A server that reports names ("alice@domain") fails here with an
-// error naming the value: numeric ids are what gets compared, and a name
-// silently treated as a mismatch would misreport every object.
+// ("1000"). A value that is a name ("alice@domain") rather than an id reads
+// as -1 with no error: the server refused to answer that one field, but the
+// other field's numeric id is still good, and an error here would fail a
+// rule that only ever asked about the other field. validateOwnership in
+// internal/apply turns a -1 into a clear detail when -- and only when --
+// the spec actually names that field. A genuinely failed read (the server
+// omitted the attribute, a stale filehandle) is still an error.
 //
 // Stat deliberately does not ask for these attributes; the walk never needs
 // them and the attribute cache would pay for the extra bytes on every object.
@@ -1199,7 +1203,10 @@ func (c *Client) Owner(ref transport.Ref) (int64, int64, error) {
 
 // decodeOwnerAttribute decodes one FATTR4_OWNER / FATTR4_OWNER_GROUP value: an
 // XDR string (length-prefixed UTF-8, padded to 4) holding either a decimal id
-// or a name. A name is refused, naming the value.
+// or a name. A name is the -1 sentinel, not an error -- the caller compares
+// numeric ids, and it is the caller's decision whether the field it asked
+// about matters. Only a read that failed (the attribute omitted or truncated)
+// is an error.
 func decodeOwnerAttribute(attrs map[uint32][]byte, bit uint32) (int64, error) {
 	raw, ok := attrs[bit]
 	if !ok {
@@ -1214,7 +1221,7 @@ func decodeOwnerAttribute(attrs map[uint32][]byte, bit uint32) (int64, error) {
 	value := string(raw[4 : 4+n])
 	id, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("FATTR4_%s is %q, not a numeric id: numeric ids are compared, and the server reported a name; enable id mapping or drop owner/group from the spec", ownerAttrName(bit), value)
+		return -1, nil
 	}
 	return id, nil
 }

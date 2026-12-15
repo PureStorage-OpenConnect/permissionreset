@@ -37,10 +37,11 @@ func TestOwnerReadsNumericIds(t *testing.T) {
 	}
 }
 
-// TestOwnerRejectsNameValue pins the refusal when the server reports names
-// rather than ids: numeric ids are what gets compared, and a name silently
-// treated as a mismatch would misreport every object. The error names the
-// value so the operator can see what the server sent.
+// TestOwnerRejectsNameValue pins the -1 sentinel when the server reports names
+// rather than ids: a name-valued field reads as -1 with NO error, so a rule
+// naming only the other field still gets its numeric id and validates. The
+// clear refusal detail lives in apply.validateOwnership, which sees the
+// request; Owner itself cannot know which field the caller asked about.
 func TestOwnerRejectsNameValue(t *testing.T) {
 	srv := startFakeServer(t, withMaxFileSize(1<<46))
 	srv.AddTree(map[string][]fakeEntry{
@@ -53,11 +54,63 @@ func TestOwnerRejectsNameValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	uid, gid, err := cl.Owner(transport.Ref{Path: "/f.txt", FH: fh})
+	if err != nil {
+		t.Fatalf("Owner of name-valued ids = error %v, want nil with -1 sentinels", err)
+	}
+	if uid != -1 || gid != -1 {
+		t.Errorf("Owner = (%d, %d), want (-1, -1) for name-valued attributes", uid, gid)
+	}
+}
+
+// TestOwnerMixedNameAndNumeric pins the shape that made an owner-only rule
+// over a staff-grouped export fail before: owner numeric, group a name. The
+// numeric field must arrive as its id and the name-valued field as -1, with no
+// error, so validateOwnership can compare the owner and ignore the group.
+func TestOwnerMixedNameAndNumeric(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	srv.AddTree(map[string][]fakeEntry{
+		"/": {{Name: "f.txt", FH: "fh-f", Owner: "1000", OwnerGroup: "staff@example.com"}},
+	})
+	defer srv.Close()
+
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/"})
+	fh, err := cl.resolvePath(context.Background(), "/f.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, gid, err := cl.Owner(transport.Ref{Path: "/f.txt", FH: fh})
+	if err != nil {
+		t.Fatalf("Owner = error %v, want nil (the group name is not a read failure)", err)
+	}
+	if uid != 1000 {
+		t.Errorf("uid = %d, want 1000", uid)
+	}
+	if gid != -1 {
+		t.Errorf(`gid = %d, want -1 for the name "staff@example.com"`, gid)
+	}
+}
+
+// TestOwnerOmittedAttributeStillErrors pins what a real read failure still
+// looks like: an attribute the server omits is an error, not a -1 -- the
+// operator has to see that the ids were never returned at all.
+func TestOwnerOmittedAttributeStillErrors(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	srv.AddTree(map[string][]fakeEntry{
+		"/": {{Name: "f.txt", FH: "fh-f", Owner: "1000", OwnerGroup: "1001", NoOwnerAttrs: true}},
+	})
+	defer srv.Close()
+
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/"})
+	fh, err := cl.resolvePath(context.Background(), "/f.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, _, err = cl.Owner(transport.Ref{Path: "/f.txt", FH: fh})
 	if err == nil {
-		t.Fatal("Owner of a name-valued owner = nil error, want a refusal naming the value")
+		t.Fatal("Owner with omitted FATTR4_OWNER = nil error, want a refusal")
 	}
-	for _, want := range []string{"nobody@fakeserver", "not a numeric id"} {
+	for _, want := range []string{"FATTR4_OWNER", "omitted"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}

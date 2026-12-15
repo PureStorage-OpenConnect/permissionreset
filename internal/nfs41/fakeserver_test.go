@@ -133,6 +133,10 @@ type fakeEntry struct {
 	// these fields existed keep their meaning.
 	Owner      string
 	OwnerGroup string
+	// NoOwnerAttrs omits both owner attributes from every reply, as a server
+	// that does not support them does. Client.Owner must report that as an
+	// error, distinct from the -1 it returns for a name-valued attribute.
+	NoOwnerAttrs bool
 }
 
 // fhTarget is what an effective filehandle resolves to. The fake keeps one
@@ -2313,8 +2317,10 @@ func (s *fakeServer) attrsFor(fh string, request []uint32) xdr.Fattr4 {
 	if ownerGroup == "" {
 		ownerGroup = "nogroup@fakeserver"
 	}
-	add(fattr4Owner, xdrOpaque([]byte(owner)))
-	add(fattr4OwnerGroup, xdrOpaque([]byte(ownerGroup)))
+	if !entry.NoOwnerAttrs {
+		add(fattr4Owner, xdrOpaque([]byte(owner)))
+		add(fattr4OwnerGroup, xdrOpaque([]byte(ownerGroup)))
+	}
 
 	if len(bits) == 0 {
 		return xdr.Fattr4{}

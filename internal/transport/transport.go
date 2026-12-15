@@ -130,8 +130,16 @@ type DirBatcher interface {
 //
 // A transport that cannot read owner and group omits the interface; a caller
 // that needs them must refuse rather than silently pass. Returning an error
-// is always the right shape for a read that fails -- a stale filehandle the
-// transport could not recover, a server that reports names instead of ids.
+// is the right shape for a read that fails -- a stale filehandle the
+// transport could not recover, a server that omitted the attribute.
+//
+// A field the server reports as a NAME rather than a numeric id ("alice@
+// domain") is returned as -1 with no error: it is the other field's answer
+// that is unknown, not the read that failed, and a rule that asks only about
+// the readable field must still validate it. A caller must treat a -1 for a
+// field it requested as "could not read", never as a numeric mismatch --
+// internal/apply.validateOwnership reports it as a clear detail naming the
+// field.
 type OwnerReader interface {
 	Owner(ref Ref) (uid, gid int64, err error)
 }
