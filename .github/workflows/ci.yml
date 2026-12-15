@@ -240,6 +240,19 @@ jobs:
           go test ./cmd/build_spec/ -run 'SmbPlan|SaclPlan|SpecJSON|Descriptor|SIDMap|FromSpecJSON'
           if ($LASTEXITCODE -ne 0) { throw "go test (cmd/build_spec) exited $LASTEXITCODE" }
 
+      # The repair engine's platform seams, on the platform they gate: the
+      # kernel-transport refusal, run's platform refusals (pfind, handoff,
+      # exclude, evidence), partition's up-front PlatformSupported refusal,
+      # apply's owner/group-validation refusal, and walk's local-walker
+      # refusal. These are the only tests of those packages that are not
+      # tagged to a Unix build; every other test in them needs the Unix
+      # walkers and the kernel transport. A -run matching nothing in a package
+      # passes, which is fine -- it means that package carries no seam tests.
+      - name: tests of the Windows repair seams
+        run: |
+          go test ./internal/walk/ ./internal/apply/ ./internal/run/ ./internal/partition/ -run 'Windows|PlatformRefusals|PlatformSupported|RefusedOnThisBuild|RefusedWithoutOwnerGroup'
+          if ($LASTEXITCODE -ne 0) { throw "go test (repair seams) exited $LASTEXITCODE" }
+
       - name: build-spec.exe output matches the golden files
         run: |
           $exe = Join-Path $env:RUNNER_TEMP 'build-spec.exe'
@@ -409,10 +422,23 @@ jobs:
             GOOS="$goos" GOARCH="$goarch" go vet ./...
           done
 
-          # build-spec is the only command that compiles on Windows today;
-          # walk and apply use syscall.Stat_t which has no Windows equivalent.
-          echo "=== windows/amd64 (build-spec only) ==="
+          # The Go repair engine (permissionreset and every package it is
+          # built from) compiles on Windows as a cross-compile: the platform
+          # split lives in tagged files, and the features that would misbehave
+          # at runtime (the kernel transport, --pfind and the local walkers,
+          # exclude patterns, partitioned runs, evidence output) are refused
+          # up front instead of ported. There is no native Windows run or
+          # qualification of the repair engine; this step only keeps it
+          # compiling and type-checking, tests included (vet covers _test.go).
+          # ./... is not used because cmd/sweep, internal/treegen and
+          # internal/tuning are not ported to the platform split yet.
+          echo "=== windows/amd64 (repair path) ==="
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/permissionreset/
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/build_spec/
+          GOOS=windows GOARCH=amd64 go vet \
+            ./cmd/permissionreset ./internal/run ./internal/walk ./internal/apply ./internal/partition \
+            ./internal/restore ./internal/checkpoint ./internal/evidence ./internal/nfs4acl ./internal/summary \
+            ./internal/transport ./internal/nfs41 ./internal/signals ./internal/spec
 
       - name: smoke test - permissionreset
         run: |

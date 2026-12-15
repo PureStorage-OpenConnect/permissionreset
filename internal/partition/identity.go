@@ -3,7 +3,6 @@ package partition
 import (
 	"fmt"
 	"os"
-	"syscall"
 )
 
 // Identity is a partition root's device and inode as the kernel transport sees
@@ -43,11 +42,11 @@ func CheckIdentity(p *Plan, oneFilesystem bool) (map[string]Identity, error) {
 		if !fi.IsDir() {
 			return nil, fmt.Errorf("partition %q: %s is not a directory", j.Name, j.Root)
 		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
+		dev, ino, ok := fileID(fi)
 		if !ok {
 			return nil, fmt.Errorf("partition %q: no device/inode for %s", j.Name, j.Root)
 		}
-		id := Identity{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}
+		id := Identity{Dev: dev, Ino: ino}
 		if other, dup := seen[id]; dup {
 			return nil, fmt.Errorf("partitions %q and %q are the same directory (device %d inode %d): a bind mount or a second mount aliases one tree under two names",
 				other, j.Name, id.Dev, id.Ino)
