@@ -194,7 +194,11 @@ func lockDir(dir string) (release func(), err error) {
 	if err := flockExclusive(f); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another partitioned run holds %s", filepath.Join(dir, "lock"))
+			// %w, not a bare message: callers branch on the contention
+			// sentinel (errors.Is(err, syscall.EWOULDBLOCK) -- see
+			// lock_windows_test.go), and dropping the cause here makes the
+			// operator text and the sentinel mutually exclusive.
+			return nil, fmt.Errorf("another partitioned run holds %s: %w", filepath.Join(dir, "lock"), err)
 		}
 		return nil, err
 	}
