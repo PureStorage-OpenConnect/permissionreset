@@ -1,0 +1,320 @@
+// Package scan drives a read-only "Scan": it walks a server tree, compares every
+// object against a permission spec, and returns a machine-readable Report -- the
+// engine a GUI runs without the command line in the loop.
+//
+// It is a thin wrapper over run.Run in validate mode. Everything about the walk,
+// the spec matching and the counting lives in internal/run; scan never
+// reimplements them and never calls anything but run.Run on the tree. The whole
+// point is that a GUI Scan and a CLI --validate produce identical numbers, because
+// they are the same run.
+//
+// Portability: nothing here uses a Unix-only API. A Scan is offline-testable
+// against an in-memory transport and builds for Windows and macOS as the engine
+// does.
+package scan
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
+)
+
+// maxProblemLines bounds how many of the run's log lines a Report carries. The
+// validate log holds only what went wrong -- mismatches and object errors -- so
+// this is "the first N problems," not a sample of the whole tree.
+const maxProblemLines = 200
+
+// defaultBatchSize is the validate worker batch scan.Run hands to run.Run. A GUI
+// scan does not tune it; this is just enough to satisfy run's BatchSize >= 1
+// requirement and group ACL reads sensibly.
+const defaultBatchSize = 256
+
+// Request describes one Scan. Root is the directory to walk; Server and Export
+// name the userspace NFS endpoint used when the caller does not supply its own
+// Transport. Exactly one of Spec or SpecYAML names the rules to check against.
+//
+// No field here is secret except the Auth identity, and Auth is never copied into
+// the Report or persisted.
+type Request struct {
+	Root     string
+	Spec     *spec.Spec
+	SpecYAML []byte
+	Server   string
+	Export   string
+	Auth     *nfs41.AuthSys
+	Exclude  []string
+	// Workers bounds the run's concurrency. Zero lets run pick its userspace
+	// default.
+	Workers int
+
+	// Transport is a test seam. When non-nil it is handed to run.Run as
+	// Config.TransportInstance: run uses it directly and does NOT close it (the
+	// caller owns it), and no real endpoint is contacted. When nil, Scan lets run
+	// build a fresh userspace transport from Server/Export/Auth for this call and
+	// close it on the way out -- a fresh transport per Scan, exactly as the CLI
+	// does for --transport=userspace.
+	Transport transport.Transport
+}
+
+// Scan runs a read-only validate over req.Root and returns the Report. It returns
+// whatever run.Run returns as its error: a clean tree is a nil error, while a
+// tree with mismatches, an interrupted run, or a refused spec is a non-nil error.
+// In every case the Report describes what the run actually did, so a caller can
+// render a useful screen on a non-nil error (a cancelled or partial scan, say).
+//
+// progress, if non-nil, is forwarded to run.Config.Progress and is never called
+// after Scan returns. now supplies the start/finish timestamps; pass time.Now in
+// production, a fixed clock in tests.
+func Scan(ctx context.Context, req Request, progress func(run.Progress), now func() time.Time) (Report, error) {
+	if now == nil {
+		now = time.Now
+	}
+	sp := req.Spec
+	if sp == nil {
+		if len(req.SpecYAML) == 0 {
+			return Report{}, fmt.Errorf("scan: request has neither Spec nor SpecYAML")
+		}
+		parsed, err := spec.Parse(req.SpecYAML, "scan-request")
+		if err != nil {
+			return Report{}, fmt.Errorf("scan: parse spec: %w", err)
+		}
+		sp = parsed
+	}
+
+	// Both sinks are bounded so a huge or chatty run cannot grow the GUI's memory.
+	// Log holds only failures and mismatches; ErrOut holds the run's notes,
+	// warnings and any transport messages (the build path only), and is captured
+	// but not surfaced in the Report.
+	logSink := newLineSink(maxProblemLines)
+	errSink := newLineSink(64)
+
+	started := now()
+	cfg := run.Config{
+		Root:              req.Root,
+		Spec:              sp,
+		Exclude:           req.Exclude,
+		Validate:          true,
+		Apply:             false,
+		DryRun:            false,
+		Transport:         "userspace",
+		Server:            req.Server,
+		Export:            req.Export,
+		Auth:              req.Auth,
+		SkipIdentityCheck: true,
+		Quiet:             true,
+		Workers:           req.Workers,
+		BatchSize:         defaultBatchSize,
+		Log:               logSink,
+		ErrOut:            errSink,
+		Progress:          progress,
+		// TransportInstance is req.Transport (nil in production, where run builds
+		// and closes a userspace transport from the fields above). Evidence and
+		// Checkpoint are deliberately left nil: a Scan is read-only and stateless.
+		TransportInstance: req.Transport,
+	}
+	res, runErr := run.Run(ctx, cfg, io.Discard)
+	finished := now()
+
+	return buildReport(req, started, finished, res, logSink, runErr), runErr
+}
+
+// Counts is the headline tally of a Scan, derived from run.Result. The mapping is
+// deliberately explicit so the Report and the CLI --validate summary cannot drift:
+//
+//	Enumerated     = Result.Stats.Enumerated  (objects the run admitted for checking)
+//	Matched        = Result.MatchCount
+//	Mismatched     = Result.MismatchCount
+//	UnreadableDirs = Result.DirFixErrors + Result.ReaddirErrors
+//	                 (directories whose listing failed and could not be repaired;
+//	                  their whole subtrees were never checked -- the same figure
+//	                  --validate prints as "Unreadable dirs")
+//	Excluded       = Result.Stats.Excluded
+//	Symlinks       = Result.Stats.Symlinks    (not followed, not checked)
+//	ObjectErrors   = Result.UnreadableCount   (objects whose stat or ACL read failed,
+//	                  so neither matched nor mismatched)
+//	WalkErrors     = Result.WalkErrors
+//	Errors         = Result.TotalErrors       (the headline count the CLI prints;
+//	                  = ObjectErrors + WalkErrors + UnreadableDirs + Mismatched)
+type Counts struct {
+	Enumerated     int64 `json:"enumerated"`
+	Matched        int64 `json:"matched"`
+	Mismatched     int64 `json:"mismatched"`
+	UnreadableDirs int64 `json:"unreadableDirs"`
+	Excluded       int64 `json:"excluded"`
+	Symlinks       int64 `json:"symlinks"`
+	ObjectErrors   int64 `json:"objectErrors"`
+	WalkErrors     int64 `json:"walkErrors"`
+	Errors         int64 `json:"errors"`
+}
+
+// Verdict is the one-word outcome a GUI shows. The four values below are the only
+// ones Scan produces.
+const (
+	VerdictAllMatch   = "all match"
+	VerdictMismatches = "mismatches"
+	VerdictIncomplete = "incomplete"
+	VerdictCancelled  = "cancelled"
+)
+
+// Report is the durable record of one Scan. It carries no secrets: Server and
+// Export identify the endpoint, but the Auth identity is never copied here.
+type Report struct {
+	StartedAt  time.Time     `json:"startedAt"`
+	FinishedAt time.Time     `json:"finishedAt"`
+	Elapsed    time.Duration `json:"elapsedNs"`
+
+	Root   string `json:"root"`
+	Server string `json:"server,omitempty"`
+	Export string `json:"export,omitempty"`
+
+	Counts Counts `json:"counts"`
+
+	// Complete is true only when the run walked the whole tree without being
+	// interrupted and without hitting any unreadable directory, walk error, or
+	// unreadable object. A cancelled or partial scan is not complete.
+	Complete bool `json:"complete"`
+	// Incomplete lists the human-readable reasons Complete is false -- cancelled,
+	// unreadable directories, enumeration errors, unreadable objects. It is empty
+	// when Complete is true.
+	Incomplete []string `json:"incomplete,omitempty"`
+	// Verdict is one of the Verdict* constants.
+	Verdict string `json:"verdict"`
+
+	// Problems carries up to the first maxProblemLines lines from the run's error
+	// log: mismatch details and object-error lines, oldest first.
+	Problems []string `json:"problems,omitempty"`
+}
+
+func buildReport(req Request, started, finished time.Time, res run.Result, logSink *lineSink, runErr error) Report {
+	unreadableDirs := int64(res.DirFixErrors + res.ReaddirErrors)
+
+	c := Counts{
+		Enumerated:     res.Stats.Enumerated,
+		Matched:        res.MatchCount,
+		Mismatched:     res.MismatchCount,
+		UnreadableDirs: unreadableDirs,
+		Excluded:       res.Stats.Excluded,
+		Symlinks:       res.Stats.Symlinks,
+		ObjectErrors:   res.UnreadableCount,
+		WalkErrors:     res.WalkErrors,
+		Errors:         res.TotalErrors,
+	}
+
+	var reasons []string
+	if res.Interrupted {
+		reasons = append(reasons, "cancelled: the scan was interrupted before it finished")
+	}
+	if unreadableDirs > 0 {
+		reasons = append(reasons, fmt.Sprintf("unreadable directories: %d directories could not be read; their subtrees were not checked", unreadableDirs))
+	}
+	if res.WalkErrors > 0 {
+		reasons = append(reasons, fmt.Sprintf("enumeration errors: %d errors while walking the tree", res.WalkErrors))
+	}
+	if res.UnreadableCount > 0 {
+		reasons = append(reasons, fmt.Sprintf("unreadable objects: %d objects could not be read or compared", res.UnreadableCount))
+	}
+
+	// Complete means "the whole tree was seen and understood." Any interruption,
+	// unreadable directory, walk error, or unreadable object makes it false, which
+	// is exactly what keeps Verdict from ever claiming "all match" on a tree the
+	// run did not fully check.
+	complete := !res.Interrupted && unreadableDirs == 0 && res.WalkErrors == 0 && res.UnreadableCount == 0
+
+	// Precedence: cancelled > incomplete > mismatches > all match. A scan that
+	// stopped early is reported as such rather than as a clean "mismatches," which
+	// would overstate confidence in a partial result.
+	var verdict string
+	switch {
+	case res.Interrupted:
+		verdict = VerdictCancelled
+	case !complete:
+		verdict = VerdictIncomplete
+	case c.Mismatched > 0 || c.Errors > 0:
+		verdict = VerdictMismatches
+	default:
+		verdict = VerdictAllMatch
+	}
+
+	problems, _ := logSink.snapshot()
+
+	return Report{
+		StartedAt:  started,
+		FinishedAt: finished,
+		Elapsed:    finished.Sub(started),
+		Root:       req.Root,
+		Server:     req.Server,
+		Export:     req.Export,
+		Counts:     c,
+		Complete:   complete,
+		Incomplete: reasons,
+		Verdict:    verdict,
+		Problems:   problems,
+	}
+}
+
+// lineSink is an io.Writer that keeps at most max complete lines and drops the
+// rest, so a bounded buffer holds the first few problem lines without growing with
+// the tree. It is safe for concurrent use: run hands Log to many workers.
+type lineSink struct {
+	mu      sync.Mutex
+	max     int
+	keep    []string
+	dropped int
+	carry   []byte
+}
+
+func newLineSink(max int) *lineSink { return &lineSink{max: max} }
+
+const maxCarry = 1 << 16 // a single unterminated line is capped so carry stays bounded
+
+func (s *lineSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(p)
+	if len(s.keep) >= s.max {
+		// Past the cap we no longer parse: count what we can and discard, keeping
+		// memory bounded regardless of how much the run writes.
+		s.dropped++
+		return n, nil
+	}
+	data := s.carry
+	data = append(data, p...)
+	for {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			break
+		}
+		line := string(data[:i])
+		data = data[i+1:]
+		if line != "" {
+			if len(s.keep) < s.max {
+				s.keep = append(s.keep, line)
+			} else {
+				s.dropped++
+			}
+		}
+	}
+	if len(data) > maxCarry {
+		// Drop a runaway partial line rather than let carry grow.
+		s.dropped++
+		data = data[len(data)-maxCarry:]
+	}
+	s.carry = data
+	return n, nil
+}
+
+func (s *lineSink) snapshot() (lines []string, dropped int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.keep))
+	copy(out, s.keep)
+	return out, s.dropped
+}
