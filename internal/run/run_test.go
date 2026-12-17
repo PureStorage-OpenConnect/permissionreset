@@ -1747,7 +1747,7 @@ func TestACLWarningKeepDACLAtLeastWording(t *testing.T) {
 // a directory whose ReadDir fails disappears from the walk, so its subtree is
 // never checked, and a verdict that counts only what was checked reports a
 // green run over a tree it did not see.
-func validateTreeWithUnreadable(t *testing.T, breakSub bool) (Result, error, string) {
+func validateTreeWithUnreadable(t *testing.T, breakSub bool) (Result, string, error) {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads directories regardless of permission bits")
@@ -1798,14 +1798,14 @@ func validateTreeWithUnreadable(t *testing.T, breakSub bool) (Result, error, str
 		Quiet:     true,
 		ErrOut:    &errOut,
 	}, &out)
-	return got, err, out.String()
+	return got, out.String(), err
 }
 
 // TestValidateUnreadableDirectoryIsNotGreen: a directory whose ReadDir fails
 // removes its whole subtree from the comparison. Validation must not report
 // success over a tree it could not fully see.
 func TestValidateUnreadableDirectoryIsNotGreen(t *testing.T) {
-	got, err, summary := validateTreeWithUnreadable(t, true)
+	got, summary, err := validateTreeWithUnreadable(t, true)
 	if !errors.Is(err, errRunFailed) {
 		t.Fatalf("Run() error = %v, want errRunFailed: an unreadable directory must not validate green", err)
 	}
@@ -1824,7 +1824,7 @@ func TestValidateUnreadableDirectoryIsNotGreen(t *testing.T) {
 // without the unreadable directory validates clean, with no unreadable-dirs
 // line, exactly as before.
 func TestValidateAllReadableStillGreen(t *testing.T) {
-	got, err, summary := validateTreeWithUnreadable(t, false)
+	got, summary, err := validateTreeWithUnreadable(t, false)
 	if err != nil {
 		t.Fatalf("Run() error = %v, want nil over a fully readable matching tree", err)
 	}
@@ -1849,7 +1849,7 @@ func TestValidateAllReadableStillGreen(t *testing.T) {
 // directory under the unreadable one is never reached, so it cannot add a
 // count of its own.
 func TestValidateUnreadableRootSubtreeCountedOnce(t *testing.T) {
-	got, err, _ := validateTreeWithUnreadable(t, true)
+	got, _, err := validateTreeWithUnreadable(t, true)
 	if !errors.Is(err, errRunFailed) {
 		t.Fatalf("Run() error = %v, want errRunFailed", err)
 	}
