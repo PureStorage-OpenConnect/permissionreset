@@ -2220,6 +2220,10 @@ func lockEntryUntil(rw *sync.RWMutex, deadline time.Time) bool {
 	if rw.TryLock() {
 		return true
 	}
+	if !time.Now().Before(deadline) {
+		// The budget is already spent: do not start another wait per entry.
+		return false
+	}
 	ticker := time.NewTicker(lifecycleRetryInterval)
 	defer ticker.Stop()
 	for {
