@@ -372,6 +372,9 @@ type fakeServer struct {
 	sawCachethis bool
 
 	injections map[uint32]*injection
+	// consumedInjections counts injections actually answered, per op. See
+	// ConsumedInjections.
+	consumedInjections map[uint32]int
 	// dropReplyAfter counts, per opnum, how many more COMPOUND replies to throw
 	// away after the operation has already run. See withDropReplyAfter.
 	dropReplyAfter map[uint32]int
@@ -891,10 +894,24 @@ func (s *fakeServer) takeInjection(op uint32) (uint32, bool) {
 		return 0, false
 	}
 	inj.remaining--
+	if s.consumedInjections == nil {
+		s.consumedInjections = map[uint32]int{}
+	}
+	s.consumedInjections[op]++
 	if inj.remaining == 0 {
 		delete(s.injections, op)
 	}
 	return inj.status, true
+}
+
+// ConsumedInjections reports how many occurrences of op have so far been
+// answered with an injected status. A test that needs a retryable reply to
+// have ACTUALLY landed (not merely been sent, which a fast fake answers inside
+// the window before WaitForInFlight can observe it) polls this.
+func (s *fakeServer) ConsumedInjections(op uint32) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.consumedInjections[op]
 }
 
 // takeReplyDrop reports whether this occurrence of op should have its COMPOUND

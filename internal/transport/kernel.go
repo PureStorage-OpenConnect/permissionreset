@@ -3,6 +3,7 @@
 package transport
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -224,6 +225,17 @@ func (k *Kernel) ProbeTarget(r Ref) (Ref, bool, func() error, error) {
 
 func (k *Kernel) Close() error { return nil }
 
+// WithContext is a documented no-op for the kernel transport: every operation
+// here is a syscall against a mounted path, and a Go context cannot interrupt a
+// syscall already issued. run.Run enforces cancellation at its own dispatch
+// points for this transport, so a context bound here would only be decorative,
+// and the honest answer is to return the transport unchanged.
+//
+// This satisfies transport.ContextBinder so callers can bind unconditionally
+// and get real cancellation on the userspace transport without branching on the
+// transport kind. See the interface doc in transport.go.
+func (k *Kernel) WithContext(_ context.Context) Transport { return k }
+
 // kindFromMode derives a Kind from the file type bits of an st_mode value.
 func kindFromMode(mode uint32) Kind {
 	switch mode & syscall.S_IFMT {
@@ -240,6 +252,7 @@ func kindFromMode(mode uint32) Kind {
 
 // compile-time check that Kernel satisfies the interface.
 var (
-	_ Transport  = (*Kernel)(nil)
-	_ DirBatcher = (*Kernel)(nil)
+	_ Transport     = (*Kernel)(nil)
+	_ DirBatcher    = (*Kernel)(nil)
+	_ ContextBinder = (*Kernel)(nil)
 )

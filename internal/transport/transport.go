@@ -7,6 +7,8 @@
 // previously lived in internal/apply and internal/nfs4acl, not a reimplementation.
 package transport
 
+import "context"
+
 // Ref identifies an object to the transport.
 //
 // Path is always set. It is not redundant with FH: it drives spec matching,
@@ -253,4 +255,34 @@ type Transport interface {
 
 	// Close releases any resources. Safe to call more than once.
 	Close() error
+}
+
+// ContextBinder is an OPTIONAL interface a transport implements to let a caller
+// bind a context to the operations it issues. The Transport methods take no
+// context argument by design — the walk and apply workers call them from a
+// dozen sites and threading a context through every one would churn the whole
+// surface for a benefit only the networked transport needs. This interface is
+// the narrow door: a run with a cancellable context calls WithContext once on
+// the transport it built (or that was injected) and drives the returned view;
+// cancelling the context then aborts in-flight RPCs, retry backoff sleeps, the
+// READDIR pagination loop and any connection wait, so a cancelled Scan actually
+// stops rather than running to completion.
+//
+// WithContext returns a lightweight view bound to ctx that shares the
+// underlying transport's state (its connection pool, its filehandle cache); it
+// must NOT take ownership of it, so the caller keeps closing the original
+// transport (or not, for an injected one) exactly as before. The returned view
+// is itself a Transport and may be rebound. Callers that need the concrete
+// transport's extra methods (Platform, the probe seams, WriteStats) should
+// keep using the original; a transport that returns a view exposing those too
+// is free to, but the Transport contract alone is what a caller may assume.
+//
+// The kernel transport implements it as a documented no-op (returning itself):
+// its calls are syscalls that cannot be cancelled by a Go context, so binding
+// one there would be silently ignored, and the run checks its context at its
+// own dispatch points instead. The userspace transport (nfs41.Client)
+// implements it for real. A transport that omits the interface altogether is
+// treated the same way — run.Run binds only when the assertion succeeds.
+type ContextBinder interface {
+	WithContext(ctx context.Context) Transport
 }

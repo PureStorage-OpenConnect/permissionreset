@@ -3,12 +3,29 @@
 // mode); nothing here reimplements the engine. The GUI launches scan.Scan in a
 // goroutine with the session's connection identity, forwards the engine's own
 // progress ticks as Wails events, and persists the Report via scan.Save.
+//
+// The scan state machine below is what makes CancelScan honest. It lives under
+// a.scanMu -- deliberately NOT a.mu -- so a scan's cancel/progress/completion
+// path never queues behind session traffic (a ListDir waiting on RPC retries
+// used to block all three), and session bindings never wait on a scan. Lock
+// order, stated once: a.mu may be taken before scanMu (StartScan snapshots the
+// session, then claims the scan slot); no path takes a.mu while holding
+// scanMu.
+//
+// The race this fixes: CancelScan used to return nil the moment it pulled the
+// brake. If the engine had already finished -- or finished mid-cancel -- with a
+// clean verdict, the UI showed "Cancelling" and then a green report from the
+// very scan the operator had just cancelled. Now: cancel either refuses once
+// the verdict is fixed (the engine has returned), or waits -- and by the time
+// it returns, the report is decided, downgraded-if-cancelled, saved and
+// emitted. The UI cannot be showing "Cancelling" while a greener verdict lands.
 
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +33,7 @@ import (
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/scan"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
@@ -40,6 +58,15 @@ func defaultScanStateDir() string {
 // into the Request. Production leaves it bound to the real engine.
 var scanFn = scan.Scan
 
+// saveScanReport is the seam over scan.Save: persisting is the second half of
+// the work CancelScan waits for, and a test needs to watch (and stall) it.
+var saveScanReport = scan.Save
+
+// scanCancelDrainTimeout bounds how long CancelScan (and Disconnect/shutdown)
+// wait for a cancelled scan to finish unwinding -- engine return, save, emit --
+// before reporting that it did not stop. A var so tests shrink it.
+var scanCancelDrainTimeout = 30 * time.Second
+
 // maxSpecFileBytes bounds what ChooseSpec reads; a permissionreset spec is a
 // few KB, and anything at megabyte scale is not a spec.
 const maxSpecFileBytes = 4 << 20
@@ -55,7 +82,7 @@ type ScanRequest struct {
 
 // ScanProgress mirrors what the engine's run.Progress reports while it walks.
 // stats.Snapshot counts only what a validate pass actually accrues: match and
-// mismatch totals live in the Result, so they arrive with the Report, not here.
+// mismatch totals live in the Report, so they arrive with the Report, not here.
 // Labels on the frontend must not claim more than these fields carry.
 type ScanProgress struct {
 	Enumerated int64 `json:"enumerated"`
@@ -89,11 +116,35 @@ type SpecFileResult struct {
 	Yaml string `json:"yaml"`
 }
 
+// scanPhase is the scan state machine.
+//
+//	scanIdle      no scan; StartScan may claim the slot.
+//	scanRunning   the engine has not returned; CancelScan can still stop it.
+//	scanFinishing the engine HAS returned -- the verdict is fixed -- and the
+//	              report is being saved and emitted. CancelScan refuses here:
+//	              pulling the brake now cannot change what this scan reports,
+//	              and claiming otherwise is the race this machine exists for.
+type scanPhase int
+
+const (
+	scanIdle scanPhase = iota
+	scanRunning
+	scanFinishing
+)
+
 // errScanRunning refuses a second StartScan while one is in flight.
 var errScanRunning = errors.New("a scan is already running; wait for it or cancel it")
 
 // errNoScanRunning is CancelScan's refusal when there is nothing to cancel.
 var errNoScanRunning = errors.New("no scan is running")
+
+// errScanFinishing is CancelScan's refusal once the engine has returned: the
+// verdict cannot be cancelled any more, only saved and reported.
+var errScanFinishing = errors.New("scan is already finishing")
+
+// cancelDowngradeReason is the Incomplete line added when the engine returned
+// a greener verdict than the cancellation the operator pulled.
+const cancelDowngradeReason = "the scan was cancelled before its result was reported"
 
 // StartScan launches one read-only Scan in the background and returns
 // immediately; results arrive as scan:progress / scan:done events and are
@@ -104,26 +155,34 @@ var errNoScanRunning = errors.New("no scan is running")
 // the engine when it returns. a.mu is never held across the scan.
 func (a *App) StartScan(req ScanRequest) error {
 	a.mu.Lock()
-	if a.sess == nil {
+	s := a.sess
+	ctx := a.ctx
+	var sessionRoot string
+	if s != nil {
+		sessionRoot = s.Root()
+		server, export, auth := a.connServer, a.connExport, a.connAuth
 		a.mu.Unlock()
-		return errNoSession
+		if s.Transport() != session.Userspace {
+			return errors.New("scan needs the userspace transport: the kernel transport has no server endpoint for a background scan")
+		}
+		return a.launchScan(ctx, req, sessionRoot, server, export, auth)
 	}
-	if a.sess.Transport() != session.Userspace {
-		a.mu.Unlock()
-		return errors.New("scan needs the userspace transport: the kernel transport has no server endpoint for a background scan")
-	}
-	if a.scanCancel != nil {
-		a.mu.Unlock()
-		return errScanRunning
-	}
+	a.mu.Unlock()
+	return errNoSession
+}
+
+// launchScan is StartScan's second half: argument checks and the claim. The
+// claim goes into the scan state machine under scanMu; once scanCancel is set,
+// CancelScan can pull the brake, so the goroutine starts with the bookkeeping
+// already consistent.
+func (a *App) launchScan(ctx context.Context, req ScanRequest, sessionRoot, server, export string, auth *nfs41.AuthSys) error {
 	yamlText := strings.TrimSpace(req.SpecYAML)
 	if yamlText == "" {
-		a.mu.Unlock()
 		return errors.New("scan needs a spec: capture one in this window or load a spec file")
 	}
 	root := strings.TrimSpace(req.Root)
 	if root == "" {
-		root = a.sess.Root()
+		root = sessionRoot
 	}
 	var excludes []string
 	for _, e := range req.Excludes {
@@ -131,30 +190,37 @@ func (a *App) StartScan(req ScanRequest) error {
 			excludes = append(excludes, s)
 		}
 	}
-
-	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	scanCtx, cancel := context.WithCancel(ctx)
-	a.scanCancel = cancel
 	sreq := scan.Request{
 		Root:     root,
 		SpecYAML: []byte(yamlText),
-		Server:   a.connServer,
-		Export:   a.connExport,
-		Auth:     a.connAuth,
+		Server:   server,
+		Export:   export,
+		Auth:     auth,
 		Exclude:  excludes,
 	}
-	a.mu.Unlock()
+
+	scanCtx, cancel := context.WithCancel(ctx)
+	a.scanMu.Lock()
+	if a.scanPhase != scanIdle {
+		a.scanMu.Unlock()
+		cancel()
+		return errScanRunning
+	}
+	a.scanPhase = scanRunning
+	a.scanCancel = cancel
+	a.scanDone = make(chan struct{})
+	a.scanMu.Unlock()
 
 	go a.runScan(scanCtx, cancel, sreq)
 	return nil
 }
 
 // runScan drives the engine to completion, persists the Report, and emits
-// scan:done. It runs on its own goroutine: a.mu is taken only around the event
-// emissions and the claim release, never around scanFn.
+// scan:done. It runs on its own goroutine and takes no App lock across any
+// work: scanMu only for phase transitions, and emits need only emitMu.
 func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request) {
 	defer cancel()
 
@@ -166,28 +232,48 @@ func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.
 			Errors:     p.Stats.Errors,
 			ElapsedMs:  p.Elapsed.Milliseconds(),
 		}
-		a.mu.Lock()
-		a.emitLocked("scan:progress", payload)
-		a.mu.Unlock()
+		a.emit("scan:progress", payload)
 	}
 
 	report, runErr := scanFn(ctx, sreq, progress, time.Now)
+
+	// The engine returned; the verdict this scan will report is now fixed.
+	// From here, CancelScan answers "scan is already finishing" instead of
+	// pretending it can still stop something.
+	a.scanMu.Lock()
+	a.scanPhase = scanFinishing
+	a.scanMu.Unlock()
+
+	// Never green after a cancel. The engine downgrades a run it saw cancelled
+	// itself, but a cancel that landed after the engine produced a clean
+	// (or any non-cancelled) report must not let that verdict through: this
+	// scan was stopped by the operator, and that is the truth the UI shows.
+	if ctx.Err() != nil && report.Verdict != scan.VerdictCancelled && report.Verdict != scan.VerdictIncomplete {
+		report.Complete = false
+		report.Verdict = scan.VerdictCancelled
+		report.Incomplete = append(report.Incomplete, cancelDowngradeReason)
+	}
+
 	errText := surfaceScanError(&report, runErr)
 
 	saveErr := ""
 	if dir := scanStateDir(); dir == "" {
 		saveErr = "no user configuration directory is available; the report was not saved"
-	} else if err := scan.Save(dir, report); err != nil {
+	} else if err := saveScanReport(dir, report); err != nil {
 		saveErr = err.Error()
 	}
 
-	a.mu.Lock()
-	a.emitLocked("scan:done", ScanDone{Report: &report, Error: errText, SaveError: saveErr})
-	// Release the one-scan-at-a-time claim. Only this goroutine clears it:
-	// CancelScan/Disconnect call cancel() but leave the claim held until the
-	// engine has actually unwound, so a second scan never overlaps the first.
+	a.emit("scan:done", ScanDone{Report: &report, Error: errText, SaveError: saveErr})
+
+	// Release the one-scan-at-a-time claim only now, after the report is
+	// saved and emitted: CancelScan/Disconnect drain on scanDone and a second
+	// scan must never overlap the first's teardown.
+	a.scanMu.Lock()
 	a.scanCancel = nil
-	a.mu.Unlock()
+	a.scanPhase = scanIdle
+	close(a.scanDone)
+	a.scanDone = nil
+	a.scanMu.Unlock()
 }
 
 // surfaceScanError returns the run error text to show beside the Report when
@@ -203,17 +289,66 @@ func surfaceScanError(report *scan.Report, runErr error) string {
 	return ""
 }
 
-// CancelScan stops the running scan. The engine interrupts the walk; the scan
-// finishes on its own goroutine with a Report whose verdict is "cancelled"
-// (Complete=false), which is saved and emitted like any other outcome.
+// CancelScan stops the running scan and does not return until the scan has
+// fully unwound: the engine returned, the Report (whose verdict is "cancelled"
+// or was downgraded to it) is saved, and scan:done has been emitted. So when
+// CancelScan returns nil the UI is showing the cancelled report, never a
+// "Cancelling" label followed by a green result. If the scan does not drain
+// within scanCancelDrainTimeout, it reports that rather than claiming a stop
+// it cannot prove.
 func (a *App) CancelScan() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.scanCancel == nil {
+	a.scanMu.Lock()
+	switch a.scanPhase {
+	case scanIdle:
+		a.scanMu.Unlock()
 		return errNoScanRunning
+	case scanFinishing:
+		a.scanMu.Unlock()
+		return errScanFinishing
 	}
-	a.scanCancel()
-	return nil
+	cancel := a.scanCancel
+	done := a.scanDone
+	a.scanMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	return drainScan(done)
+}
+
+// stopScanAndDrain is Disconnect/shutdown's version: cancel a running scan if
+// there is one and wait the same way, but with no opinion when no scan is
+// running. Callers must hold no App lock -- the wait must not serialize behind
+// (or ahead of) session traffic.
+func (a *App) stopScanAndDrain() error {
+	a.scanMu.Lock()
+	if a.scanPhase == scanIdle {
+		a.scanMu.Unlock()
+		return nil
+	}
+	cancel := a.scanCancel
+	done := a.scanDone
+	a.scanMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	return drainScan(done)
+}
+
+// drainScan waits for the scan goroutine to finish saving and emitting. done
+// is nil only if the scan released its claim between reading the phase and
+// reading the channel, which means it drained: nil returns success.
+func drainScan(done chan struct{}) error {
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-time.After(scanCancelDrainTimeout):
+		return fmt.Errorf("scan did not stop within %s", scanCancelDrainTimeout)
+	}
 }
 
 // LastScan loads the persisted Report so the UI can show the previous scan
@@ -234,24 +369,23 @@ func (a *App) LastScan() (ScanReportResult, error) {
 	return ScanReportResult{Found: true, Report: &r}, nil
 }
 
-// scanActive reports whether a scan is in flight. Callers must hold a.mu.
-func (a *App) scanActive() bool { return a.scanCancel != nil }
-
-// cancelScanLocked interrupts a running scan, if any. The claiming goroutine
-// still owns the report and the scanCancel release; this only pulls the brake.
-func (a *App) cancelScanLocked() {
-	if a.scanCancel != nil {
-		a.scanCancel()
-	}
+// scanActive reports whether a scan owns the slot (running or finishing).
+// Takes scanMu; callers must hold no other App lock.
+func (a *App) scanActive() bool {
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	return a.scanPhase != scanIdle
 }
 
 // ChooseSpec opens a spec file and returns its YAML text for StartScan. It
 // parses the file first so a bad spec is a dialog error, not a scan that dies
-// after launch. An empty Path means the dialog was cancelled.
+// after launch. An empty Path means the dialog was cancelled. The dialog and
+// the file read run with no App lock held: a modal dialog can sit open for
+// minutes, and a scan that wants to report progress meanwhile must not care.
 func (a *App) ChooseSpec() (SpecFileResult, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	ctx := a.ctx
+	a.mu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}

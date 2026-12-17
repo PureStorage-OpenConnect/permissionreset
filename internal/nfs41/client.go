@@ -699,7 +699,7 @@ func (c *Client) Root() (transport.Ref, error) {
 // a differing order between transports would surface as nondeterministic log and
 // checkpoint output for no benefit.
 func (c *Client) ReadDir(ref transport.Ref) ([]transport.Dirent, error) {
-	out, _, _, err := c.readDirInternal(ref, nil, 0)
+	out, _, _, err := c.readDirInternal(context.Background(), ref, nil, 0)
 	return out, err
 }
 
@@ -708,7 +708,7 @@ func (c *Client) ReadDir(ref transport.Ref) ([]transport.Dirent, error) {
 // returned. limit <= 0 means no cap. Used by interactive browsers that must
 // not pull a million-entry directory into a tree view.
 func (c *Client) ReadDirLimited(ref transport.Ref, limit int) ([]transport.Dirent, bool, error) {
-	out, _, truncated, err := c.readDirInternal(ref, nil, limit)
+	out, _, truncated, err := c.readDirInternal(context.Background(), ref, nil, limit)
 	return out, truncated, err
 }
 
@@ -723,12 +723,21 @@ func (c *Client) ReadDirLimited(ref transport.Ref, limit int) ([]transport.Diren
 // If the READDIR succeeds but the SETATTR fails, the dirents are returned with
 // aclApplied=false and no error. The caller falls back to the normal apply path.
 func (c *Client) ReadDirSetACL(ref transport.Ref, acl []byte) ([]transport.Dirent, bool, error) {
-	out, aclApplied, _, err := c.readDirInternal(ref, acl, 0)
+	out, aclApplied, _, err := c.readDirInternal(context.Background(), ref, acl, 0)
 	return out, aclApplied, err
 }
 
-func (c *Client) readDirInternal(ref transport.Ref, acl []byte, limit int) ([]transport.Dirent, bool, bool, error) {
-	fh, err := c.filehandleForRef(context.Background(), ref)
+// readDirInternal is the context-aware engine behind ReadDir, ReadDirLimited and
+// ReadDirSetACL. Every RPC it issues -- the pagination loop's per-page retryCall,
+// the filehandle resolution and any stale-handle re-resolve -- runs under ctx, so
+// a caller that cancels ctx stops a large directory's enumeration at the next
+// round-trip boundary rather than waiting for the whole cookie chain. See
+// transport.ContextBinder.
+func (c *Client) readDirInternal(ctx context.Context, ref transport.Ref, acl []byte, limit int) ([]transport.Dirent, bool, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fh, err := c.filehandleForRef(ctx, ref)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, err)
 	}
@@ -791,7 +800,7 @@ func (c *Client) readDirInternal(ref transport.Ref, acl []byte, limit int) ([]tr
 			status uint32
 			reply  readDirReply
 		)
-		reply, err = retryCall(c, context.Background(), entry, "read directory "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
+		reply, err = retryCall(c, ctx, entry, "read directory "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
 			var callErr error
 			status, reply, callErr = c.sessionDoFast(callCtx, entry, ops)
 			if callErr != nil {
@@ -1139,7 +1148,15 @@ func decodeFilehandleAttribute(value []byte) ([]byte, error) {
 // Stat reads the object's mode, two-word filesystem ID, and NFS object type
 // without following a cached filehandle through any path operation.
 func (c *Client) Stat(ref transport.Ref) (transport.Attr, error) {
-	attrs, err := c.getAttributes(context.Background(), ref, "stat", fattr4Mode, fattr4FSID, fattr4Type)
+	return c.stat(context.Background(), ref)
+}
+
+// stat is the context-aware Stat; see transport.ContextBinder and Client.WithContext.
+func (c *Client) stat(ctx context.Context, ref transport.Ref) (transport.Attr, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	attrs, err := c.getAttributes(ctx, ref, "stat", fattr4Mode, fattr4FSID, fattr4Type)
 	if err != nil {
 		return transport.Attr{}, err
 	}
@@ -1186,7 +1203,18 @@ func (c *Client) Stat(ref transport.Ref) (transport.Attr, error) {
 // Stat deliberately does not ask for these attributes; the walk never needs
 // them and the attribute cache would pay for the extra bytes on every object.
 func (c *Client) Owner(ref transport.Ref) (int64, int64, error) {
-	attrs, err := c.getAttributes(context.Background(), ref, "get owner", fattr4Owner, fattr4OwnerGroup)
+	return c.owner(context.Background(), ref)
+}
+
+// owner is the context-aware Owner; see transport.ContextBinder. The bound view
+// must expose this as Owner itself: internal/apply discovers owner reading by
+// asserting transport.OwnerReader on the transport it was handed, and that
+// transport is the bound view during a cancellable run.
+func (c *Client) owner(ctx context.Context, ref transport.Ref) (int64, int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	attrs, err := c.getAttributes(ctx, ref, "get owner", fattr4Owner, fattr4OwnerGroup)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1235,15 +1263,26 @@ func ownerAttrName(bit uint32) string {
 
 // SetACL writes one complete fattr4_acl encoding with the anonymous stateid.
 func (c *Client) SetACL(ref transport.Ref, acl []byte) error {
+	return c.setACL(context.Background(), ref, acl)
+}
+
+func (c *Client) setACL(ctx context.Context, ref transport.Ref, acl []byte) error {
 	if len(acl) == 0 {
 		return errors.New("nfs41: SetACL requires a non-empty ACL")
 	}
-	return c.setAttributes(context.Background(), ref, "set ACL", []uint32{fattr4ACL}, [][]byte{append([]byte(nil), acl...)})
+	return c.setAttributes(ctx, ref, "set ACL", []uint32{fattr4ACL}, [][]byte{append([]byte(nil), acl...)})
 }
 
 // GetACL reads one complete fattr4_acl encoding.
 func (c *Client) GetACL(ref transport.Ref) ([]byte, error) {
-	attrs, err := c.getAttributes(context.Background(), ref, "get ACL", fattr4ACL)
+	return c.getACL(context.Background(), ref)
+}
+
+func (c *Client) getACL(ctx context.Context, ref transport.Ref) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	attrs, err := c.getAttributes(ctx, ref, "get ACL", fattr4ACL)
 	if err != nil {
 		return nil, err
 	}
@@ -1261,10 +1300,16 @@ const maxGetAttrsPerCompound = 4
 // GetACLBatch reads ACLs for multiple refs, packing up to 4 PUTFH+GETATTR(ACL)
 // pairs per COMPOUND. Results are positional: acls[i] corresponds to refs[i].
 func (c *Client) GetACLBatch(refs []transport.Ref) ([][]byte, error) {
+	return c.getACLBatch(context.Background(), refs)
+}
+
+func (c *Client) getACLBatch(ctx context.Context, refs []transport.Ref) ([][]byte, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	ctx := context.Background()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	filehandles := make([][]byte, len(refs))
 	for i, ref := range refs {
@@ -1349,15 +1394,23 @@ func (c *Client) GetACLBatch(refs []transport.Ref) ([][]byte, error) {
 // reaches this method. If that ever changes, the fix is READLINK, not a LOOKUP
 // chain.
 func (c *Client) Chmod(ref transport.Ref, mode uint32) error {
+	return c.chmod(context.Background(), ref, mode)
+}
+
+func (c *Client) chmod(ctx context.Context, ref transport.Ref, mode uint32) error {
 	if ref.Path == "" {
 		return errors.New("nfs41: chmod requires a path")
 	}
-	return c.setAttributes(context.Background(), ref, "chmod", []uint32{fattr4Mode}, [][]byte{encodeUint32Attribute(mode & 0o7777)})
+	return c.setAttributes(ctx, ref, "chmod", []uint32{fattr4Mode}, [][]byte{encodeUint32Attribute(mode & 0o7777)})
 }
 
 // Chown addresses the supplied filehandle directly, matching lchown's no-follow
 // behavior. Decimal owner strings are the NFSv4 numeric-owner fallback.
 func (c *Client) Chown(ref transport.Ref, uid, gid int) error {
+	return c.chown(context.Background(), ref, uid, gid)
+}
+
+func (c *Client) chown(ctx context.Context, ref transport.Ref, uid, gid int) error {
 	if uid < -1 || gid < -1 {
 		return fmt.Errorf("nfs41: chown %s: uid and gid must be -1 or non-negative", ref.Path)
 	}
@@ -1374,7 +1427,7 @@ func (c *Client) Chown(ref transport.Ref, uid, gid int) error {
 	if len(bits) == 0 {
 		return nil
 	}
-	return c.setAttributes(context.Background(), ref, "chown", bits, values)
+	return c.setAttributes(ctx, ref, "chown", bits, values)
 }
 
 // probeDirPrefix marks a disposable probe directory as permissionreset's own, the
@@ -1475,6 +1528,15 @@ var cryptorandRead = cryptoRandRead
 // mutation, with an actionable error. It never degrades to probing a real,
 // existing object.
 func (c *Client) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func() error, error) {
+	return c.probeTarget(context.Background(), ref)
+}
+
+// probeTarget is the context-aware ProbeTarget. ctx governs the resolve and the
+// create — the work a cancelled run should abandon — and deliberately NOT the
+// cleanup: a disposable probe left behind because the operator cancelled is
+// litter in the tree, so the remove runs on a fresh background context even
+// after ctx is done. The client's own Close still bounds that call.
+func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.Ref, bool, func() error, error) {
 	if c == nil {
 		return transport.Ref{}, false, nil, errors.New("nfs41: nil client")
 	}
@@ -1486,17 +1548,17 @@ func (c *Client) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func() err
 			if ref.Path == "" {
 				return c.currentRef(c.exportRoot), nil
 			}
-			fh, err := c.resolvePath(context.Background(), ref.Path)
+			fh, err := c.resolvePath(ctx, ref.Path)
 			if err != nil {
 				return transport.Ref{}, err
 			}
 			return transport.Ref{Path: ref.Path, FH: fh}, nil
 		},
 		func(dirRef transport.Ref, name string) (transport.Ref, error) {
-			return c.Mkdir(dirRef, name, nil, 0o700)
+			return c.mkdir(ctx, dirRef, name, nil, 0o700)
 		},
 		func(dirRef transport.Ref, name string) error {
-			return c.Remove(dirRef, name)
+			return c.remove(context.Background(), dirRef, name)
 		},
 		probeName,
 	)
@@ -1506,11 +1568,18 @@ func (c *Client) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func() err
 // COMPOUND: PUTFH(dir) + OPEN(CREATE,GUARDED4) + GETFH + CLOSE(current-stateid).
 // Returns the new file's Ref with filehandle populated.
 func (c *Client) CreateFile(dirRef transport.Ref, name string, acl []byte, mode uint32) (transport.Ref, error) {
+	return c.createFile(context.Background(), dirRef, name, acl, mode)
+}
+
+func (c *Client) createFile(ctx context.Context, dirRef transport.Ref, name string, acl []byte, mode uint32) (transport.Ref, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	entry, err := c.pickEntry()
 	if err != nil {
 		return transport.Ref{}, err
 	}
-	dirFH, err := c.filehandleForRef(context.Background(), dirRef)
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: create file %s/%s: %w", dirRef.Path, name, err)
 	}
@@ -1535,8 +1604,8 @@ func (c *Client) CreateFile(dirRef transport.Ref, name string, acl []byte, mode 
 	}
 
 	label := "create file " + name
-	results, err := c.retryCallOn(context.Background(), entry, label, func(ctx context.Context) (uint32, []xdr.Nfs_resop4, error) {
-		return c.sessionDo(ctx, entry, ops)
+	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: %s in %s: %w", label, dirRef.Path, err)
@@ -1557,7 +1626,14 @@ func (c *Client) CreateFile(dirRef transport.Ref, name string, acl []byte, mode 
 // Mkdir creates a directory in dirRef with its ACL and mode set in one
 // COMPOUND: PUTFH(dir) + CREATE(NF4DIR) + GETFH. Returns the new dir's Ref.
 func (c *Client) Mkdir(dirRef transport.Ref, name string, acl []byte, mode uint32) (transport.Ref, error) {
-	dirFH, err := c.filehandleForRef(context.Background(), dirRef)
+	return c.mkdir(context.Background(), dirRef, name, acl, mode)
+}
+
+func (c *Client) mkdir(ctx context.Context, dirRef transport.Ref, name string, acl []byte, mode uint32) (transport.Ref, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: mkdir %s/%s: %w", dirRef.Path, name, err)
 	}
@@ -1582,8 +1658,8 @@ func (c *Client) Mkdir(dirRef transport.Ref, name string, acl []byte, mode uint3
 	}
 
 	label := "mkdir " + name
-	results, err := c.retryCallOn(context.Background(), entry, label, func(ctx context.Context) (uint32, []xdr.Nfs_resop4, error) {
-		return c.sessionDo(ctx, entry, ops)
+	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: %s in %s: %w", label, dirRef.Path, err)
@@ -1600,7 +1676,14 @@ func (c *Client) Mkdir(dirRef transport.Ref, name string, acl []byte, mode uint3
 
 // Remove removes a file or empty directory in dirRef by name.
 func (c *Client) Remove(dirRef transport.Ref, name string) error {
-	dirFH, err := c.filehandleForRef(context.Background(), dirRef)
+	return c.remove(context.Background(), dirRef, name)
+}
+
+func (c *Client) remove(ctx context.Context, dirRef transport.Ref, name string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
 		return fmt.Errorf("nfs41: remove %s/%s: %w", dirRef.Path, name, err)
 	}
@@ -1612,8 +1695,8 @@ func (c *Client) Remove(dirRef transport.Ref, name string) error {
 	ops := []xdr.Nfs_argop4{OpPutFH(dirFH), OpRemove(name)}
 
 	label := "remove " + name
-	_, err = c.retryCallOn(context.Background(), entry, label, func(ctx context.Context) (uint32, []xdr.Nfs_resop4, error) {
-		return c.sessionDo(ctx, entry, ops)
+	_, err = c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
 		return fmt.Errorf("nfs41: %s in %s: %w", label, dirRef.Path, err)
@@ -2066,6 +2149,19 @@ func retryCall[T any](
 			lastErr = callErr
 		} else {
 			lastErr = &StatusError{Op: label, Status: status}
+		}
+
+		// A transport error on a context the CALLER has cancelled is that
+		// cancellation surfacing, not a dead connection: classify(err) reads any
+		// transport error as dispRebuild, which would spend the caller's cancel
+		// rebuilding a session nobody wants any more (and dialing the server
+		// again with the same dead context). Return the failed call's error —
+		// which wraps ctx.Err() — immediately. The per-RPC deadline lives on the
+		// derived callCtx inside sessionDo, so this cannot misread a timeout:
+		// when only callCtx expired, the caller's ctx is still live and the
+		// normal classify path runs.
+		if callErr != nil && ctx.Err() != nil {
+			return zero, lastErr
 		}
 
 		if attemptNumber+1 == c.retry.Budget {

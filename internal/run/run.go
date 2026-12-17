@@ -912,6 +912,18 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		}()
 	}
 
+	// Bind the run's context to the transport so cancelling ctx stops the
+	// network work, not just this function's loop: the userspace client's RPC
+	// retries, READDIR pagination and session-slot waits all run under ctx now.
+	// The bound view shares (does not own) the transport, so this rebinds what
+	// the close defer above will close through delegation, and an injected
+	// transport — which Run never closes — is left intact either way. A kernel
+	// transport implements WithContext as a no-op returning itself; a test fake
+	// that omits the interface is used unchanged. See transport.ContextBinder.
+	if binder, ok := tr.(transport.ContextBinder); ok {
+		tr = binder.WithContext(ctx)
+	}
+
 	workersExplicit := cfg.Workers != 0
 	if !workersExplicit {
 		cfg.Workers = defaultWorkers(cfg.Transport, transportPlatform(tr))
@@ -1493,6 +1505,38 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		}
 	}
 
+	// dispatchBatch hands the accumulated batch to a worker and reports
+	// whether it did. Every admission is context-checked, and the semaphore
+	// wait itself selects on ctx.Done: without that, a consumer blocked here
+	// while the workers are full would start a fresh batch after the run was
+	// cancelled — the exact "dispatch blocked on the semaphore starts another
+	// batch after cancel" defect. On refusal the caller drops the batch,
+	// counts it and marks the run interrupted.
+	dispatchBatch := func(entries []walk.Entry) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		wg.Add(1)
+		select {
+		case sem <- struct{}{}:
+			// With the semaphore free AND the context done, select picks at
+			// random; re-check so a cancel that landed during the wait still
+			// refuses the batch instead of racing it into a worker.
+			if ctx.Err() != nil {
+				<-sem
+				wg.Done()
+				return false
+			}
+		case <-ctx.Done():
+			wg.Done()
+			return false
+		}
+		b := make([]walk.Entry, len(entries))
+		copy(b, entries)
+		go processBatch(b)
+		return true
+	}
+
 	interrupted := false
 	for entry := range entryCh {
 		if ctx.Err() != nil {
@@ -1512,24 +1556,30 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		st.IncEnumerated()
 		batch = append(batch, entry)
 		if len(batch) >= cfg.BatchSize {
-			wg.Add(1)
-			sem <- struct{}{}
-			b := make([]walk.Entry, len(batch))
-			copy(b, batch)
-			go processBatch(b)
-			batch = batch[:0]
+			if dispatchBatch(batch) {
+				batch = batch[:0]
+			} else {
+				interrupted = true
+				notAttempted.Add(int64(len(batch)))
+				batch = batch[:0]
+			}
 		}
 	}
 	if len(batch) > 0 && !interrupted && !stopMutations.Load() {
-		wg.Add(1)
-		sem <- struct{}{}
-		b := make([]walk.Entry, len(batch))
-		copy(b, batch)
-		go processBatch(b)
+		if !dispatchBatch(batch) {
+			// The context landed after the loop's last per-entry check; the
+			// entries reached the consumer but were not attempted.
+			interrupted = true
+			notAttempted.Add(int64(len(batch)))
+		}
 	} else if len(batch) > 0 && stopMutations.Load() {
 		notAttempted.Add(int64(len(batch)))
 	}
 
+	// Run must return only after every goroutine it started is gone: the
+	// producer (whose walk holds the transport), the apply workers, and both
+	// progress reporters. A caller may close or reuse anything the transport
+	// touches the moment Run returns.
 	producerWG.Wait()
 	wg.Wait()
 	close(stopProgress)
@@ -1592,7 +1642,12 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	// lingerverdict.go for why a shallow gather depth is not on its own an
 	// argument for making writeLoop wait.
 	if cfg.RPCStats {
-		if cl, ok := tr.(*nfs41.Client); ok {
+		// Structural assertion rather than tr.(*nfs41.Client): Run binds its
+		// context to the transport before the walk (see transport.ContextBinder),
+		// and the bound view — not the concrete Client — is what reaches here.
+		if cl, ok := tr.(interface {
+			WriteStats() (batches, records uint64)
+		}); ok {
 			batches, records := cl.WriteStats()
 			cpu, cpuKnown := processCPU()
 			for _, line := range lingerVerdict(lingerInputs{
@@ -1691,7 +1746,9 @@ func defaultWorkers(transportName string, platform nfs41.Platform) int {
 }
 
 func transportPlatform(tr transport.Transport) nfs41.Platform {
-	if c, ok := tr.(*nfs41.Client); ok {
+	// Structural assertion: after Run binds its context to the transport
+	// (transport.ContextBinder) the concrete *nfs41.Client is behind a view.
+	if c, ok := tr.(interface{ Platform() nfs41.Platform }); ok {
 		return c.Platform()
 	}
 	return nfs41.PlatformUnknown
@@ -1871,6 +1928,12 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		}
 		valid := make([]validEntry, 0, len(entries))
 		for i := range entries {
+			// A cancel that lands while this worker was already dispatched
+			// must stop per-object reads, not just new dispatches: check before
+			// each object's Stat.
+			if ctx.Err() != nil {
+				return
+			}
 			e := &entries[i]
 			if !e.Stat() {
 				mu.Lock()
@@ -1889,6 +1952,9 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		// Pre-fetch ACLs in batch for NFSv4 validation.
 		var cachedACLs [][]byte
 		if useACLBatch && len(valid) > 0 {
+			if ctx.Err() != nil {
+				return
+			}
 			refs := make([]transport.Ref, len(valid))
 			for i, v := range valid {
 				refs[i] = v.e.Ref()
@@ -1905,6 +1971,9 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		}
 
 		for i, v := range valid {
+			if ctx.Err() != nil {
+				return
+			}
 			var acl []byte
 			if cachedACLs != nil {
 				acl = cachedACLs[i]
@@ -1942,6 +2011,31 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		}
 	}
 
+	// dispatchValidate mirrors Run's dispatchBatch: ctx-gated before admit, and
+	// the semaphore wait selects on ctx.Done so a blocked acquire cannot start
+	// a batch after cancellation.
+	dispatchValidate := func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		wg.Add(1)
+		select {
+		case sem <- struct{}{}:
+			if ctx.Err() != nil {
+				<-sem
+				wg.Done()
+				return false
+			}
+		case <-ctx.Done():
+			wg.Done()
+			return false
+		}
+		b := make([]walk.Entry, len(batch))
+		copy(b, batch)
+		go processBatch(b)
+		return true
+	}
+
 	interrupted := false
 	for entry := range entryCh {
 		if ctx.Err() != nil {
@@ -1954,22 +2048,24 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		st.IncEnumerated()
 		batch = append(batch, entry)
 		if len(batch) >= cfg.BatchSize {
-			wg.Add(1)
-			sem <- struct{}{}
-			b := make([]walk.Entry, len(batch))
-			copy(b, batch)
-			go processBatch(b)
+			// Same gate as the apply path: a cancellation while the semaphore
+			// is full must not admit another batch.
+			if !dispatchValidate() {
+				interrupted = true
+				batch = batch[:0]
+				continue
+			}
 			batch = batch[:0]
 		}
 	}
 	if len(batch) > 0 && !interrupted {
-		wg.Add(1)
-		sem <- struct{}{}
-		b := make([]walk.Entry, len(batch))
-		copy(b, batch)
-		go processBatch(b)
+		if !dispatchValidate() {
+			interrupted = true
+		}
 	}
 
+	// Run returns only after the walk producer, every validate worker, and the
+	// progress reporter are gone; the caller regains the transport here.
 	producerWG.Wait()
 	wg.Wait()
 	close(stopProgress)

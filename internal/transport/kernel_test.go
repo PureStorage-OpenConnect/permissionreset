@@ -3,6 +3,7 @@
 package transport
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -303,5 +304,27 @@ func TestKernelReadDirBatches(t *testing.T) {
 	}
 	if d, err := k.ReadDirBatches(Ref{Path: filepath.Join(root, "missing")}, 7, func([]Dirent) error { return nil }); d || err == nil {
 		t.Errorf("missing dir: delivered=%v err=%v", d, err)
+	}
+}
+
+// TestKernelWithContextIsANoOp: the kernel transport satisfies
+// transport.ContextBinder by returning itself unchanged. Its operations are
+// syscalls a Go context cannot interrupt, so WithContext must not wrap, clone,
+// or otherwise change the transport -- run.Run binds unconditionally and relies
+// on this identity to keep the no-op honest.
+func TestKernelWithContextIsANoOp(t *testing.T) {
+	k, err := NewKernel(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := k.WithContext(ctx); got != Transport(k) {
+		t.Fatalf("WithContext returned %T, want the same *Kernel", got)
+	}
+	// Still a working transport after binding to a dead context: no syscalls
+	// were cancelled with it.
+	if _, err := k.ReadDir(Ref{Path: ""}); err == nil {
+		t.Error("expected a ReadDir error on the empty-path ref, got nil; the identity return would be broken if it did not error")
 	}
 }

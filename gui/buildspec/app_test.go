@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,11 +113,15 @@ type fakeSess struct {
 	gotOpts    speccapture.Options
 	expired    bool
 	closed     bool
+	listGate   chan struct{} // when non-nil, ListDir blocks until it is closed
 }
 
 func (f *fakeSess) Root() string                 { return f.root }
 func (f *fakeSess) Transport() session.Transport { return f.transport }
 func (f *fakeSess) ListDir(p string, limit int) ([]session.Entry, bool, error) {
+	if f.listGate != nil {
+		<-f.listGate
+	}
 	return f.entries, f.truncated, f.listErr
 }
 func (f *fakeSess) Exports(ctx context.Context) ([]string, bool, error) { return nil, false, nil }
@@ -132,7 +137,7 @@ func (f *fakeSess) Expired() bool { return f.expired }
 func (f *fakeSess) Close() error  { f.closed = true; return nil }
 
 func newTestApp(rt *fakeRuntime) *App {
-	return &App{rt: rt, ctx: context.Background()}
+	return &App{rt: rt, ctx: context.Background(), emitCtx: context.Background()}
 }
 
 func TestCapabilities(t *testing.T) {
@@ -759,9 +764,9 @@ func TestStartScanEmitsProgressDoneAndSavedReportIsReloadable(t *testing.T) {
 		t.Errorf("saved report differs from the event: %+v vs %+v", res.Report, done.Report)
 	}
 	// The claim is released once the scan unwinds.
-	a.mu.Lock()
+	a.scanMu.Lock()
 	running := a.scanCancel != nil
-	a.mu.Unlock()
+	a.scanMu.Unlock()
 	if running {
 		t.Error("scan claim still held after scan:done")
 	}
@@ -867,10 +872,21 @@ func TestCancelScanStopsRunningScanAndSavesCancelled(t *testing.T) {
 	}
 	<-started
 
+	// CancelScan now blocks until the scan has fully drained (engine returned,
+	// report saved and emitted). The walk is parked in the gated ReadDir, so
+	// let it unblock a beat after the cancel pulls the brake; the engine then
+	// returns a cancelled verdict and CancelScan returns.
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		close(resume)
+	}()
 	if err := a.CancelScan(); err != nil {
 		t.Fatalf("CancelScan: %v", err)
 	}
-	close(resume)
+	// By the time CancelScan returned, scan:done was already emitted.
+	if rt.countEvents("scan:done") == 0 {
+		t.Fatal("CancelScan returned before scan:done was emitted (it must drain)")
+	}
 
 	done := scanDonePayload(t, rt)
 	if done.Report.Verdict != scan.VerdictCancelled {
@@ -885,6 +901,147 @@ func TestCancelScanStopsRunningScanAndSavesCancelled(t *testing.T) {
 	}
 	if saved.Verdict != scan.VerdictCancelled {
 		t.Errorf("saved verdict = %q, want %q", saved.Verdict, scan.VerdictCancelled)
+	}
+}
+
+// TestCancelScanReturnsOnlyAfterSaveAndEmit pins the drain contract precisely:
+// CancelScan must not return until the report is saved AND scan:done emitted.
+// The gate parks the walk; once the cancel lands we release it, and the scan's
+// save+emit finish the drain. We assert scan:done is present the instant
+// CancelScan returns -- the old code returned nil at the brake-pull, so the
+// event could still be in flight.
+func TestCancelScanReturnsOnlyAfterSaveAndEmit(t *testing.T) {
+	withScanStateDir(t)
+	var once sync.Once
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	tr := buildScanTree(scanTreeOpts{dirs: 200, files: 40, onRead: func(n int) {
+		if n >= 6 {
+			once.Do(func() { close(started) })
+			<-resume
+		}
+	}})
+	withScanTransport(t, tr)
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	<-started
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(resume)
+	}()
+
+	// Instrument save completion: runScan emits scan:done AFTER a successful
+	// save, so observing scan:done proves the save step already ran.
+	cancelled := make(chan error, 1)
+	go func() { cancelled <- a.CancelScan() }()
+	select {
+	case err := <-cancelled:
+		if err != nil {
+			t.Fatalf("CancelScan: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CancelScan did not return after the walk was released")
+	}
+	if rt.countEvents("scan:done") == 0 {
+		t.Fatal("CancelScan returned before the report was saved and emitted")
+	}
+}
+
+// TestCancelScanWhileFinishingErrors: once the engine has returned (phase
+// scanFinishing) but the save+emit drain is still running, CancelScan must
+// refuse with errScanFinishing rather than falsely claim it stopped the scan.
+func TestCancelScanWhileFinishingErrors(t *testing.T) {
+	withScanStateDir(t)
+	scanReturned := make(chan struct{})
+	saveGate := make(chan struct{})
+	var closeOnce sync.Once
+	origSave := saveScanReport
+	saveScanReport = func(dir string, r scan.Report) error {
+		closeOnce.Do(func() { close(scanReturned) })
+		<-saveGate
+		return origSave(dir, r)
+	}
+	t.Cleanup(func() { saveScanReport = origSave })
+	withScanTransport(t, buildScanTree(scanTreeOpts{dirs: 3, files: 4}))
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	<-scanReturned // engine returned; phase is now scanFinishing, save is parked
+
+	if err := a.CancelScan(); !errors.Is(err, errScanFinishing) {
+		t.Fatalf("CancelScan during finishing = %v, want errScanFinishing", err)
+	}
+	close(saveGate) // let the drain finish so the goroutine unwinds
+	_ = scanDonePayload(t, rt)
+}
+
+// TestCancelledScanNeverGreenEvenIfEngineRanClean: the engine's own cancel
+// check can miss a cancel that lands after it built a clean verdict -- the
+// race from the review, where the operator saw "Cancelling" followed by a
+// green report. runScan's downgrade is the backstop: whatever scanFn hands
+// back, a cancelled scan context forces the verdict to cancelled.
+func TestCancelledScanNeverGreenEvenIfEngineRanClean(t *testing.T) {
+	dir := withScanStateDir(t)
+	origFn := scanFn
+	engineDone := make(chan struct{})
+	scanFn = func(ctx context.Context, req scan.Request, progress func(run.Progress), now func() time.Time) (scan.Report, error) {
+		// Walk "to completion" first, then notice the cancel exactly like a
+		// slow engine racing a late button press: ctx is done, yet the report
+		// handed back is green.
+		<-ctx.Done()
+		progress(run.Progress{Elapsed: time.Millisecond})
+		close(engineDone)
+		return scan.Report{
+			Root:     req.Root,
+			Complete: true,
+			Verdict:  scan.VerdictAllMatch,
+		}, nil
+	}
+	t.Cleanup(func() { scanFn = origFn })
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	if err := a.CancelScan(); err != nil {
+		t.Fatalf("CancelScan: %v", err)
+	}
+	<-engineDone
+
+	done := scanDonePayload(t, rt)
+	if done.Report.Verdict == scan.VerdictAllMatch || done.Report.Complete {
+		t.Fatalf("a cancelled scan reported green: verdict=%q complete=%v", done.Report.Verdict, done.Report.Complete)
+	}
+	if done.Report.Verdict != scan.VerdictCancelled {
+		t.Errorf("verdict = %q, want %q", done.Report.Verdict, scan.VerdictCancelled)
+	}
+	var named bool
+	for _, r := range done.Report.Incomplete {
+		if strings.Contains(r, cancelDowngradeReason) {
+			named = true
+		}
+	}
+	if !named {
+		t.Errorf("downgraded report does not say why: %v", done.Report.Incomplete)
+	}
+	saved, ok, err := scan.Load(dir)
+	if err != nil || !ok {
+		t.Fatalf("saved report missing: ok=%v err=%v", ok, err)
+	}
+	if saved.Verdict != scan.VerdictCancelled || saved.Complete {
+		t.Errorf("saved verdict/complete = %q/%v, want cancelled/false", saved.Verdict, saved.Complete)
+	}
+	// Progress still flowed while the scan wound down.
+	if rt.countEvents("scan:progress") == 0 {
+		t.Error("no scan:progress event from the drain phase")
 	}
 }
 
@@ -912,11 +1069,15 @@ func TestStartScanSecondWhileRunningErrors(t *testing.T) {
 		t.Fatal("second StartScan while one runs should error")
 	}
 
-	// Wind the first scan down so no goroutine outlives the test.
-	if err := a.CancelScan(); err != nil {
+	// Wind the first scan down so no goroutine outlives the test. CancelScan
+	// waits for the drain, so it runs beside the release of the blocked read.
+	cancelErr := make(chan error, 1)
+	go func() { cancelErr <- a.CancelScan() }()
+	time.Sleep(50 * time.Millisecond)
+	close(resume)
+	if err := <-cancelErr; err != nil {
 		t.Fatalf("CancelScan: %v", err)
 	}
-	close(resume)
 	_ = scanDonePayload(t, rt)
 }
 
@@ -1075,7 +1236,10 @@ func TestIdleTickSkippedWhileScanRuns(t *testing.T) {
 	a := newTestApp(rt)
 	fake := &fakeSess{expired: true, transport: session.Userspace}
 	a.sess = fake
+	a.scanMu.Lock()
+	a.scanPhase = scanRunning
 	a.scanCancel = func() {}
+	a.scanMu.Unlock()
 
 	a.tick()
 
@@ -1091,13 +1255,18 @@ func TestDisconnectCancelsRunningScan(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := newTestApp(rt)
 	a.sess = &fakeSess{root: "/root", transport: session.Userspace}
-	var canceled bool
-	a.scanCancel = func() { canceled = true }
+	var canceled atomic.Bool
+	done := make(chan struct{})
+	a.scanMu.Lock()
+	a.scanPhase = scanRunning
+	a.scanDone = done
+	a.scanCancel = func() { canceled.Store(true); close(done) }
+	a.scanMu.Unlock()
 
 	if err := a.Disconnect(); err != nil {
 		t.Fatalf("Disconnect: %v", err)
 	}
-	if !canceled {
+	if !canceled.Load() {
 		t.Fatal("Disconnect did not cancel the running scan")
 	}
 }
@@ -1145,4 +1314,62 @@ func TestStartScanNothingComparedWarnsAndSaves(t *testing.T) {
 	if res.Report.Counts.NoConstraint != done.Report.Counts.NoConstraint {
 		t.Errorf("saved NoConstraint = %d, want %d", res.Report.Counts.NoConstraint, done.Report.Counts.NoConstraint)
 	}
+}
+
+// TestBlockedListDirDoesNotBlockCancelOrProgress: a ListDir stuck on a slow
+// server must not hold a lock the scan's cancel, progress or completion path
+// needs.
+func TestBlockedListDirDoesNotBlockCancelOrProgress(t *testing.T) {
+	withScanStateDir(t)
+	var once sync.Once
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	tr := buildScanTree(scanTreeOpts{dirs: 200, files: 40, onRead: func(n int) {
+		if n >= 6 {
+			once.Do(func() { close(started) })
+			<-resume
+		}
+	}})
+	withScanTransport(t, tr)
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+	gate := make(chan struct{})
+	a.mu.Lock()
+	fs, ok := a.sess.(*fakeSess)
+	a.mu.Unlock()
+	if !ok {
+		t.Fatal("connectedScanApp must use a *fakeSess")
+	}
+	fs.listGate = gate
+
+	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	<-started
+
+	listDone := make(chan struct{})
+	go func() {
+		defer close(listDone)
+		_, _ = a.ListDir("/", 10)
+	}()
+	time.Sleep(100 * time.Millisecond) // ListDir is now parked in the fake
+
+	cancelErr := make(chan error, 1)
+	go func() { cancelErr <- a.CancelScan() }()
+	time.Sleep(50 * time.Millisecond)
+	close(resume)
+	select {
+	case err := <-cancelErr:
+		if err != nil {
+			t.Fatalf("CancelScan: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(gate)
+		t.Fatal("CancelScan blocked behind a ListDir that holds the app lock")
+	}
+	if rt.countEvents("scan:done") == 0 {
+		t.Error("scan:done not emitted while ListDir was blocked")
+	}
+	close(gate)
+	<-listDone
 }

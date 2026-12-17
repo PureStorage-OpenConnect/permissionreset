@@ -83,8 +83,24 @@ func (wailsSeam) OpenFileDialog(ctx context.Context, options wailsruntime.OpenDi
 	return wailsruntime.OpenFileDialog(ctx, options)
 }
 
-// App is the bound backend for the frontend. Every exported method takes mu,
-// so calls from concurrent UI actions serialize rather than race the session.
+// App is the bound backend for the frontend.
+//
+// Lock discipline (the scan-cancel review): a.mu guards the session pointer
+// and the connection identity ONLY. No binding holds it across a network call,
+// a dialog or file I/O — a ListDir parked on RPC retries used to block
+// CancelScan, every progress emit and the scan's completion behind it, so a
+// cancelled scan could not even report its own verdict. Bindings copy the
+// session pointer under a.mu, release it, then work; closing the session under
+// a live call is safe (the call returns an error; nothing crashes).
+//
+// Scan state (phase, brake, drain channel) lives under its own scanMu so a
+// scan never queues behind session traffic and vice versa; see scan.go.
+// Event emission uses emitMu — or, more precisely, guards only the one read
+// of the startup context — so emits flow while a ListDir or Capture is in
+// flight.
+//
+// rt is written once in NewApp/tests before any binding runs and read without
+// a lock thereafter.
 type App struct {
 	mu   sync.Mutex
 	ctx  context.Context
@@ -97,16 +113,42 @@ type App struct {
 	connExport string
 	connAuth   *nfs41.AuthSys
 
-	// scanCancel is non-nil while a Scan is in flight. Only the scan's own
-	// goroutine clears it (in runScan); CancelScan and Disconnect call it but
-	// leave the claim held until the engine has unwound, so two scans never
-	// overlap. Guarded by mu; never held across the scan itself.
+	// scanMu guards the scan state machine in scan.go (scanPhase, scanCancel,
+	// scanDone). Deliberately separate from mu: see the type comment.
+	scanMu     sync.Mutex
+	scanPhase  scanPhase
 	scanCancel context.CancelFunc
+	scanDone   chan struct{}
+
+	// emitMu guards emitCtx, the Wails context delivered by startup. Kept
+	// separate from mu so event emission never waits behind session traffic.
+	emitMu  sync.Mutex
+	emitCtx context.Context
 
 	logMu sync.Mutex
 	log   []string
 
 	stopTicker chan struct{}
+}
+
+// session returns the live session or nil. Callers that are about to do
+// network or disk work use the copy and release the lock — in-flight calls
+// against a session Disconnect has since closed must return an error rather
+// than crash, which internal/session guarantees by its own locking.
+func (a *App) session() sess {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sess
+}
+
+// detachSession removes and returns the live session (nil if none). Closing
+// the returned session must happen with no App lock held.
+func (a *App) detachSession() sess {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.sess
+	a.sess = nil
+	return s
 }
 
 // NewApp constructs an App bound to the real Wails runtime.
@@ -115,6 +157,9 @@ func NewApp() *App {
 }
 
 func (a *App) startup(ctx context.Context) {
+	a.emitMu.Lock()
+	a.emitCtx = ctx
+	a.emitMu.Unlock()
 	a.mu.Lock()
 	a.ctx = ctx
 	a.stopTicker = make(chan struct{})
@@ -143,37 +188,59 @@ func (a *App) startup(ctx context.Context) {
 // operator's feet mid-scan would strand the UI the scan is reporting into, so
 // expiry waits for the scan to finish and fires on the next tick.
 func (a *App) tick() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	// Scan state lives under scanMu; take it (and never a.mu with it held,
+	// see scan.go's lock-order note) before deciding about the session.
 	if a.scanActive() {
 		return
 	}
+	// Detach the expired session under a.mu, then Close it with no lock held:
+	// Close is a network call (DESTROY_SESSION) and must not serialize the App
+	// behind a slow or retrying server.
+	a.mu.Lock()
+	var s sess
 	if a.sess != nil && a.sess.Expired() {
-		_ = a.sess.Close()
+		s = a.sess
 		a.sess = nil
-		a.emitLocked("session:lost", "idle timeout")
 	}
+	a.mu.Unlock()
+	if s == nil {
+		return
+	}
+	_ = s.Close()
+	a.emit("session:lost", "idle timeout")
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	// Interrupt AND drain a running scan first, without holding a.mu: a scan
+	// still walking must finish its report before the App goes away, and the
+	// scan's completion path must never queue behind a lock shutdown holds.
+	// If the drain times out, proceed anyway — the window is closing.
+	if err := a.stopScanAndDrain(); err != nil {
+		a.addLog("shutdown: " + err.Error())
+	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cancelScanLocked()
 	if a.stopTicker != nil {
 		close(a.stopTicker)
 		a.stopTicker = nil
 	}
-	if a.sess != nil {
-		_ = a.sess.Close()
-		a.sess = nil
+	s := a.sess
+	a.sess = nil
+	a.mu.Unlock()
+	if s != nil {
+		_ = s.Close()
 	}
 }
 
-// emitLocked emits a Wails event. Callers must hold a.mu (or call it before
-// mu is taken, during startup/shutdown where no other goroutine touches rt).
-func (a *App) emitLocked(name string, data ...interface{}) {
-	if a.rt != nil && a.ctx != nil {
-		a.rt.EventsEmit(a.ctx, name, data...)
+// emit delivers a Wails event. It deliberately does not touch a.mu: while a
+// ListDir or Capture is in flight the UI must still receive scan progress and
+// busy transitions. The only shared state it reads — the startup context — is
+// guarded by emitMu.
+func (a *App) emit(name string, data ...interface{}) {
+	a.emitMu.Lock()
+	ctx := a.emitCtx
+	a.emitMu.Unlock()
+	if a.rt != nil && ctx != nil {
+		a.rt.EventsEmit(ctx, name, data...)
 	}
 }
 
@@ -234,18 +301,13 @@ type ConnectResult struct {
 	Warnings []string `json:"warnings"`
 }
 
-// Connect opens a new session, closing any existing one first.
+// Connect opens a new session, closing any existing one first. The dial and
+// the old session's Close run with no App lock held: a connect against an
+// unreachable array burns the full RPC timeout/retry budget, and holding a.mu
+// across it would freeze CancelScan, progress and every other binding for it.
 func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	if a.sess != nil {
-		_ = a.sess.Close()
-		a.sess = nil
-	}
-
-	a.emitLocked("busy", "connecting")
-	defer a.emitLocked("busy", "")
+	a.emit("busy", "connecting")
+	defer a.emit("busy", "")
 
 	transport := session.Transport(req.Transport)
 
@@ -321,7 +383,17 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 		Log:            a.addLog,
 	}
 
+	// Close any existing session first, off-lock. If the replacement dial
+	// fails, the app is left session-less exactly as before: Connect never had
+	// a keep-the-old-session-on-failure contract, and a half-live session under
+	// a UI that just announced "connecting" would be worse than none.
+	if old := a.detachSession(); old != nil {
+		_ = old.Close()
+	}
+
+	a.mu.Lock()
 	ctx := a.ctx
+	a.mu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -330,27 +402,38 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 	if err != nil {
 		return ConnectResult{}, err
 	}
+	a.mu.Lock()
 	a.sess = s
 	a.connServer = req.Server
 	a.connExport = req.Export
 	a.connAuth = auth
+	a.mu.Unlock()
 
 	return ConnectResult{Root: s.Root(), Warnings: warnings}, nil
 }
 
 // handleSessionErr classifies err: if it is ErrSessionLost or ErrExpired, the
 // session is closed, nilled, and a "session:lost" event is emitted. Callers
-// must hold a.mu. err is returned unchanged either way.
+// hold no lock. err is returned unchanged either way.
 func (a *App) handleSessionErr(err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, session.ErrSessionLost) || errors.Is(err, session.ErrExpired) {
+		// Detach under a.mu; Close (a network call) off-lock. The lost/expired
+		// verdict is the session's own, so clearing the current pointer matches
+		// the old in-lock behavior — and Connect serializes any swap anyway.
+		a.mu.Lock()
+		var s sess
 		if a.sess != nil {
-			_ = a.sess.Close()
+			s = a.sess
 			a.sess = nil
 		}
-		a.emitLocked("session:lost", err.Error())
+		a.mu.Unlock()
+		if s != nil {
+			_ = s.Close()
+		}
+		a.emit("session:lost", err.Error())
 	}
 	return err
 }
@@ -365,14 +448,13 @@ type ExportsResult struct {
 
 // Exports lists the exports visible from the session's server.
 func (a *App) Exports() (ExportsResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sess == nil {
+	s := a.session()
+	if s == nil {
 		return ExportsResult{}, errNoSession
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	names, supported, err := a.sess.Exports(ctx)
+	names, supported, err := s.Exports(ctx)
 	if err != nil {
 		return ExportsResult{}, a.handleSessionErr(err)
 	}
@@ -394,15 +476,14 @@ type ListDirResult struct {
 
 // ListDir lists the children of path.
 func (a *App) ListDir(path string, limit int) (ListDirResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sess == nil {
+	s := a.session()
+	if s == nil {
 		return ListDirResult{}, errNoSession
 	}
-	a.emitLocked("busy", "listing")
-	defer a.emitLocked("busy", "")
+	a.emit("busy", "listing")
+	defer a.emit("busy", "")
 
-	entries, truncated, err := a.sess.ListDir(path, limit)
+	entries, truncated, err := s.ListDir(path, limit)
 	if err != nil {
 		return ListDirResult{}, a.handleSessionErr(err)
 	}
@@ -499,15 +580,14 @@ func toCaptureResult(r *speccapture.Result) CaptureResult {
 // plain Capture refuses, because only Verify has a scratch folder to prove the
 // audit bypass in before the exemplars are read.
 func (a *App) Capture(dir, file string, withDACL, acceptUnprovenRead bool) (CaptureResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sess == nil {
+	s := a.session()
+	if s == nil {
 		return CaptureResult{}, errNoSession
 	}
-	a.emitLocked("busy", "capturing")
-	defer a.emitLocked("busy", "")
+	a.emit("busy", "capturing")
+	defer a.emit("busy", "")
 
-	res, err := a.sess.Capture(dir, file, speccapture.Options{WithDACL: withDACL, AcceptUnprovenRead: acceptUnprovenRead})
+	res, err := s.Capture(dir, file, speccapture.Options{WithDACL: withDACL, AcceptUnprovenRead: acceptUnprovenRead})
 	if err != nil {
 		return CaptureResult{}, a.handleSessionErr(err)
 	}
@@ -518,15 +598,14 @@ func (a *App) Capture(dir, file string, withDACL, acceptUnprovenRead bool) (Capt
 // withDACL is as for Capture. scratch is also where the audit bypass is
 // proven before the exemplars are read.
 func (a *App) Verify(scratch, dir, file string, withDACL bool) (CaptureResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sess == nil {
+	s := a.session()
+	if s == nil {
 		return CaptureResult{}, errNoSession
 	}
-	a.emitLocked("busy", "verifying")
-	defer a.emitLocked("busy", "")
+	a.emit("busy", "verifying")
+	defer a.emit("busy", "")
 
-	res, err := a.sess.Verify(scratch, dir, file, speccapture.Options{WithDACL: withDACL})
+	res, err := s.Verify(scratch, dir, file, speccapture.Options{WithDACL: withDACL})
 	if err != nil {
 		return CaptureResult{}, a.handleSessionErr(err)
 	}
@@ -541,9 +620,7 @@ type SaveResult struct {
 // SaveSpec writes yaml to a location chosen through a save dialog. It never
 // overwrites an existing file.
 func (a *App) SaveSpec(yaml, suggestedName string) (SaveResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.saveNewLocked(yaml, wailsruntime.SaveDialogOptions{
+	return a.saveNew(yaml, wailsruntime.SaveDialogOptions{
 		DefaultFilename: suggestedName,
 		Title:           "Save spec",
 		Filters: []wailsruntime.FileFilter{
@@ -555,9 +632,7 @@ func (a *App) SaveSpec(yaml, suggestedName string) (SaveResult, error) {
 // SavePlan writes a SACL plan's JSON to a location chosen through a save
 // dialog, with the same never-overwrite rule as SaveSpec.
 func (a *App) SavePlan(json, suggestedName string) (SaveResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.saveNewLocked(json, wailsruntime.SaveDialogOptions{
+	return a.saveNew(json, wailsruntime.SaveDialogOptions{
 		DefaultFilename: suggestedName,
 		Title:           "Save SACL plan",
 		Filters: []wailsruntime.FileFilter{
@@ -566,13 +641,17 @@ func (a *App) SavePlan(json, suggestedName string) (SaveResult, error) {
 	})
 }
 
-// saveNewLocked asks for a path and writes content to it as a new file. An
-// empty path means the dialog was cancelled. Callers must hold a.mu.
-func (a *App) saveNewLocked(content string, options wailsruntime.SaveDialogOptions) (SaveResult, error) {
-	a.emitLocked("busy", "saving")
-	defer a.emitLocked("busy", "")
+// saveNew asks for a path and writes content to it as a new file. An empty
+// path means the dialog was cancelled. Dialog and disk write run unlocked: a
+// modal save dialog can stay open indefinitely and must never freeze the rest
+// of the app.
+func (a *App) saveNew(content string, options wailsruntime.SaveDialogOptions) (SaveResult, error) {
+	a.emit("busy", "saving")
+	defer a.emit("busy", "")
 
+	a.mu.Lock()
 	ctx := a.ctx
+	a.mu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -615,8 +694,8 @@ type SaclPlanResult struct {
 // and an empty SpecPath means the dialog was cancelled.
 func (a *App) SaclPlan() (SaclPlanResult, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	ctx := a.ctx
+	a.mu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -629,8 +708,8 @@ func (a *App) SaclPlan() (SaclPlanResult, error) {
 	if err != nil || path == "" {
 		return SaclPlanResult{}, err
 	}
-	a.emitLocked("busy", "planning")
-	defer a.emitLocked("busy", "")
+	a.emit("busy", "planning")
+	defer a.emit("busy", "")
 	return saclPlanFor(path)
 }
 
@@ -663,11 +742,12 @@ func saclPlanFor(path string) (SaclPlanResult, error) {
 // filesystem to browse for one.
 func (a *App) ChooseScratch() (SaveResult, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sess == nil || a.sess.Transport() != session.Kernel {
+	s := a.sess
+	ctx := a.ctx
+	a.mu.Unlock()
+	if s == nil || s.Transport() != session.Kernel {
 		return SaveResult{}, errors.New("scratch chooser is only available on the kernel transport")
 	}
-	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -681,16 +761,21 @@ func (a *App) ChooseScratch() (SaveResult, error) {
 }
 
 // Disconnect closes the active session, if any. A running Scan is interrupted
-// first: its endpoint is the connection being dropped, so leaving it walking
-// would report a tree the operator has just walked away from.
+// and drained FIRST -- waiting the same full way CancelScan does, so the
+// operator who hit Disconnect never sees that scan's report land after the
+// session it belonged to is gone -- and that wait happens with no App lock
+// held. Holding a.mu across the drain would recreate the exact deadlock this
+// refactor removes: the scan cannot finish saving/emitting its report while
+// Disconnect sits on the lock every completion path needs.
 func (a *App) Disconnect() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cancelScanLocked()
-	if a.sess == nil {
-		return nil
+	scanErr := a.stopScanAndDrain()
+	s := a.detachSession()
+	if s == nil {
+		return scanErr
 	}
-	err := a.sess.Close()
-	a.sess = nil
+	err := s.Close()
+	if scanErr != nil {
+		return scanErr
+	}
 	return err
 }
