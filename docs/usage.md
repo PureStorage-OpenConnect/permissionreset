@@ -83,6 +83,13 @@ count as clean.
 `--apply` and `--validate` write and remove a small disposable probe first
 ([live-read-contract.md](live-read-contract.md)).
 
+On an apply or dry run, the summary separates two kinds of skip:
+`Skipped: N (already correct)` counts objects that were compared and already matched the spec,
+and `No rule: N (no rule covered these)` counts objects the effective rule says nothing about --
+examined, but never compared. The second line prints only when it is nonzero, as
+`--validate`'s `No constraint` line does; the JSON summary carries the same figure as
+`objects.no_rule`, and a partitioned run's report carries it per partition and in its totals.
+
 ## Checkpoints
 
 `--checkpoint` records completed directories as the walk progresses, keyed to a hash of spec +

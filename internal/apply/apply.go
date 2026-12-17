@@ -22,8 +22,14 @@ import (
 type Result struct {
 	Applied bool
 	Skipped bool
-	Error   error
-	LogMsg  string
+	// NoRule marks a Skipped result where the effective rule named nothing for
+	// this object at all -- no mode, no ACL, no owner or group. "Skipped" alone
+	// reads as "already correct," which claims a comparison that never
+	// happened; the run counts these apart, as --validate counts its
+	// NoConstraint objects apart from Match. Only set with Skipped.
+	NoRule bool
+	Error  error
+	LogMsg string
 	// AuditKept is how many existing audit/alarm ACEs a DACL reset carried
 	// forward (applyPreserveSACL). Zero for every other apply.
 	AuditKept int
@@ -258,7 +264,10 @@ func applyPosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 	}
 	perms := s.EffectivePerms(path, rel, isDir)
 	if perms.Mode == "" {
-		return Result{Skipped: true}
+		// Nothing to write. An owner/group-only rule still has a constraint
+		// (ProcessPath's SetOwner pass may act on it); a rule that says
+		// nothing at all is a no-rule skip, not an "already correct" one.
+		return Result{Skipped: true, NoRule: !hasConstraint(perms)}
 	}
 
 	target, err := strconv.ParseUint(perms.Mode, 8, 32)
@@ -311,7 +320,9 @@ func applyNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 	}
 
 	if len(perms.ACL) == 0 {
-		return Result{Skipped: true}
+		// No DACL to write and not a DACL-keeping rule: skip. A rule that also
+		// names no owner or group says nothing about this object at all.
+		return Result{Skipped: true, NoRule: !hasConstraint(perms)}
 	}
 	if perms.PreserveSACL() {
 		return applyPreserveSACL(t, ref, perms, opts)
@@ -646,7 +657,9 @@ func applySMB(path string, isDir bool, s *spec.Spec, opts Options) Result {
 	}
 	perms := s.EffectivePerms(path, rel, isDir)
 	if len(perms.DACL) == 0 {
-		return Result{Skipped: true}
+		// No SMB DACL to set; a rule that also names no owner or group says
+		// nothing about this object at all.
+		return Result{Skipped: true, NoRule: !hasConstraint(perms)}
 	}
 
 	daclSpec := strings.Join(perms.DACL, ",")

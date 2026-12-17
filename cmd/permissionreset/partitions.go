@@ -23,9 +23,9 @@ import (
 )
 
 // ReportName is the aggregate report runPartitioned writes into the state
-// directory after every invocation. The name lives in internal/partition so
-// manifest validation reserves it there (checkReservedName); this is the
-// spelling this command has always used.
+// directory after every invocation. The name lives in internal/partition,
+// beside the state and lock file names it shares that directory with; this is
+// the spelling this command has always used.
 const ReportName = partition.ReportName
 
 // partitionConflicts are the flags a manifest supplies, or that would point
@@ -273,6 +273,9 @@ func printReport(out io.Writer, rep *partition.Report) {
 		if n := len(ps.Attempts); n > 0 {
 			a := ps.Attempts[n-1]
 			line += fmt.Sprintf("  enumerated %d applied %d skipped %d failed %d", a.Counts.Enumerated, a.Counts.Applied, a.Counts.Skipped, a.Counts.Failed)
+			if a.Counts.NoRule > 0 {
+				line += fmt.Sprintf(" no rule %d", a.Counts.NoRule)
+			}
 			if a.EvidenceStatus != "" {
 				line += "  evidence " + a.EvidenceStatus
 			}
@@ -281,8 +284,8 @@ func printReport(out io.Writer, rep *partition.Report) {
 	}
 	t := rep.Totals
 	fmt.Fprintln(out, "Totals (every attempt):")
-	fmt.Fprintf(out, "  Enumerated: %d  Applied: %d  Skipped: %d  Symlinks: %d  Excluded: %d  Failed: %d  Errors: %d\n",
-		t.Enumerated, t.Applied, t.Skipped, t.Symlinks, t.Excluded, t.Failed, t.TotalErrors)
+	fmt.Fprintf(out, "  Enumerated: %d  Applied: %d  Skipped: %d  No rule: %d  Symlinks: %d  Excluded: %d  Failed: %d  Errors: %d\n",
+		t.Enumerated, t.Applied, t.Skipped, t.NoRule, t.Symlinks, t.Excluded, t.Failed, t.TotalErrors)
 	if rep.Mode == partition.ModeValidate {
 		fmt.Fprintf(out, "  Match: %d  Mismatch: %d  Unreadable: %d\n", t.Match, t.Mismatch, t.Unreadable)
 	}

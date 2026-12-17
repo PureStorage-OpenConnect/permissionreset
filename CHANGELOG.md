@@ -122,6 +122,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Apply and dry-run summaries count objects no rule covers apart: the summary now prints
+  `No rule: N (no rule covered these)` beside `Skipped: N (already correct)` (only when nonzero,
+  as `--validate` prints its `No constraint` line). Such an object was never compared, and earlier
+  releases counted it as skipped-already-correct. The JSON run summary records it as
+  `objects.no_rule`, and a partitioned run's state and aggregate report carry it per attempt and in
+  the totals. The `No constraint` line `--validate` already printed is unchanged.
+- Partitioned runs: a manifest no longer refuses partition names that collide with the run's own
+  state files. The three files a partitioned run keeps in `state_dir` are now dot-prefixed --
+  `.permissionreset-lock`, `.permissionreset-state.json` (with its `.tmp` sibling) and
+  `.permissionreset-report.json` -- and a partition name must start with a letter or a digit, so a
+  partition directory can never equal any of them, on a case-folding volume included. `lock`,
+  `state.json`, `report.json` and their case variants are ordinary partition names now; Windows
+  device names (`CON`, `NUL`, `COM1`, ...) stay refused. `--resume` still continues a run whose
+  state directory holds the old plain `state.json`: that file is read when the new name is absent,
+  the next save writes the new name, and the old file is left alone.
 - `--restore-from` documents and prints, in one clearer NOTE, that an NFS ACL restore cannot keep the
   Windows inheritance link: written objects are protected from inheritance over SMB, so later
   parent changes do not reach them, with the Windows remedy (reset inheritance; it replaces explicit

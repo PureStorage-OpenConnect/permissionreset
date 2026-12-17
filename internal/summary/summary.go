@@ -137,11 +137,16 @@ type Counts struct {
 	Enumerated int64 `json:"enumerated"`
 	Applied    int64 `json:"applied"`
 	Skipped    int64 `json:"skipped"`
-	Symlinks   int64 `json:"symlinks"`
-	Excluded   int64 `json:"excluded"`
-	Failed     int64 `json:"failed"`
-	Match      int64 `json:"match,omitempty"`
-	Mismatch   int64 `json:"mismatch,omitempty"`
+	// NoRule is objects the effective spec rule said nothing about --
+	// examined, but never compared, so not counted in Skipped. It mirrors the
+	// stdout "No rule" line and --validate's "No constraint" line; only a
+	// repair or dry-run pass fills it.
+	NoRule   int64 `json:"no_rule,omitempty"`
+	Symlinks int64 `json:"symlinks"`
+	Excluded int64 `json:"excluded"`
+	Failed   int64 `json:"failed"`
+	Match    int64 `json:"match,omitempty"`
+	Mismatch int64 `json:"mismatch,omitempty"`
 	// AuditKept is objects whose existing audit ACEs a DACL reset wrote back
 	// with the new DACL. It is what was sent, as the NFS view showed it: not a
 	// read-back (sacl_retention) and not SMB descriptor state.

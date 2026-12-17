@@ -1492,7 +1492,14 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			if r.Applied {
 				st.IncApplied()
 			} else if r.Skipped {
-				st.IncSkipped()
+				// A no-rule object was never compared, so it does not belong
+				// under "already correct" -- the same separation --validate
+				// draws with its No constraint line.
+				if r.NoRule {
+					st.IncNoRule()
+				} else {
+					st.IncSkipped()
+				}
 			}
 			if r.Error != nil {
 				st.IncError()
@@ -1609,6 +1616,12 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	fmt.Fprintf(out, "  Enumerated: %d\n", result.Stats.Enumerated)
 	fmt.Fprintf(out, "  Applied:    %d\n", result.Stats.Applied)
 	fmt.Fprintf(out, "  Skipped:    %d (already correct)\n", result.Stats.Skipped)
+	if result.Stats.NoRule > 0 {
+		// Printed apart, and only when nonzero, exactly as --validate prints
+		// its "No constraint" line: an object no rule covered passed no
+		// comparison, so it is not "already correct".
+		fmt.Fprintf(out, "  No rule:    %d (no rule covered these)\n", result.Stats.NoRule)
+	}
 	if result.Stats.Symlinks > 0 {
 		fmt.Fprintf(out, "  Symlinks:   %d (not followed)\n", result.Stats.Symlinks)
 	}

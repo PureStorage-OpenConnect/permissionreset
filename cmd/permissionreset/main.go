@@ -893,6 +893,7 @@ func buildSummary(res runpkg.Result, exitCode int, opts buildSummaryOpts) (*summ
 			Enumerated: res.Stats.Enumerated,
 			Applied:    res.Stats.Applied,
 			Skipped:    res.Stats.Skipped,
+			NoRule:     res.Stats.NoRule,
 			Symlinks:   res.Stats.Symlinks,
 			Excluded:   res.Stats.Excluded,
 			Failed:     res.Stats.Errors,
