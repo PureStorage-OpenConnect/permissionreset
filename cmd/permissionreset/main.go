@@ -822,7 +822,7 @@ func newRunID() string {
 func verificationFor(res runpkg.Result) (summary.Accounting, summary.Verification) {
 	st := res.Stats
 	complete := res.WalkErrors == 0 && res.ReaddirErrors == 0 && !res.Interrupted && res.DuplicateCompletions == 0 &&
-		!res.EvidenceStopped
+		!res.EvidenceStopped && !(res.IsValidate && res.DirFixErrors > 0)
 	acc := summary.Accounting{
 		Included: st.Enumerated, Excluded: st.Excluded,
 		Unverified: st.Enumerated, EnumerationComplete: complete,
