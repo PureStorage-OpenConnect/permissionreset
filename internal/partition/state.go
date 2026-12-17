@@ -267,7 +267,10 @@ func writeAtomic(path string, data []byte) error {
 // also try-locks the legacy file when a regular dir/lock already exists (see
 // legacyLockName for why existence is the precondition and why a directory of
 // that name is ignored). A held legacy lock is refused exactly like a held
-// new lock.
+// new lock. The one exception is a legacy file that is the SAME inode as the
+// new lock (a hard link); joining both would block on this run's own first
+// flock, so the shared inode is locked once, through the new name (see
+// tryLockLegacy).
 func lockDir(dir string) (release func(), err error) {
 	// The legacy lock is taken first so a refusal on it leaves nothing behind.
 	legacy, err := tryLockLegacy(dir)
@@ -320,6 +323,19 @@ func tryLockLegacy(dir string) (*os.File, error) {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
+		return nil, nil
+	}
+	// When the two names are hard links to one inode, the legacy file adds no
+	// fact the new lock does not carry: they are the same file, so one flock
+	// on that inode is the whole lock. Trying both names would have this
+	// process contend with itself -- lockDir takes the legacy lock before the
+	// new one, and the second flock on the shared inode is an EWOULDBLOCK
+	// against our own first lock -- so skip the legacy join when os.SameFile
+	// says so. Contention is still refused, just through the new name:
+	// another run reaching the same shared inode fails flockExclusive on the
+	// new lock, and a run holding the legacy name of a DIFFERENT file is
+	// refused here exactly as before.
+	if newFi, statErr := statPath(filepath.Join(dir, lockName)); statErr == nil && os.SameFile(fi, newFi) {
 		return nil, nil
 	}
 	// O_RDWR without O_CREATE: the legacy lock is only ever joined, never

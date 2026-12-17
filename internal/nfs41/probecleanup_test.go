@@ -15,10 +15,14 @@ import (
 // func can never reach: the create "failed", so ProbeTarget returns an error
 // and hands the caller nothing to defer. The directory it left in the tree is
 // therefore cleaned up inside the probe policy itself, on a fresh bounded
-// context, and a cleanup that also fails has to say which name to delete by
-// hand. These tests drive that contract at both levels the review named: the
-// injectable policy seams, and the fake RPC server with a cancel landing
-// between the server creating the probe and the client seeing the reply.
+// context -- but only under the token proof: the ambiguous cleanup removes a
+// name that carries probeName's random token, because no other client could
+// have chosen it, and the REMOVE is empty-directory only. A name without that
+// proof (the crypto/rand fallback) is warned about, never removed. A cleanup
+// that also fails has to say which name to delete by hand. These tests drive
+// that contract at both levels the review named: the injectable policy seams,
+// and the fake RPC server with a cancel landing between the server creating
+// the probe and the client seeing the reply.
 
 // probeChildName returns the name of the single disposable-probe child under
 // dir, or "" when there is none. The name is random, so the fake tree — not a
@@ -34,12 +38,45 @@ func probeChildName(srv *fakeServer, dir string) string {
 	return ""
 }
 
+// probeChildNames returns every disposable-probe child under dir, in creation
+// order. Tests that leave one probe behind on purpose need all of them;
+// probeChildName stops at the first.
+func probeChildNames(srv *fakeServer, dir string) []string {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	var names []string
+	for _, e := range srv.tree[dir] {
+		if strings.HasPrefix(e.Name, probeDirPrefix) {
+			names = append(names, e.Name)
+		}
+	}
+	return names
+}
+
+// tokenProbeName builds a name of exactly the shape probeName's crypto/rand
+// branch produces -- the prefix plus 32 hex digits -- so a seam test can hand
+// the policy a name whose token proof (nameHasProbeToken) is deterministic.
+func tokenProbeName(digits byte) string {
+	token := strings.Repeat(string(digits), 32)
+	return probeDirPrefix + token
+}
+
+// fallbackProbeName builds a name of the shape probeName's crypto/rand-failure
+// fallback produces -- the prefix plus a decimal timestamp -- which carries no
+// token proof.
+func fallbackProbeName() string {
+	return probeDirPrefix + "1700000000000000000"
+}
+
 // TestProbeTargetWithIndeterminateCreateRemovesProbe: a mkdir failure that
 // wraps context.Canceled proves nothing about what the server did — the cancel
-// may have landed after the CREATE executed. The policy must attempt a removal
-// of that same name before failing closed.
+// may have landed after the CREATE executed — and the name carries probeName's
+// random token, so no other client could have chosen it. That combination is
+// the ambiguous case the policy may clean up: it must attempt a removal of
+// that same name before failing closed.
 func TestProbeTargetWithIndeterminateCreateRemovesProbe(t *testing.T) {
-	wrapped := fmt.Errorf("nfs41: mkdir .probe-1 in /root: %w", context.Canceled)
+	name := tokenProbeName('a')
+	wrapped := fmt.Errorf("nfs41: mkdir %s in /root: %w", name, context.Canceled)
 	var removed []string
 	_, _, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
@@ -48,7 +85,8 @@ func TestProbeTargetWithIndeterminateCreateRemovesProbe(t *testing.T) {
 			removed = append(removed, dirRef.Path+"/"+name)
 			return nil
 		},
-		func() string { return ".permissionreset-probe-1" },
+		func() string { return name },
+		nil,
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want it to still wrap context.Canceled", err)
@@ -56,8 +94,44 @@ func TestProbeTargetWithIndeterminateCreateRemovesProbe(t *testing.T) {
 	if cleanup != nil {
 		t.Error("cleanup != nil, want nil: the probe failed, there is no probe to clean up later")
 	}
-	if len(removed) != 1 || removed[0] != "/root/.permissionreset-probe-1" {
-		t.Fatalf("removal attempts = %v, want [/root/.permissionreset-probe-1]", removed)
+	if len(removed) != 1 || removed[0] != "/root/"+name {
+		t.Fatalf("removal attempts = %v, want [/root/%s]", removed, name)
+	}
+}
+
+// TestProbeTargetWithAmbiguousCreateWithoutTokenNameNeverRemoves: the same
+// lost-reply uncertainty, but under a name the policy cannot prove it chose
+// (probeName's timestamp fallback shape, guessable by anyone). Occupancy is
+// then all a REMOVE would gamble on, so the policy removes nothing and says
+// what may be sitting in the tree instead.
+func TestProbeTargetWithAmbiguousCreateWithoutTokenNameNeverRemoves(t *testing.T) {
+	name := fallbackProbeName()
+	wrapped := fmt.Errorf("nfs41: mkdir %s in /root: %w", name, context.Canceled)
+	var removed []string
+	_, _, cleanup, err := probeTargetWith(
+		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
+		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
+		func(dirRef transport.Ref, name string) error {
+			removed = append(removed, dirRef.Path+"/"+name)
+			return nil
+		},
+		func() string { return name },
+		nil,
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want it to still wrap context.Canceled", err)
+	}
+	if cleanup != nil {
+		t.Error("cleanup != nil, want nil: the probe failed, there is no probe to clean up later")
+	}
+	if len(removed) != 0 {
+		t.Fatalf("removal attempts = %v, want none: an unprovable name is not ours to delete", removed)
+	}
+	if !strings.Contains(err.Error(), "could not be proven to be ours") {
+		t.Errorf("err = %v, want it to warn about the possibly leftover probe path", err)
+	}
+	if !strings.Contains(err.Error(), "/root/"+name) {
+		t.Errorf("err = %v, want it to name the possibly leftover path /root/%s", err, name)
 	}
 }
 
@@ -77,6 +151,7 @@ func TestProbeTargetWithDefinitiveCreateFailureDoesNotRemove(t *testing.T) {
 			func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, createErr },
 			func(transport.Ref, string) error { removed = true; return nil },
 			func() string { return "probe" },
+			nil,
 		)
 		if err == nil {
 			t.Fatalf("createErr %v: want a probe failure", createErr)
@@ -96,11 +171,15 @@ func TestProbeTargetWithDefinitiveCreateFailureDoesNotRemove(t *testing.T) {
 func TestProbeTargetWithIndeterminateCreateCleanupFailureWarns(t *testing.T) {
 	wrapped := fmt.Errorf("nfs41: mkdir: %w", context.Canceled)
 
+	// Token names both times: this test is about the ambiguous cleanup's
+	// removal FAILING, and a name without the token never reaches a removal.
+	leftoverName := tokenProbeName('b')
 	_, _, _, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
 		func(transport.Ref, string) error { return errors.New("remove: connection reset") },
-		func() string { return ".permissionreset-probe-left" },
+		func() string { return leftoverName },
+		nil,
 	)
 	if err == nil {
 		t.Fatal("want an error")
@@ -109,7 +188,7 @@ func TestProbeTargetWithIndeterminateCreateCleanupFailureWarns(t *testing.T) {
 	if !strings.Contains(msg, "WARNING") {
 		t.Errorf("error = %q, want a WARNING the operator can grep", msg)
 	}
-	if !strings.Contains(msg, "/root/.permissionreset-probe-left") {
+	if !strings.Contains(msg, "/root/"+leftoverName) {
 		t.Errorf("error = %q, want it to name the leftover probe by full path", msg)
 	}
 	if !errors.Is(err, context.Canceled) {
@@ -121,7 +200,8 @@ func TestProbeTargetWithIndeterminateCreateCleanupFailureWarns(t *testing.T) {
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
 		func(transport.Ref, string) error { return &StatusError{Op: "remove", Status: NFS4ERR_NOENT} },
-		func() string { return ".permissionreset-probe-gone" },
+		func() string { return tokenProbeName('c') },
+		nil,
 	)
 	if err == nil {
 		t.Fatal("want an error")
@@ -141,7 +221,8 @@ func TestProbeTargetWithConnClosedCreateRemovesProbe(t *testing.T) {
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
 		func(transport.Ref, string) error { removed = true; return nil },
-		func() string { return "probe" },
+		func() string { return tokenProbeName('d') },
+		nil,
 	)
 	if !errors.Is(err, ErrConnClosed) {
 		t.Fatalf("err = %v, want it to wrap ErrConnClosed", err)

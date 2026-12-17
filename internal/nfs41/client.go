@@ -4,6 +4,7 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/bits"
@@ -444,8 +445,11 @@ func newClientWithDialer(ctx context.Context, cfg Config, d Dialer) (*Client, er
 		// a caller that is already on its own deadline -- the GUI's scan drain,
 		// say -- and the server it is saying goodbye to may be exactly the one
 		// that stopped answering. The DESTROY handshake is a courtesy; waiting
-		// the full RPC timeout on it here would outlast that drain. Bound it
-		// and close the connection hard, the same way a close through a
+		// the full RPC timeout on it here would outlast that drain, and so
+		// would one timeout PER session already in the pool (the pool is
+		// partially grown by the time construction fails). closeWithin gives
+		// the whole pool one shared deadline of cancelCloseTimeout and closes
+		// whatever is still open hard after it, the same way a close through a
 		// cancelled view does (boundClient.Close).
 		var closeErr error
 		if ctx.Err() != nil {
@@ -759,8 +763,10 @@ func (c *Client) readDirInternal(ctx context.Context, ref transport.Ref, acl []b
 	if err != nil {
 		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, err)
 	}
+	// Pre-send exit: no READDIR has been written yet, so the not-sent label
+	// belongs on the cancellation (see notSentError).
 	if err := tryRLockContext(ctx, &entry.lifecycle); err != nil {
-		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, err)
+		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, notSentError(err, false))
 	}
 	maxResponse := entry.session.ChannelAttrs().MaxResponseSize
 	entry.lifecycle.RUnlock()
@@ -1461,15 +1467,54 @@ var probeCleanupTimeout = 5 * time.Second
 // var, not a plain function call inside ProbeTarget, so probeTargetWith's
 // tests can supply their own deterministic sequence without touching
 // crypto/rand.
+//
+// The generated name is also the probe's ownership proof, which is why the
+// randomness is load-bearing and not just tidiness: the 16 bytes from
+// crypto/rand (128 bits, far above the 64 this client's cleanup rule requires)
+// make it a practical certainty that no other client could choose this name.
+// Wherever cleanup must act on an ambiguous outcome -- a CREATE whose reply
+// was lost, so the client cannot point to a successful reply -- REMOVE by name
+// is safe because an entry found under a name only this process generated,
+// and REMOVE is never recursive (the server refuses to remove a non-empty
+// directory), can only be the entry this run created. nameHasProbeToken is
+// how the cleanup path checks for that proof; the timestamp fallback below
+// carries none, so an ambiguous create under a fallback name is warned about,
+// never removed.
 func probeName() string {
 	var b [16]byte
 	if _, err := cryptorandRead(b[:]); err != nil {
 		// crypto/rand failing is effectively unrecoverable on any real host;
 		// fall back to a timestamp-based name rather than panicking -- a
-		// collision here just costs one extra retry in probeTargetWith.
+		// collision here just costs one extra retry in probeTargetWith. The
+		// fallback name is guessable, so it proves nothing: probeTargetWith
+		// reads that through nameHasProbeToken and will not remove anything
+		// that may have landed under it.
 		return fmt.Sprintf("%s%d", probeDirPrefix, time.Now().UnixNano())
 	}
 	return fmt.Sprintf("%s%x", probeDirPrefix, b)
+}
+
+// nameHasProbeToken reports whether name carries probeName's full random
+// token: the prefix followed by exactly 32 lowercase hex digits. That shape is
+// probeName's crypto/rand output and nothing else it can produce (the fallback
+// is a decimal timestamp, far shorter than 32 characters), so a name with the
+// token is a name no other client could have chosen -- the proof that licenses
+// removing an entry whose creation is merely ambiguous.
+func nameHasProbeToken(name string) bool {
+	token, ok := strings.CutPrefix(name, probeDirPrefix)
+	if !ok || len(token) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(token)
+	return err == nil
+}
+
+// possibleLeftoverProbeWarning is the operator-facing line naming a probe path
+// that this client may have left in the tree but cannot prove it created. The
+// unprovable entry is never deleted -- the alternative to warning is deleting
+// somebody else's directory -- so the decision is handed to the operator.
+func possibleLeftoverProbeWarning(dirPath, name string) string {
+	return fmt.Sprintf("WARNING: probe directory %s/%s may have been left by a lost reply; it was not removed because it could not be proven to be ours; delete it by hand if it is empty and named like a probe", dirPath, name)
 }
 
 // probeTargetWith implements ProbeTarget's policy -- resolve the probe
@@ -1481,11 +1526,24 @@ func probeName() string {
 // mkdir and remove operate on (dirRef, name) rather than a single combined
 // path so a fake can assert exactly which directory a probe was created
 // under without parsing a joined path back apart.
+//
+// warn, which may be nil, receives operator-facing lines the policy cannot
+// return in an error because the probe continues; the client passes its
+// configured log.
+//
+// Removal is licensed only by proof of creation, never by suspicion: a
+// successful CREATE reply (the cleanup func), or an ambiguous outcome under a
+// name carrying probeName's random token, which no other client could have
+// chosen. An EXIST answers "occupied", not "occupied by us", so it never
+// removes -- the case that once justified removing on EXIST (an ambiguous
+// earlier attempt) is exactly the case where an unrelated client could have
+// claimed the name in between.
 func probeTargetWith(
 	resolveDir func() (transport.Ref, error),
 	mkdir func(dirRef transport.Ref, name string) (transport.Ref, error),
 	remove func(dirRef transport.Ref, name string) error,
 	newName func() string,
+	warn func(string),
 ) (transport.Ref, bool, func() error, error) {
 	dirRef, err := resolveDir()
 	if err != nil {
@@ -1506,24 +1564,18 @@ func probeTargetWith(
 			}, nil
 		}
 		if IsExist(err) {
-			// A name collision normally belongs to somebody else, and a probe
-			// must never delete what it did not create. One shape breaks that
-			// rule: this EXIST arrived after an earlier attempt of THIS create
-			// reached the server and may have executed there (the retry inside
-			// mkdir's own recovery is what brings it back, and
-			// annotateAmbiguous preserved the ambiguity across it). The
-			// directory blocking the name is then this probe's own leftover,
-			// not a stranger's collision, and carrying on to a fresh name
-			// would abandon a probe no cleanup func can ever reach. Remove it
-			// here — the existing flow for a leftover of ours, NOENT tolerated
-			// — and let the next iteration land on a name this probe will use
-			// and clean up.
-			if errors.Is(err, errEarlierAttemptMayHaveExecuted) {
-				if rmErr := remove(dirRef, name); rmErr != nil && !isNoSuchEntry(rmErr) {
-					return transport.Ref{}, false, nil, fmt.Errorf(
-						"nfs41: create disposable probe in %s: %w; WARNING: the disposable probe %s/%s may exist in the tree and could not be removed (%v): delete it manually. (disposable probing is required; refusing to fall back to a live object)",
-						dirRef.Path, err, dirRef.Path, name, rmErr)
-				}
+			// EXIST proves occupancy, not ownership. When an earlier attempt
+			// of this create reached the server and may have executed there
+			// (annotateAmbiguous carries that across mkdir's own retry), the
+			// entry blocking the name is plausibly this probe's leftover --
+			// but plausibly is not provably, and an unrelated client could
+			// have claimed the name between the attempts. So no removal on
+			// any EXIST: an ordinary collision moves on to a fresh name
+			// silently, and an ambiguous one moves on with a warning naming
+			// the path an operator may have to delete by hand, because the
+			// probe is leaving it behind and no cleanup func will reach it.
+			if warn != nil && errors.Is(err, errEarlierAttemptMayHaveExecuted) {
+				warn(possibleLeftoverProbeWarning(dirRef.Path, name))
 			}
 			lastErr = err
 			continue
@@ -1541,16 +1593,27 @@ func probeTargetWith(
 		// exactly this). Leaving that directory behind is litter in the tree
 		// with no cleanup func to ever delete it, so attempt a removal before
 		// returning — best effort, on the remove seam's own bounded fresh
-		// context, never the caller's. An error the RPC layer proved was never
-		// sent (ErrNotSent, wrapping the same cancel) is NOT this case: nothing
-		// reached the server, so a removal could only target an entry that was
-		// somebody else's all along.
-		if createMayHaveLanded(err) {
+		// context, never the caller's, and only under the name-token proof:
+		// the token makes an empty entry at that exact name unarguably ours,
+		// and the transport's REMOVE is never recursive, so this can only
+		// ever take back an entry this run created. An error the RPC layer
+		// proved was never sent (ErrNotSent, wrapping the same cancel) is NOT
+		// this case at all: nothing reached the server, so a removal could
+		// only target an entry that was somebody else's from the start.
+		if landed := createMayHaveLanded(err); landed && nameHasProbeToken(name) {
 			if rmErr := remove(dirRef, name); rmErr != nil && !isNoSuchEntry(rmErr) {
 				return transport.Ref{}, false, nil, fmt.Errorf(
 					"nfs41: create disposable probe in %s: %w; WARNING: the disposable probe %s/%s may exist in the tree and could not be removed (%v): delete it manually. (disposable probing is required; refusing to fall back to a live object)",
 					dirRef.Path, err, dirRef.Path, name, rmErr)
 			}
+		} else if landed {
+			// The create may have landed under a name this client cannot
+			// prove it chose -- only probeName's timestamp fallback reaches
+			// here -- so no removal is licensed. Fail closed and say what may
+			// be sitting in the tree.
+			return transport.Ref{}, false, nil, fmt.Errorf(
+				"nfs41: create disposable probe in %s: %w; %s (disposable probing is required; refusing to fall back to a live object)",
+				dirRef.Path, err, possibleLeftoverProbeWarning(dirRef.Path, name))
 		}
 		return transport.Ref{}, false, nil, fmt.Errorf(
 			"nfs41: create disposable probe in %s: %w (disposable probing is required; refusing to fall back to a live object)",
@@ -1593,22 +1656,44 @@ func createMayHaveLanded(err error) bool { return requestMayHaveExecuted(err) }
 // usually NFS4ERR_EXIST on a CREATE whose earlier attempt already created the
 // entry -- describes the retry; without this marker the retry would silently
 // overwrite the fact that the server may also hold the first attempt's effect.
-// retryCall attaches it (annotateAmbiguous), and probeTargetWith is the caller
-// that acts on it: for a randomly generated probe name, an EXIST after an
-// ambiguous attempt means the entry is this probe's own leftover, not a
-// stranger's collision.
+// retryCall attaches it (annotateAmbiguous). probeTargetWith is the caller
+// that reads it, and what it reads it for is the leftover warning: the marker
+// says an abandoned probe name may hold this probe's own leftover, which is
+// what the operator needs to be told. It does not license a removal -- an
+// EXIST after an ambiguous attempt still only proves occupancy -- and the
+// ambiguous create failures it annotates elsewhere are classified by
+// requestMayHaveExecuted together with probeName's token proof.
 var errEarlierAttemptMayHaveExecuted = errors.New("nfs41: an earlier attempt of this request may have executed on the server")
 
 // annotateAmbiguous preserves the ambiguity of a lost reply in the error a
 // retried call finally returns. Without it, an attempt that died mid-flight
 // leaves no trace by the time a later attempt answers the request, and a
-// caller that could act on that trace (probeTargetWith removing its own
-// half-created probe) cannot tell the leftover from a collision.
+// caller that could act on that trace (probeTargetWith warning about the
+// leftover its probe had to abandon) cannot tell the leftover from a
+// collision.
 func annotateAmbiguous(err error, mayHaveExecuted bool) error {
 	if !mayHaveExecuted {
 		return err
 	}
 	return fmt.Errorf("%w: %w", err, errEarlierAttemptMayHaveExecuted)
+}
+
+// notSentError labels an exit taken at a point where this call had written
+// nothing to the wire. Returned bare, the context error underneath reads to
+// requestMayHaveExecuted as "sent, outcome unknown", and a probe cleanup
+// acting on that reading sends a REMOVE for a CREATE the server never saw --
+// targeting, if anything happens to answer to the name, somebody else's
+// entry. So every pre-send exit on the retry path wraps BOTH ErrNotSent and
+// the context error (the same shape Conn.Call's own admission checks use),
+// UNLESS an earlier attempt of this same call already reached the server:
+// then "provably never sent" would be a lie about the call as a whole, and
+// the honest label is the ambiguity marker, which keeps the cleanup path
+// working for the doubt that genuinely exists.
+func notSentError(err error, mayHaveExecuted bool) error {
+	if mayHaveExecuted {
+		return annotateAmbiguous(err, true)
+	}
+	return fmt.Errorf("%w: %w", ErrNotSent, err)
 }
 
 // isNoSuchEntry reports an NFS4ERR_NOENT answer, which for the probe cleanup
@@ -1688,6 +1773,9 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 			return c.remove(cleanupCtx, dirRef, name)
 		},
 		probeName,
+		// The policy's leftovers are warnings the caller's error stream is
+		// too late to carry (the probe continues), so they go to the log.
+		c.cfg.Log,
 	)
 }
 
@@ -1831,14 +1919,15 @@ func (c *Client) remove(ctx context.Context, dirRef transport.Ref, name string) 
 	return nil
 }
 
-// cancelCloseTimeout bounds the DESTROY_SESSION handshake when a client is
-// closed through a view whose context was already cancelled. Such a close is
-// unwinding a cancelled run — typically inside a caller that is itself waiting
-// on a drain deadline — and the server it is saying goodbye to may be exactly
-// the server that stopped answering. The handshake is a courtesy (an
-// undestroyed session expires on its own), so the run's full RPC timeout is the
-// wrong bound here: give the destroy a few seconds, then close the connection
-// hard. A var so tests shrink it.
+// cancelCloseTimeout bounds the DESTROY_SESSION handshakes, across the whole
+// pool, when a client is closed through a view whose context was already
+// cancelled. Such a close is unwinding a cancelled run — typically inside a
+// caller that is itself waiting on a drain deadline — and the server it is
+// saying goodbye to may be exactly the server that stopped answering. The
+// handshake is a courtesy (an undestroyed session expires on its own), so the
+// run's full RPC timeout is the wrong bound here: give the destroys a few
+// seconds in total, then close the remaining connections hard. A var so tests
+// shrink it.
 var cancelCloseTimeout = 5 * time.Second
 
 // Close prevents new operations, then destroys every session best-effort,
@@ -1846,11 +1935,18 @@ var cancelCloseTimeout = 5 * time.Second
 // Concurrent callers wait for the one teardown to finish before reading it.
 func (c *Client) Close() error { return c.closeWithin(c.cfg.RPCTimeout) }
 
-// closeWithin is Close with an explicit bound on each session's DESTROY_SESSION
-// handshake. Every destroy timeout is recorded as an error, but the connection
-// below it is closed hard regardless: waiting out a silent server cannot be
-// allowed to delay the close of the transport that follows it.
-func (c *Client) closeWithin(destroyTimeout time.Duration) error {
+// closeWithin is Close with an explicit bound on the DESTROY_SESSION
+// handshakes of the whole pool. The bound is ONE deadline computed at entry,
+// not one timeout per session: a pool of N sessions against a server that has
+// stopped answering would otherwise spend N times the bound before the close
+// that follows it, and the bounds exist precisely for closes that must fit
+// inside somebody's drain. Each session gets whatever remains when its turn
+// comes (never more), and once the deadline passes the remaining connections
+// are closed hard with no destroy handshake. Every destroy timeout is recorded
+// as an error, but the connection below it is closed hard regardless: waiting
+// out a silent server cannot be allowed to delay the close of the transport
+// that follows it.
+func (c *Client) closeWithin(destroyBudget time.Duration) error {
 	if c == nil {
 		return nil
 	}
@@ -1864,12 +1960,21 @@ func (c *Client) closeWithin(destroyTimeout time.Duration) error {
 		// its entry — and the replacement is torn down here — or observes
 		// checkOpen's closed flag and abandons.
 		var errs []error
+		deadline := time.Now().Add(destroyBudget)
 		for _, entry := range c.pool {
 			entry.lifecycle.Lock()
 			if entry.session != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), destroyTimeout)
-				errs = append(errs, entry.session.Destroy(ctx))
-				cancel()
+				// The handshake's context is derived from the REMAINING budget,
+				// which caps it two ways at once: late sessions get less time,
+				// never a fresh full timeout, and an RPC already in flight is cut
+				// at the shared deadline however long its own destroy has been
+				// waiting (Conn.Call honours the context it was handed, so the
+				// cancel this deadline carries IS the RPC's bound).
+				if remaining := time.Until(deadline); remaining > 0 {
+					ctx, cancel := context.WithTimeout(context.Background(), remaining)
+					errs = append(errs, entry.session.Destroy(ctx))
+					cancel()
+				}
 			}
 			if entry.conn != nil {
 				errs = append(errs, entry.conn.Close())
@@ -2284,14 +2389,16 @@ func retryCall[T any](
 	// silently replaces the first attempt's ambiguity with false certainty.
 	mayHaveExecuted := false
 	for attemptNumber := 0; attemptNumber < c.retry.Budget; attemptNumber++ {
+		// Both checks below run BEFORE any request of this attempt is written,
+		// so neither may return the context error bare: see notSentError.
 		if err := ctx.Err(); err != nil {
-			return zero, err
+			return zero, notSentError(err, mayHaveExecuted)
 		}
 		// Cancel-aware like Session.Do: the entry's write lock is held across a
 		// rebuild's DESTROY/CREATE (rebuildEntry), and a caller that cancelled
 		// must not queue behind an RPC it no longer wants an answer from.
 		if err := tryRLockContext(ctx, &entry.lifecycle); err != nil {
-			return zero, err
+			return zero, notSentError(err, mayHaveExecuted)
 		}
 		failedGeneration, failedRegistration := entry.generation, entry.session.reg
 		status, results, callErr := attempt(ctx)
@@ -2329,11 +2436,14 @@ func retryCall[T any](
 			if recoverStale == nil {
 				return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s: %w", label, lastErr), mayHaveExecuted)
 			}
+			// Both paths below abandon before the next attempt is written, so
+			// they take the same pre-send classification as the loop-top
+			// checks: see notSentError.
 			if err := waitForBackoff(ctx, c.retry.backoff(attemptNumber)); err != nil {
-				return zero, err
+				return zero, notSentError(err, mayHaveExecuted)
 			}
 			if err := recoverStale(ctx); err != nil {
-				return zero, fmt.Errorf("nfs41: %s: recover stale filehandle: %w", label, err)
+				return zero, notSentError(fmt.Errorf("nfs41: %s: recover stale filehandle: %w", label, err), mayHaveExecuted)
 			}
 			continue
 		}
@@ -2341,11 +2451,15 @@ func retryCall[T any](
 		switch classify(status, callErr) {
 		case dispRetry:
 			if err := waitForBackoff(ctx, c.retry.backoff(attemptNumber)); err != nil {
-				return zero, err
+				return zero, notSentError(err, mayHaveExecuted)
 			}
 		case dispRebuild:
+			// A failed rebuild means the retry this call was about to make
+			// never left the process: pre-send again, and the doubt the
+			// returned error is allowed to carry is exactly the earlier
+			// attempts' (notSentError), not the retry's.
 			if err := c.rebuildEntry(ctx, entry, failedGeneration, failedRegistration); err != nil {
-				return zero, fmt.Errorf("nfs41: %s: rebuild session after %v: %w", label, lastErr, err)
+				return zero, notSentError(fmt.Errorf("nfs41: %s: rebuild session after %v: %w", label, lastErr, err), mayHaveExecuted)
 			}
 		case dispFail:
 			return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s: %w", label, lastErr), mayHaveExecuted)

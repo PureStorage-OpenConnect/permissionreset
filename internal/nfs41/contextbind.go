@@ -96,9 +96,10 @@ func (b *boundClient) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func(
 // view to mean exactly what it means on the client — with one difference that
 // belongs to the binding: when this view's context is already cancelled, the
 // close is unwinding a cancelled run inside its caller's drain deadline, so it
-// bounds the DESTROY_SESSION handshake by cancelCloseTimeout and closes the
-// connection hard rather than waiting out the full RPC timeout on a server that
-// may have gone silent. A close through a live view is exactly Client.Close.
+// gives the pool's DESTROY_SESSION handshakes cancelCloseTimeout in TOTAL (one
+// shared deadline, not one per session) and closes whatever remains hard
+// rather than waiting out the full RPC timeout on a server that may have gone
+// silent. A close through a live view is exactly Client.Close.
 func (b *boundClient) Close() error {
 	if b.ctx != nil && b.ctx.Err() != nil {
 		return b.c.closeWithin(cancelCloseTimeout)

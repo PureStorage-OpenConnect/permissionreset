@@ -13,8 +13,8 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
-// The probe create path must clean up exactly the uncertainty, never more and
-// never less. Two shapes the review pinned:
+// The probe create path must clean up exactly the uncertainty it can prove,
+// never more and never less. The rules the review pinned:
 //
 //   - An error the RPC layer proved was never sent (ErrNotSent wrapping the
 //     cancel) says nothing reached the server. Removing the probe name then
@@ -22,8 +22,11 @@ import (
 //     somebody else's object. No cleanup.
 //   - A reply lost AFTER the create sent leaves the opposite doubt, and a
 //     session rebuild's retry answers the same CREATE with EXIST. That EXIST
-//     is this probe's own leftover, not a stranger's collision: the policy
-//     must remove the name rather than move on to a fresh one and abandon it.
+//     is consistent with the leftover being this probe's own -- but EXIST
+//     proves occupancy, not ownership, and an unrelated client could have
+//     claimed the name between the attempts, so removing on it is not
+//     licensed. The probe moves to a fresh name and warns about the one it
+//     abandons, so an operator can delete the leftover by hand.
 
 // TestProbeTargetWithNotSentCreateNeverRemoves: the generated name is
 // claimed to pre-exist in the tree (the mkdir seam records what the fake tree
@@ -39,6 +42,7 @@ func TestProbeTargetWithNotSentCreateNeverRemoves(t *testing.T) {
 			return nil
 		},
 		func() string { return ".permissionreset-probe-preexisting" },
+		nil,
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want it to still wrap the caller's cancellation", err)
@@ -48,17 +52,19 @@ func TestProbeTargetWithNotSentCreateNeverRemoves(t *testing.T) {
 	}
 }
 
-// TestProbeTargetWithExistAfterAmbiguousAttemptRemovesOwnProbe: the seam
+// TestProbeTargetWithExistAfterAmbiguousAttemptNeverRemovesButWarns: the seam
 // shape of a lost reply. mkdir's own recovery already rebuilt and retried, so
 // what reaches the policy is an EXIST on the very name whose first attempt
 // may have executed (annotateAmbiguous is what carries the ambiguity across
-// that internal retry). The policy must remove that name -- its own
-// leftover -- before continuing to a fresh one.
-func TestProbeTargetWithExistAfterAmbiguousAttemptRemovesOwnProbe(t *testing.T) {
+// that internal retry). The entry blocking the name is plausibly this probe's
+// leftover -- but EXIST only proves occupancy, so the policy must remove
+// NOTHING, move on to a fresh name exactly as an ordinary collision does, and
+// warn about the path it abandons.
+func TestProbeTargetWithExistAfterAmbiguousAttemptNeverRemovesButWarns(t *testing.T) {
 	existAfterAmbiguity := annotateAmbiguous(
 		fmt.Errorf("nfs41: mkdir probe-1 in /root: %w", &StatusError{Op: "mkdir probe-1", Status: NFS4ERR_EXIST}),
 		true)
-	var mkdirNames, removed []string
+	var mkdirNames, removed, warnings []string
 	var i int
 	names := []string{"probe-1", "probe-2"}
 	target, _, cleanup, err := probeTargetWith(
@@ -75,6 +81,7 @@ func TestProbeTargetWithExistAfterAmbiguousAttemptRemovesOwnProbe(t *testing.T) 
 			return nil
 		},
 		func() string { n := names[i]; i++; return n },
+		func(msg string) { warnings = append(warnings, msg) },
 	)
 	if err != nil {
 		t.Fatalf("probeTargetWith: %v", err)
@@ -85,25 +92,29 @@ func TestProbeTargetWithExistAfterAmbiguousAttemptRemovesOwnProbe(t *testing.T) 
 	if fmt.Sprint(mkdirNames) != "[probe-1 probe-2]" {
 		t.Errorf("mkdir names = %v, want [probe-1 probe-2]", mkdirNames)
 	}
-	if fmt.Sprint(removed) != "[/root/probe-1]" {
-		t.Errorf("removals = %v, want the ambiguous earlier name removed exactly once: [/root/probe-1]", removed)
+	if len(removed) != 0 {
+		t.Errorf("removals during probing = %v, want none: EXIST proves occupancy, not ownership, and the entry at that name could be another client's", removed)
 	}
 	if target.Path != "/root/probe-2" {
 		t.Errorf("target = %q, want the fresh probe", target.Path)
 	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "/root/probe-1") || !strings.Contains(warnings[0], "WARNING") {
+		t.Errorf("warnings = %v, want one WARNING naming the abandoned path /root/probe-1", warnings)
+	}
 	if err := cleanup(); err != nil {
 		t.Errorf("cleanup: %v", err)
 	}
-	if fmt.Sprint(removed) != "[/root/probe-1 /root/probe-2]" {
-		t.Errorf("removals after cleanup = %v, want both probes accounted for", removed)
+	if fmt.Sprint(removed) != "[/root/probe-2]" {
+		t.Errorf("removals after cleanup = %v, want exactly the probe this run created: [/root/probe-2]", removed)
 	}
 }
 
 // TestProbeTargetWithExistWithoutAmbiguityNeverRemoves: the other half of the
 // same rule. A plain collision (no ambiguity marker) is somebody else's entry
-// and no amount of probing gives this client the right to remove it.
+// and no amount of probing gives this client the right to remove it -- or to
+// bother the operator about it.
 func TestProbeTargetWithExistWithoutAmbiguityNeverRemoves(t *testing.T) {
-	var removed []string
+	var removed, warnings []string
 	_, _, _, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) {
@@ -114,6 +125,7 @@ func TestProbeTargetWithExistWithoutAmbiguityNeverRemoves(t *testing.T) {
 			return nil
 		},
 		func() string { return "probe" },
+		func(msg string) { warnings = append(warnings, msg) },
 	)
 	if err == nil {
 		t.Fatal("want the collision-exhaustion error")
@@ -121,10 +133,13 @@ func TestProbeTargetWithExistWithoutAmbiguityNeverRemoves(t *testing.T) {
 	if len(removed) != 0 {
 		t.Errorf("removals = %v, want none: a collision is not ours to delete", removed)
 	}
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none: an ordinary collision is nothing the operator needs to hear about", warnings)
+	}
 }
 
-// TestProbeCreateLostReplyRebuiltRetryRemovesOwnProbe is the end-to-end shape
-// of a lost CREATE reply against the fake server:
+// TestProbeCreateLostReplyRebuiltRetryAbandonsProbeAndWarns is the end-to-end
+// shape of a lost CREATE reply against the fake server:
 //
 //  1. the client sends the probe CREATE; the fake executes it (the directory
 //     is in the tree) and throws the reply away;
@@ -132,17 +147,23 @@ func TestProbeTargetWithExistWithoutAmbiguityNeverRemoves(t *testing.T) {
 //     ErrConnClosed while the caller's context is still live -- the retry
 //     policy rebuilds and resends;
 //  3. the resent CREATE answers EXIST: the server is reporting the effect of
-//     the FIRST attempt. Before the ambiguity was carried across retries, the
-//     probe policy read that as a stranger's collision, moved to a fresh name
-//     and abandoned the first probe in the tree forever.
+//     the FIRST attempt -- or could be reporting anything else that claimed
+//     the name since. EXIST cannot tell the two apart.
 //
-// Now: the first probe must be gone by the time ProbeTarget returns, and the
-// probe it hands back is the only one left, removable by its own cleanup.
-func TestProbeCreateLostReplyRebuiltRetryRemovesOwnProbe(t *testing.T) {
+// The policy must therefore NOT remove the blocked name (deleting a stranger's
+// directory is the failure mode that outranks abandoning litter), reach the
+// probe through a fresh name, and warn, in the client log, about the path it
+// had to abandon.
+func TestProbeCreateLostReplyRebuiltRetryAbandonsProbeAndWarns(t *testing.T) {
+	var logMu sync.Mutex
+	var logLines []string
 	srv := startFakeServer(t, withMaxFileSize(1<<46), withDropReplyAfter(opCREATE, 1))
 	defer srv.Close()
 
-	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/"})
+	cl := newTestClient(t, srv, Config{
+		Connections: 1, Export: "/",
+		Log: func(msg string) { logMu.Lock(); logLines = append(logLines, msg); logMu.Unlock() },
+	})
 
 	type probeResult struct {
 		target  transport.Ref
@@ -169,7 +190,7 @@ func TestProbeCreateLostReplyRebuiltRetryRemovesOwnProbe(t *testing.T) {
 
 	// Kill the connection under the parked call. With the context live, the
 	// retry loop rebuilds the session and resends: the server answers the
-	// resend with EXIST, the effect of the attempt whose reply was lost.
+	// resend with EXIST, an answer about the name, not about who occupies it.
 	srv.DropConnection()
 
 	var res probeResult
@@ -187,22 +208,39 @@ func TestProbeCreateLostReplyRebuiltRetryRemovesOwnProbe(t *testing.T) {
 	if res.target.Path == "/"+lost {
 		t.Fatalf("the probe handed back is the lost-reply one (%q), want a fresh name", res.target.Path)
 	}
-	// The abandoned probe must be gone and the live one the only child: the
-	// REMOVE count at this point is exactly the cleanup of the leftover.
-	if n := srv.CallCount(opREMOVE); n != 1 {
-		t.Errorf("REMOVE count after ProbeTarget = %d, want 1 (the leftover's removal)", n)
+	// The occupied name must NOT have been removed: no REMOVE has been sent
+	// at all by this point.
+	if n := srv.CallCount(opREMOVE); n != 0 {
+		t.Errorf("REMOVE count after ProbeTarget = %d, want 0: an occupied name is never removed on EXIST alone", n)
 	}
-	if name := probeChildName(srv, "/"); name != strings.TrimPrefix(res.target.Path, "/") {
-		t.Errorf("tree probe = %q, want only the returned probe %q", name, res.target.Path)
+	// Both the abandoned name and the live probe are in the tree.
+	names := probeChildNames(srv, "/")
+	freshName := strings.TrimPrefix(res.target.Path, "/")
+	if !strings.Contains(strings.Join(names, " "), lost) || !strings.Contains(strings.Join(names, " "), freshName) {
+		t.Errorf("tree probes = %v, want both the abandoned %q and the live %q", names, lost, freshName)
+	}
+	// And the operator was told about the leftover, with its path.
+	logMu.Lock()
+	var sawLeftoverWarn bool
+	for _, l := range logLines {
+		if strings.Contains(l, "may have been left by a lost reply") && strings.Contains(l, "/"+lost) {
+			sawLeftoverWarn = true
+		}
+	}
+	logMu.Unlock()
+	if !sawLeftoverWarn {
+		t.Errorf("construction log = %v, want a warning naming the abandoned probe /%s", logLines, lost)
 	}
 	if err := res.cleanup(); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
-	if name := probeChildName(srv, "/"); name != "" {
-		t.Errorf("probe %q still in the fake tree after cleanup", name)
+	// The cleanup of the live probe is the only removal this probe makes; the
+	// abandoned name stays exactly as warned.
+	if n := srv.CallCount(opREMOVE); n != 1 {
+		t.Errorf("total REMOVE count = %d, want 1: only this run's own successful probe is ever removed", n)
 	}
-	if n := srv.CallCount(opREMOVE); n != 2 {
-		t.Errorf("total REMOVE count = %d, want 2: the leftover plus this cleanup", n)
+	if name := probeChildName(srv, "/"); name != lost {
+		t.Errorf("tree probe after cleanup = %q, want the abandoned probe %q still there (it was warned about, not deleted)", name, lost)
 	}
 }
 

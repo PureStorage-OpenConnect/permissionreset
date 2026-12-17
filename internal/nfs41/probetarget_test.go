@@ -24,6 +24,7 @@ func TestProbeTargetWithSucceedsOnFirstTry(t *testing.T) {
 			return nil
 		},
 		func() string { return "probe-1" },
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("probeTargetWith() error = %v", err)
@@ -58,6 +59,7 @@ func TestProbeTargetWithPathResolutionFailure(t *testing.T) {
 		},
 		func(transport.Ref, string) error { return nil },
 		func() string { return "probe" },
+		nil,
 	)
 	if cleanup != nil {
 		t.Fatal("cleanup != nil, want nil on failure")
@@ -90,6 +92,7 @@ func TestProbeTargetWithCollisionRetries(t *testing.T) {
 		},
 		func(transport.Ref, string) error { return nil },
 		nextName,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("probeTargetWith() error = %v", err)
@@ -116,6 +119,7 @@ func TestProbeTargetWithCollisionExhaustion(t *testing.T) {
 		},
 		func(transport.Ref, string) error { return nil },
 		func() string { return "same-name" },
+		nil,
 	)
 	if err == nil {
 		t.Fatal("probeTargetWith() error = nil, want a collision-exhaustion error")
@@ -140,6 +144,7 @@ func TestProbeTargetWithCreateDenialNeverFallsBackToALiveObject(t *testing.T) {
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, denyErr },
 		func(transport.Ref, string) error { return nil },
 		func() string { return "probe" },
+		nil,
 	)
 	if err == nil {
 		t.Fatal("probeTargetWith() error = nil, want a create-denial error")
@@ -162,6 +167,7 @@ func TestProbeTargetWithCancellation(t *testing.T) {
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, cancelErr },
 		func(transport.Ref, string) error { return nil },
 		func() string { return "probe" },
+		nil,
 	)
 	if !errors.Is(err, cancelErr) {
 		t.Fatalf("err = %v, want it to wrap %v", err, cancelErr)
@@ -184,6 +190,7 @@ func TestProbeTargetWithCleanupFailurePropagates(t *testing.T) {
 		},
 		func(transport.Ref, string) error { return removeErr },
 		func() string { return "probe" },
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("probeTargetWith() error = %v, want nil (create succeeded)", err)

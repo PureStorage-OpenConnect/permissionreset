@@ -101,8 +101,13 @@ func (t *slotTable) acquire(ctx context.Context) (*slot, error) {
 		return nil, errors.New("nfs41: nil context")
 	}
 	for {
+		// Both exits below give up before any request was written, so they
+		// carry ErrNotSent: the same proof Conn.Call's own admission checks
+		// carry, and what keeps a caller (probeTargetWith, or retryCall's
+		// ambiguity bookkeeping) from reading a plain cancellation as "sent,
+		// outcome unknown".
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("nfs41: acquire session slot: %w", err)
+			return nil, fmt.Errorf("nfs41: acquire session slot: %w: %w", ErrNotSent, err)
 		}
 		t.mu.Lock()
 		for _, s := range t.slots {
@@ -119,7 +124,7 @@ func (t *slotTable) acquire(ctx context.Context) (*slot, error) {
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			return nil, fmt.Errorf("nfs41: acquire session slot: %w", ctx.Err())
+			return nil, fmt.Errorf("nfs41: acquire session slot: %w: %w", ErrNotSent, ctx.Err())
 		}
 	}
 }
@@ -825,8 +830,12 @@ func (s *Session) Do(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []xdr.N
 	if ctx == nil {
 		return 0, nil, errors.New("nfs41: nil context")
 	}
+	// The entry and lock checks below precede any write to the wire, so their
+	// cancellation is a not-sent failure, labeled as one (see notSentError): a
+	// caller holding sequence state or a probe deciding whether to clean up
+	// must not read it as "sent, outcome unknown".
 	if err := ctx.Err(); err != nil {
-		return 0, nil, err
+		return 0, nil, notSentError(err, false)
 	}
 	for i, op := range ops {
 		if op.Argop == xdr.OP_SEQUENCE {
@@ -841,7 +850,7 @@ func (s *Session) Do(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []xdr.N
 	// behind it outlives its cancellation by however long that exchange — and
 	// its timeouts — take.
 	if err := tryRLockContext(ctx, &s.lifecycle); err != nil {
-		return 0, nil, err
+		return 0, nil, notSentError(err, false)
 	}
 	defer s.lifecycle.RUnlock()
 	status, reply, err := s.do(ctx, ops, false)
@@ -869,8 +878,9 @@ func (s *Session) DoFast(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []f
 	if ctx == nil {
 		return 0, nil, nil, errors.New("nfs41: nil context")
 	}
+	// Not-sent labeling on the pre-write exits, exactly as in Do.
 	if err := ctx.Err(); err != nil {
-		return 0, nil, nil, err
+		return 0, nil, nil, notSentError(err, false)
 	}
 	for i, op := range ops {
 		if op.Argop == xdr.OP_SEQUENCE {
@@ -880,7 +890,7 @@ func (s *Session) DoFast(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []f
 
 	// Same cancel-aware acquisition as Do; see the note there.
 	if err := tryRLockContext(ctx, &s.lifecycle); err != nil {
-		return 0, nil, nil, err
+		return 0, nil, nil, notSentError(err, false)
 	}
 	defer s.lifecycle.RUnlock()
 	status, reply, err := s.do(ctx, ops, true)
