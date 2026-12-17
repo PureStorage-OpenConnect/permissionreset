@@ -175,7 +175,11 @@ type buildSummaryOpts struct {
 }
 
 type logHandles struct {
-	logFile *os.File
+	// logFile is --log's sink (nil when --log was not given). It is an
+	// io.WriteCloser rather than an *os.File so openLogFile can hand a test a
+	// file whose Close is made to fail: NFS reports a deferred write error at
+	// close, and what that error costs the run is testable only through a seam.
+	logFile io.WriteCloser
 	logOut  io.Writer
 }
 
@@ -637,18 +641,28 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		return 1
 	}
-	if lh.logFile != nil {
-		// The error log is evidence too: a close that fails (NFS reports a
-		// deferred write error here) fails the run rather than vanishing.
-		defer func() {
-			if err := lh.logFile.Close(); err != nil {
-				fmt.Fprintf(errOut, "ERROR: close log %s: %v\n", *logPath, err)
-				if exitCode == 0 || exitCode == exitCodeNothingCompared {
-					exitCode = 1
-				}
+	// The error log is evidence too: a close that fails (NFS reports a
+	// deferred write error here) fails the run rather than vanishing. That
+	// raise is paid against the exit code, so the close happens BEFORE the
+	// summary is built (below): a summary that records one code while the
+	// process returns another -- what deferring this to the return did to
+	// exit 4 -- is worse than no summary discipline at all. The defer stays as
+	// the safety net for the early returns between here and the run, and as
+	// the only close a panic gets.
+	closeLog := func() {
+		f := lh.logFile
+		if f == nil {
+			return
+		}
+		lh.logFile = nil // close exactly once, whoever gets here first
+		if err := f.Close(); err != nil {
+			fmt.Fprintf(errOut, "ERROR: close log %s: %v\n", *logPath, err)
+			if exitCode == 0 || exitCode == exitCodeNothingCompared {
+				exitCode = 1
 			}
-		}()
+		}
 	}
+	defer closeLog()
 	runID := newRunID()
 	sink, err := openSink(evOpts, runID)
 	if err != nil {
@@ -699,6 +713,12 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		reportTraverseNotPreserved(os.Stderr, err)
 	}
 	exitCode = exitCodeForResult(res, err)
+
+	// The log closes now, not at the return: a failed close raises 0 or 4 to
+	// 1, and the summary the operator's script reads must record the code the
+	// process actually exits with. closeLog is a no-op once it has run, so the
+	// deferred net adds nothing after this point.
+	closeLog()
 
 	_, exitCode = buildSummary(res, exitCode, buildSummaryOpts{
 		target:        target,
@@ -1450,11 +1470,16 @@ func transportError(err error) string {
 	return fmt.Sprintf("ERROR: %v", err)
 }
 
+// openLogFile creates --log's sink. It is os.Create in production and a var so
+// a test can hand back a file whose Close fails, the way an NFS client reports
+// a deferred write error at close. See logHandles.logFile.
+var openLogFile = func(path string) (io.WriteCloser, error) { return os.Create(path) }
+
 // setupLogging opens --log.
 func setupLogging(logPath string) (*logHandles, error) {
 	lh := &logHandles{}
 	if logPath != "" {
-		logFile, err := os.Create(logPath)
+		logFile, err := openLogFile(logPath)
 		if err != nil {
 			return nil, fmt.Errorf("create log: %v", err)
 		}

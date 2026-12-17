@@ -440,7 +440,20 @@ func newClientWithDialer(ctx context.Context, cfg Config, d Dialer) (*Client, er
 	}
 
 	fail := func(cause error) (*Client, error) {
-		if closeErr := c.Close(); closeErr != nil {
+		// A construction that fails on a cancelled context is unwinding inside
+		// a caller that is already on its own deadline -- the GUI's scan drain,
+		// say -- and the server it is saying goodbye to may be exactly the one
+		// that stopped answering. The DESTROY handshake is a courtesy; waiting
+		// the full RPC timeout on it here would outlast that drain. Bound it
+		// and close the connection hard, the same way a close through a
+		// cancelled view does (boundClient.Close).
+		var closeErr error
+		if ctx.Err() != nil {
+			closeErr = c.closeWithin(cancelCloseTimeout)
+		} else {
+			closeErr = c.Close()
+		}
+		if closeErr != nil {
 			cfg.Log(fmt.Sprintf("nfs41: cleanup after client construction failed: %v", closeErr))
 		}
 		return nil, cause
@@ -1493,6 +1506,25 @@ func probeTargetWith(
 			}, nil
 		}
 		if IsExist(err) {
+			// A name collision normally belongs to somebody else, and a probe
+			// must never delete what it did not create. One shape breaks that
+			// rule: this EXIST arrived after an earlier attempt of THIS create
+			// reached the server and may have executed there (the retry inside
+			// mkdir's own recovery is what brings it back, and
+			// annotateAmbiguous preserved the ambiguity across it). The
+			// directory blocking the name is then this probe's own leftover,
+			// not a stranger's collision, and carrying on to a fresh name
+			// would abandon a probe no cleanup func can ever reach. Remove it
+			// here — the existing flow for a leftover of ours, NOENT tolerated
+			// — and let the next iteration land on a name this probe will use
+			// and clean up.
+			if errors.Is(err, errEarlierAttemptMayHaveExecuted) {
+				if rmErr := remove(dirRef, name); rmErr != nil && !isNoSuchEntry(rmErr) {
+					return transport.Ref{}, false, nil, fmt.Errorf(
+						"nfs41: create disposable probe in %s: %w; WARNING: the disposable probe %s/%s may exist in the tree and could not be removed (%v): delete it manually. (disposable probing is required; refusing to fall back to a live object)",
+						dirRef.Path, err, dirRef.Path, name, rmErr)
+				}
+			}
 			lastErr = err
 			continue
 		}
@@ -1509,7 +1541,10 @@ func probeTargetWith(
 		// exactly this). Leaving that directory behind is litter in the tree
 		// with no cleanup func to ever delete it, so attempt a removal before
 		// returning — best effort, on the remove seam's own bounded fresh
-		// context, never the caller's.
+		// context, never the caller's. An error the RPC layer proved was never
+		// sent (ErrNotSent, wrapping the same cancel) is NOT this case: nothing
+		// reached the server, so a removal could only target an entry that was
+		// somebody else's all along.
 		if createMayHaveLanded(err) {
 			if rmErr := remove(dirRef, name); rmErr != nil && !isNoSuchEntry(rmErr) {
 				return transport.Ref{}, false, nil, fmt.Errorf(
@@ -1526,18 +1561,54 @@ func probeTargetWith(
 		dirRef.Path, maxAttempts, lastErr)
 }
 
-// createMayHaveLanded reports whether a failed probe create left genuine doubt
-// about the server-side effect. A definitive answer (NFS4ERR_EXIST is handled
-// as a collision earlier, and any other NFS status means the server refused
-// before creating) is NOT doubt; a context error or a connection failure means
-// the CREATE may have executed with only its reply lost, so the name must be
-// cleaned up. The cleanup removing a name that was never created costs one
-// NOENT, which the caller tolerates.
-func createMayHaveLanded(err error) bool {
+// requestMayHaveExecuted reports whether a failed call left genuine doubt
+// about the server-side effect. A definitive answer (NFS4ERR_EXIST reaches the
+// probe policy as a collision, and any other NFS status means the server
+// refused before acting) is NOT doubt; nor is ErrNotSent, which proves the
+// record never reached the writer -- a cancel or a dead connection underneath
+// it explains why nothing was sent, and nothing reached the server, so
+// cleaning up that name could only ever delete an entry this client never
+// created, including a pre-existing one that merely happens to match. What is
+// doubt: a context error or a connection failure after the request may have
+// gone out, where the CREATE may have executed with only its reply lost. The
+// probe cleanup removing a name that was never created costs one NOENT, which
+// the caller tolerates; deleting somebody else's entry costs data.
+func requestMayHaveExecuted(err error) bool {
+	if errors.Is(err, ErrNotSent) {
+		return false
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 	return errors.Is(err, ErrConnClosed)
+}
+
+// createMayHaveLanded is requestMayHaveExecuted named for the probe-create
+// call site, where the effect in doubt is one CREATE.
+func createMayHaveLanded(err error) bool { return requestMayHaveExecuted(err) }
+
+// errEarlierAttemptMayHaveExecuted marks a retried call whose final answer
+// arrived after an earlier attempt of the same request reached the server and
+// may have executed there before its reply was lost. The final answer --
+// usually NFS4ERR_EXIST on a CREATE whose earlier attempt already created the
+// entry -- describes the retry; without this marker the retry would silently
+// overwrite the fact that the server may also hold the first attempt's effect.
+// retryCall attaches it (annotateAmbiguous), and probeTargetWith is the caller
+// that acts on it: for a randomly generated probe name, an EXIST after an
+// ambiguous attempt means the entry is this probe's own leftover, not a
+// stranger's collision.
+var errEarlierAttemptMayHaveExecuted = errors.New("nfs41: an earlier attempt of this request may have executed on the server")
+
+// annotateAmbiguous preserves the ambiguity of a lost reply in the error a
+// retried call finally returns. Without it, an attempt that died mid-flight
+// leaves no trace by the time a later attempt answers the request, and a
+// caller that could act on that trace (probeTargetWith removing its own
+// half-created probe) cannot tell the leftover from a collision.
+func annotateAmbiguous(err error, mayHaveExecuted bool) error {
+	if !mayHaveExecuted {
+		return err
+	}
+	return fmt.Errorf("%w: %w", err, errEarlierAttemptMayHaveExecuted)
 }
 
 // isNoSuchEntry reports an NFS4ERR_NOENT answer, which for the probe cleanup
@@ -2206,6 +2277,12 @@ func retryCall[T any](
 		return zero, errors.New("nfs41: nil context")
 	}
 	var lastErr error
+	// mayHaveExecuted records that an earlier attempt of this same request
+	// reached the server and may have executed there before its reply was
+	// lost. The final error carries that forward (annotateAmbiguous), because
+	// a later attempt's answer -- EXIST on a retried CREATE, say -- otherwise
+	// silently replaces the first attempt's ambiguity with false certainty.
+	mayHaveExecuted := false
 	for attemptNumber := 0; attemptNumber < c.retry.Budget; attemptNumber++ {
 		if err := ctx.Err(); err != nil {
 			return zero, err
@@ -2224,6 +2301,9 @@ func retryCall[T any](
 		}
 		if callErr != nil {
 			lastErr = callErr
+			if requestMayHaveExecuted(callErr) {
+				mayHaveExecuted = true
+			}
 		} else {
 			lastErr = &StatusError{Op: label, Status: status}
 		}
@@ -2242,12 +2322,12 @@ func retryCall[T any](
 		}
 
 		if attemptNumber+1 == c.retry.Budget {
-			return zero, fmt.Errorf("nfs41: %s failed after %d attempts: %w", label, c.retry.Budget, lastErr)
+			return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s failed after %d attempts: %w", label, c.retry.Budget, lastErr), mayHaveExecuted)
 		}
 
 		if callErr == nil && (status == NFS4ERR_STALE || status == NFS4ERR_BADHANDLE) {
 			if recoverStale == nil {
-				return zero, fmt.Errorf("nfs41: %s: %w", label, lastErr)
+				return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s: %w", label, lastErr), mayHaveExecuted)
 			}
 			if err := waitForBackoff(ctx, c.retry.backoff(attemptNumber)); err != nil {
 				return zero, err
@@ -2268,7 +2348,7 @@ func retryCall[T any](
 				return zero, fmt.Errorf("nfs41: %s: rebuild session after %v: %w", label, lastErr, err)
 			}
 		case dispFail:
-			return zero, fmt.Errorf("nfs41: %s: %w", label, lastErr)
+			return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s: %w", label, lastErr), mayHaveExecuted)
 		}
 	}
 	return zero, fmt.Errorf("nfs41: %s: retry budget exhausted", label)

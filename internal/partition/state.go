@@ -21,9 +21,13 @@ import (
 const StateName = ".permissionreset-state.json"
 
 // legacyStateName is where releases before the dot-prefixed names wrote the
-// state file. --resume still reads it (see loadState) so a run interrupted by
-// the upgrade continues; the next save writes StateName and the legacy file
-// is left alone. A DIRECTORY of this name is a partition's own directory --
+// state file. --resume still reads it (see loadState), but reading is not
+// resuming: openState refuses a state whose tool_version differs from this
+// binary's, so the fallback only ever resumes a state written by THIS tool
+// version before the file rename shipped. A state left by an older release is
+// read, refused by that version check, and the run must be restarted under a
+// new state_dir. The next save writes StateName and the legacy file is left
+// alone. A DIRECTORY of this name is a partition's own directory --
 // "state.json" is an ordinary partition name now -- and is never state.
 const legacyStateName = "state.json"
 
@@ -36,6 +40,23 @@ const ReportName = ".permissionreset-report.json"
 // lockName is the lock file the state directory holds for the life of a
 // run (lockDir).
 const lockName = ".permissionreset-lock"
+
+// legacyLockName is where releases before the dot-prefixed names took the
+// state-directory lock. Those binaries created this file and held it for the
+// life of the run; they never removed it. lockDir try-locks a regular file of
+// this name when one already exists, so a pre-rename binary that is still
+// running against the same state_dir is refused rather than raced. This is
+// best effort: a pre-rename binary that starts AFTER this run has no reason to
+// look at the new lock, so the ordering that excludes it is operator
+// discipline, not the lock (docs/partitions.md says so). The legacy lock is
+// never created here -- a partition named "lock" owns that NAME as a
+// directory now, and a directory of that name is never a lock.
+const legacyLockName = "lock"
+
+// statPath is os.Stat as a package seam: loadState's legacy lookup and
+// lockDir's legacy check must tell "absent" from "unreadable", and a test
+// cannot arrange an EACCES-on-stat on a filesystem its user can still read.
+var statPath = os.Stat
 
 const stateVersion = 1
 
@@ -161,16 +182,26 @@ func newState(p *Plan, mode string, oneFilesystem bool, toolVersion string, ids 
 // loadState reads the state file, or returns nil when there is none; the
 // second result is the file it read (empty when there was none), so operator
 // messages name the file that actually holds the record. A state dir whose
-// only record is the legacy regular file (legacyStateName) is read from it:
-// --resume continues a run started by an older release, and the next save
-// writes StateName. A directory of the legacy name is a partition's own
-// directory, not state, and reads as no state file.
+// only record is the legacy regular file (legacyStateName) is read from it,
+// and the next save writes StateName. What actually resumes is bounded by the
+// tool-version check in openState, not by this read: only a legacy file
+// written by this same tool version gets past it, so a run interrupted by a
+// release upgrade is refused and must be restarted with a new state_dir (see
+// legacyStateName). A directory of the legacy name is a partition's own
+// directory, not state, and reads as no state file. A stat failure that is
+// not absence (a permission error, say) says nothing about the legacy file,
+// so it is returned, not swallowed as "no state" -- guessing absence could
+// start a second run beside a state that is there.
 func loadState(dir string) (*State, string, error) {
 	path := filepath.Join(dir, StateName)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		legacy := filepath.Join(dir, legacyStateName)
-		if fi, statErr := os.Stat(legacy); statErr != nil || !fi.Mode().IsRegular() {
+		fi, statErr := statPath(legacy)
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return nil, "", statErr
+		}
+		if statErr != nil || !fi.Mode().IsRegular() {
 			return nil, "", nil
 		}
 		if data, err = os.ReadFile(legacy); err != nil {
@@ -225,17 +256,38 @@ func writeAtomic(path string, data []byte) error {
 	return fsync.SyncDir(filepath.Dir(path))
 }
 
-// lockDir takes an exclusive, non-blocking lock on dir/lock for the life of
-// the process. Two drivers on one state directory would run the same partition
-// at once, which is exactly the shared-boundary race serial execution rules
-// out, so the second is refused rather than queued.
+// lockDir takes an exclusive, non-blocking lock on dir/.permissionreset-lock
+// for the life of the process. Two drivers on one state directory would run
+// the same partition at once, which is exactly the shared-boundary race serial
+// execution rules out, so the second is refused rather than queued.
+//
+// Releases from before the dot-prefixed names lock dir/lock instead, and do
+// not know this file exists, so the two names alone would let one old and one
+// current binary run against one state_dir at the same time. lockDir therefore
+// also try-locks the legacy file when a regular dir/lock already exists (see
+// legacyLockName for why existence is the precondition and why a directory of
+// that name is ignored). A held legacy lock is refused exactly like a held
+// new lock.
 func lockDir(dir string) (release func(), err error) {
+	// The legacy lock is taken first so a refusal on it leaves nothing behind.
+	legacy, err := tryLockLegacy(dir)
+	if err != nil {
+		return nil, err
+	}
+	releaseLegacy := func() {
+		if legacy != nil {
+			flockRelease(legacy)
+			legacy.Close()
+		}
+	}
 	f, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
+		releaseLegacy()
 		return nil, err
 	}
 	if err := flockExclusive(f); err != nil {
 		f.Close()
+		releaseLegacy()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			// %w, not a bare message: callers branch on the contention
 			// sentinel (errors.Is(err, syscall.EWOULDBLOCK) -- see
@@ -248,5 +300,45 @@ func lockDir(dir string) (release func(), err error) {
 	return func() {
 		flockRelease(f)
 		f.Close()
+		releaseLegacy()
 	}, nil
+}
+
+// tryLockLegacy takes the legacy pre-rename lock (legacyLockName) when that
+// lock exists as a regular file, and returns the held file; release it with
+// flockRelease and Close. No file, or a directory of that name (a partition's
+// own directory), returns nil with no error and never creates anything.
+// Contention is refused with the same EWOULDBLOCK cause the new lock carries,
+// so callers that branch on it treat both locks alike.
+func tryLockLegacy(dir string) (*os.File, error) {
+	path := filepath.Join(dir, legacyLockName)
+	fi, err := statPath(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil
+	}
+	// O_RDWR without O_CREATE: the legacy lock is only ever joined, never
+	// started here. If it vanished between the stat and the open, the pre-
+	// rename run that made it is gone (it held the file for its whole life)
+	// or never held it, so absence means go ahead.
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if err := flockExclusive(f); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("a partitioned run by an older release holds %s: %w", path, err)
+		}
+		return nil, err
+	}
+	return f, nil
 }

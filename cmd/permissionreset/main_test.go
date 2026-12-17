@@ -1578,6 +1578,80 @@ func TestNothingComparedValidateRecordsExitFourInSummary(t *testing.T) {
 	}
 }
 
+// failCloseFile is a log file whose Close always fails -- the deferred-write
+// error an NFS client can report at close, which the run must pay for, but
+// only once the close happens where its verdict can still reach the summary.
+type failCloseFile struct {
+	*os.File
+	err error
+}
+
+func (f failCloseFile) Close() error { return f.err }
+
+// TestLogCloseFailureAgreesWithSummaryExitCode: a --log close that fails
+// raises a 0 or 4 exit to 1 (the error log is evidence, and evidence that
+// could not be completed fails the run). The close must land BEFORE the JSON
+// summary is written: deferred to the return, a run that exited 4 recorded
+// exit_code 4 in the file the operator's script reads while the process
+// handed that script a 1. The two records of one run have to agree.
+func TestLogCloseFailureAgreesWithSummaryExitCode(t *testing.T) {
+	requireKernelTransport(t)
+	oldRun, oldOpen := runCommand, openLogFile
+	t.Cleanup(func() { runCommand, openLogFile = oldRun, oldOpen })
+	// The shape of a clean --validate that compared nothing: exit 4, and
+	// enough of a run for the summary path to engage. Stubbed rather than
+	// arranged on disk so the close is the only variable under test.
+	runCommand = func(context.Context, runpkg.Config, io.Writer) (runpkg.Result, error) {
+		res := runpkg.Result{IsValidate: true, NothingCompared: true}
+		res.FilesystemID, res.FilesystemIDSource = 42, "st_dev"
+		return res, nil
+	}
+	closeBoom := errors.New("deferred NFS write error at close")
+	openLogFile = func(path string) (io.WriteCloser, error) {
+		f, err := os.Create(path)
+		if err != nil {
+			return nil, err
+		}
+		return failCloseFile{File: f, err: closeBoom}, nil
+	}
+
+	sumPath := filepath.Join(t.TempDir(), "summary.json")
+	logPath := filepath.Join(t.TempDir(), "run.log")
+	var out, errOut bytes.Buffer
+	// The run-detail block goes to os.Stdout as it does in production; keep it
+	// out of the test log rather than rerouting it through out.
+	realStdout := os.Stdout
+	stdoutFile, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = stdoutFile
+	code := runWithFlagSet([]string{
+		"--spec", specFixture(t), "--validate", "--skip-identity-check",
+		"--workers=2", "--quiet", "--json-summary", sumPath, "--log", logPath, t.TempDir(),
+	}, &out, &errOut)
+	os.Stdout = realStdout
+	_ = stdoutFile.Close()
+
+	if code != 1 {
+		t.Fatalf("process exit = %d, want 1: a failed log close raises the 4 to a 1\nstderr:\n%s", code, errOut.String())
+	}
+	b, err := os.ReadFile(sumPath)
+	if err != nil {
+		t.Fatalf("summary not written: %v", err)
+	}
+	var got summary.RunSummary
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("summary is not valid JSON: %v\n%s", err, b)
+	}
+	if got.ExitCode != code {
+		t.Errorf("summary exit_code = %d but process exit = %d: the two records of one run disagree", got.ExitCode, code)
+	}
+	if msg := errOut.String(); !strings.Contains(msg, "close log") || !strings.Contains(msg, closeBoom.Error()) {
+		t.Errorf("stderr = %q, want the ERROR line naming the failed log close", msg)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // --json-summary
 // ---------------------------------------------------------------------------

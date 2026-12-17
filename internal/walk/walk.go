@@ -64,6 +64,11 @@ type FixResult struct {
 	Done    bool   // the real spec apply already ran; do not reprocess
 	Applied bool   // a change was made (for stats, only meaningful when Done)
 	LogMsg  string // audit line already recorded for this directory, if any
+	// NoRule is the real apply's no-rule skip: no rule covered this object, so
+	// it was never compared. A consumer counting Done-but-not-Applied must
+	// keep such a directory out of its "already correct" column, exactly as
+	// the ordinary apply path separates NoRule from Skipped.
+	NoRule bool
 }
 
 // WalkOptions configures optional walker behavior.

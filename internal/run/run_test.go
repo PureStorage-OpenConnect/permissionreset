@@ -983,6 +983,63 @@ func TestRunFixesANonTraversableDirOnlyOnce(t *testing.T) {
 	}
 }
 
+// TestRunPrepassFixKeepsNoRuleApart: the fix-and-retry path carries the fix's
+// own verdict out on Entry.Fix so the worker can count the directory without
+// reprocessing it. That verdict must keep the same separation the ordinary
+// apply path draws: a directory no rule covers was never compared, and
+// counting it as Skipped calls it "already correct" -- which is exactly what
+// happened when the first listing failed, the fix (a no-rule skip that wrote
+// nothing) let the retry succeed, and the Fix outcome reached the worker with
+// the no-rule flag lost.
+func TestRunPrepassFixKeepsNoRuleApart(t *testing.T) {
+	tr := &memTransport{
+		root: "/root",
+		dirs: map[string][]transport.Dirent{
+			"/root": {{Name: "sub", Ref: transport.Ref{Path: "/root/sub"},
+				IsDir: true, AttrsKnown: true, Mode: 0o755, FSID: 7}},
+			"/root/sub": nil,
+		},
+		attrs: map[string]transport.Attr{
+			"/root":     {Mode: 0o755, IsDir: true, Kind: transport.KindDirectory, FSID: 7},
+			"/root/sub": {Mode: 0o755, IsDir: true, Kind: transport.KindDirectory, FSID: 7},
+		},
+		// The first listing of sub fails; the retried one after the fix succeeds.
+		failRead: map[string]int{"/root/sub": 1},
+	}
+	// No rule covers a directory: the default {} says nothing and the one rule
+	// names files only.
+	specPath, loadedSpec := writeSpec(t, "protocol: posix\ndefault: {}\nrules:\n  - match:\n      type: file\n    mode: \"0644\"\n")
+
+	var out strings.Builder
+	ev := newEvidence(t, evidence.Options{})
+	got, err := Run(context.Background(), Config{
+		Root: "/root", SpecPath: specPath, Spec: loadedSpec,
+		TransportInstance: tr, Apply: true,
+		Workers: 1, BatchSize: 1, Quiet: true, ErrOut: io.Discard, Evidence: ev,
+	}, &out)
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if got.Stats.Errors != 0 {
+		t.Fatalf("Stats.Errors = %d, want 0 (evidence: %q)", got.Stats.Errors, evidenceText(t, ev, got))
+	}
+	if got.DirsFixed != 1 {
+		t.Fatalf("DirsFixed = %d, want 1: sub earned the fix-and-retry, that is the path under test", got.DirsFixed)
+	}
+	// Both directories are no-rule objects; neither may land in Skipped. The
+	// fixed one (sub) is the regression: before the flag was carried through,
+	// it was counted Skipped and audited "already correct".
+	if got.Stats.NoRule != 2 || got.Stats.Skipped != 0 {
+		t.Errorf("NoRule = %d, Skipped = %d, want 2 and 0", got.Stats.NoRule, got.Stats.Skipped)
+	}
+	if got.Stats.Applied != 0 {
+		t.Errorf("Applied = %d, want 0: nothing was written", got.Stats.Applied)
+	}
+	if text := evidenceText(t, ev, got); strings.Contains(text, "already correct") {
+		t.Errorf("audit recorded an \"already correct\" line for a no-rule fix:\n%s", text)
+	}
+}
+
 func TestRunAppliesAWholeKernelTreeAndReturnsCounters(t *testing.T) {
 	root := t.TempDir()
 	// Ensure root is 0755 regardless of umask so the directory matches

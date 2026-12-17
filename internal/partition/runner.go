@@ -237,7 +237,11 @@ func openState(p *Plan, o Options) (*State, error) {
 		return nil, fmt.Errorf("%s was written with --one-filesystem=%t; it cannot be resumed with --one-filesystem=%t: the partitions recorded complete were skipped on a different filesystem boundary, so give the manifest a new state_dir",
 			statePath, prev.OneFilesystem, o.OneFilesystem)
 	case prev.ToolVersion != o.ToolVersion:
-		return nil, fmt.Errorf("%s was written by permissionreset %s, this is %s; checkpoints are bound to the tool version, so give the manifest a new state_dir",
+		// This refusal is also what bounds the legacy state.json fallback
+		// (loadState): a legacy file written by an older release is readable
+		// but not resumable -- it lands here. Say so, because the operator who
+		// upgraded mid-run is exactly the one who found that file.
+		return nil, fmt.Errorf("%s was written by permissionreset %s, this is %s; state and checkpoints are bound to the tool version and this run cannot be resumed across a release, so give the manifest a new state_dir and start the run again",
 			statePath, prev.ToolVersion, o.ToolVersion)
 	}
 	if (prev.Identities == nil) != (o.Identities == nil) {

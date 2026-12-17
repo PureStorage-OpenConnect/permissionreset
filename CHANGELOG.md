@@ -70,6 +70,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shard. Applies to `--evidence-dir` with `--checkpoint`, including `--restore-from`
   (partitioned runs are not separately tested). Offline kill-simulation test; not hardware-qualified (`docs/evidence.md`).
 
+- Partitioned runs refuse a second driver that holds the pre-rename lock. A release from before the
+  dot-prefixed state files locked `state_dir/lock`; this one locks `.permissionreset-lock`, and the
+  two names did not see each other, so one old and one current binary could run against one state
+  directory at once. Taking the lock now also try-locks a *regular* `state_dir/lock` file when one
+  already exists (never created; a directory of that name is a partition's own directory) and refuses
+  like the new lock when it is held. Best effort: a pre-rename binary started after this one is not
+  excluded, so do not mix the two against one state directory (documented in `docs/partitions.md`).
+  The legacy `state.json` fallback is stated plainly where it is documented -- it resumes only a
+  state the same tool version wrote before the rename, and the refusal message for a state from a
+  different release now says the run must be restarted under a new `state_dir`.
+
+- The userspace transport's disposable probe no longer deletes what it did not create, and no longer
+  abandons what it did. A CREATE the RPC layer proved was never sent (cancel or a dead connection
+  before the record left the writer) can have created nothing, so the probe no longer sends a REMOVE
+  for that name -- which could otherwise delete a pre-existing entry that happened to share the
+  generated name. The opposite shape is fixed too: when a CREATE executes, its reply is lost, and a
+  session rebuild's retry answers `NFS4ERR_EXIST`, that EXIST is the probe's own half-tracked
+  leftover, and the probe now removes it instead of moving to a fresh name and leaving it in the
+  tree with no cleanup to ever reach it. A cancellation landing in the middle of construction also
+  bounds its session cleanup (a few seconds, then a hard connection close) instead of waiting the
+  full RPC timeout on a DESTROY handshake to a server that stopped answering -- which could outlast
+  the GUI's whole cancel drain.
+
+- A pre-pass fix path keeps "No rule" apart from "Skipped (already correct)". A directory whose
+  first listing fails, whose fix is a no-rule skip, and whose retried listing succeeds reached the
+  apply worker as a plain skip, so the summary and JSON counted a never-compared object under
+  "already correct". The fix now carries its no-rule verdict through to the worker's counting.
+
+- A failed close of the `--log` file lands in the JSON summary too. The close runs before the
+  summary is built, so the file's `exit_code` and the process exit agree; before, a failed close
+  raised the process exit from 4 to 1 after the summary had already recorded 4. The raise itself is
+  unchanged: a close failure turns a 0 or 4 into 1.
+
 ### Added
 
 - A normal `--apply` on an `nfsv4` spec now prints one NOTE before its first object write, after
@@ -143,9 +176,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.permissionreset-report.json` -- and a partition name must start with a letter or a digit, so a
   partition directory can never equal any of them, on a case-folding volume included. `lock`,
   `state.json`, `report.json` and their case variants are ordinary partition names now; Windows
-  device names (`CON`, `NUL`, `COM1`, ...) stay refused. `--resume` still continues a run whose
-  state directory holds the old plain `state.json`: that file is read when the new name is absent,
-  the next save writes the new name, and the old file is left alone.
+  device names (`CON`, `NUL`, `COM1`, ...) stay refused. A plain `state.json` is still read when
+  the new name is absent, the next save writes the new name, and the old file is left alone --
+  but that fallback only resumes a state written by the *same* tool version before the rename:
+  a resume refuses a state from a different version, so a run interrupted by a release upgrade
+  is refused with that version message and must be restarted under a new `state_dir`.
 - `--restore-from` documents and prints, in one clearer NOTE, that an NFS ACL restore cannot keep the
   Windows inheritance link: written objects are protected from inheritance over SMB, so later
   parent changes do not reach them, with the Windows remedy (reset inheritance; it replaces explicit

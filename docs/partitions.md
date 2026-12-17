@@ -87,6 +87,17 @@ same state directory is refused (an exclusive `flock` on
 `state_dir/.permissionreset-lock`), so two drivers can never run the same
 partition at once.
 
+Releases before the dot-prefixed names locked `state_dir/lock` instead, so two
+binaries of different vintages would not see each other's lock. Do not run a
+pre-rename release and this one against the same state directory at the same
+time. As a backstop, this release also try-locks `state_dir/lock` when a
+regular file of that name already exists, and refuses the run if another
+process holds it -- but the check is best effort: a pre-rename binary started
+after this run has no reason to look at `.permissionreset-lock`, so nothing
+excludes that order. Only a regular `lock` file takes part in the check; a
+directory of that name is a partition's own directory, and this release never
+creates a file of that name.
+
 Slash exclude patterns are anchored at the manifest `root` in every partition.
 `logs/*.gz` names the same objects whichever partition reaches them. Base-name
 patterns match at any depth, as always.
@@ -128,12 +139,16 @@ state_dir/
 
 - **Without `--resume`, an existing `.permissionreset-state.json` is
   refused.** It is never overwritten. Use `--resume` to continue it, or give
-  the manifest a new `state_dir`. A state directory left by a release that
-  named the file `state.json` still resumes: that file is read when the new
-  name is absent, the run writes the new name from its first save on, and the
-  old file is left alone. Only a regular `state.json` file counts as legacy
-  state: a directory of that name is a partition's own directory, and `lock`
-  and `report.json` are ordinary partition names now.
+  the manifest a new `state_dir`. A regular `state.json` is still read when the
+  new name is absent, the run writes the new name from its first save on, and
+  the old file is left alone. Be plain about what that fallback resumes,
+  though: a resumed state must carry this binary's tool version (below), so it
+  only continues a state written by the same tool version before the rename. A
+  `state.json` written by an older release is read and then refused by the
+  tool-version check; that run must be restarted under a new `state_dir`. Only
+  a regular `state.json` file counts as legacy state: a directory of that name
+  is a partition's own directory, and `lock` and `report.json` are ordinary
+  partition names now.
 - **With `--resume`, completed partitions are skipped**, not replayed. Every
   other partition runs again. In apply mode a partition resumes its own
   checkpoint, so directories it finished are skipped. A partition's unfinished

@@ -1276,7 +1276,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			if out.AuditKept > 0 {
 				auditKept.Add(1)
 			}
-			return out.OK, out.Msg, walk.FixResult{Done: out.RealApply, Applied: out.Applied, LogMsg: out.Msg}
+			return out.OK, out.Msg, walk.FixResult{Done: out.RealApply, Applied: out.Applied, LogMsg: out.Msg, NoRule: out.NoRule}
 		},
 		Log:     routeLog,
 		Workers: cfg.Workers,
@@ -1424,12 +1424,24 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 				// line for a real change was already written by Fix's own log
 				// route; only the no-op "already correct" case has nothing to show
 				// for it yet, so that one is written here.
-				if e.Fix.Applied {
+				//
+				// The counting must not lose the fix path's own no-rule skip: a
+				// directory no rule covers was never compared, and Fix carried
+				// that out as NoRule. Counting it Skipped would call it
+				// "already correct", the same contradiction the ordinary apply
+				// path below refuses with its r.NoRule branch.
+				switch {
+				case e.Fix.Applied:
 					st.IncApplied()
-				} else {
+				case e.Fix.NoRule:
+					st.IncNoRule()
+				default:
 					st.IncSkipped()
 				}
-				if e.Fix.LogMsg == "" {
+				// The ordinary path records a no-rule skip with no audit line
+				// (its LogMsg is empty); writing "already correct" here for one
+				// would say the opposite of what the count means.
+				if e.Fix.LogMsg == "" && !e.Fix.NoRule {
 					writeAudit(fmt.Sprintf("SKIP: %s already correct (pre-pass)", e.Path))
 				}
 				if ckpt != nil {

@@ -130,6 +130,59 @@ func TestLegacyStateFileResumes(t *testing.T) {
 	}
 }
 
+// TestLegacyStateFromAnotherToolVersionIsRefused pins what the legacy
+// state.json fallback does NOT do: it cannot resume a run across a release.
+// The read finds the legacy file, the tool-version check refuses it, and the
+// message must say plainly that the run restarts under a new state_dir --
+// the operator who upgraded mid-run is exactly the reader this message is
+// written for.
+func TestLegacyStateFromAnotherToolVersionIsRefused(t *testing.T) {
+	p := loadTree(t)
+	if err := os.MkdirAll(p.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := newState(p, ModeApply, false, "v0-older", nil)
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.StateDir, legacyStateName)
+	if err := os.WriteFile(legacy, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &fakeRunner{}
+	_, err = Execute(context.Background(), p, Options{Mode: ModeApply, Resume: true, ToolVersion: "v1"}, f.run)
+	if err == nil {
+		t.Fatal("--resume over a legacy state from another tool version = nil, want the version refusal")
+	}
+	if len(f.ran) != 0 {
+		t.Errorf("the refused resume ran %v, want no partition started", f.ran)
+	}
+	for _, want := range []string{"v0-older", "cannot be resumed across a release", "start the run again", legacyStateName} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
+// TestLoadStateStatFailureIsNotAbsence: the legacy lookup must read a stat
+// failure that is not absence as the failure it is. Treating every Stat error
+// as "no legacy file" would let a run start fresh over a state directory it
+// cannot actually see into, which is how two drivers end up on one state.
+// The stat seam stands in for the EACCES a test user could not reliably be
+// refused on its own filesystem.
+func TestLoadStateStatFailureIsNotAbsence(t *testing.T) {
+	dir := t.TempDir()
+	prev := statPath
+	statPath = func(string) (os.FileInfo, error) { return nil, os.ErrPermission }
+	t.Cleanup(func() { statPath = prev })
+
+	if _, _, err := loadState(dir); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("loadState with a failing legacy stat = %v, want it returned, not read as absence", err)
+	}
+}
+
 // TestDirectoryNamedStateJSONIsNotState: "state.json" is an ordinary
 // partition name now, and a partition owns state_dir/state.json as a
 // DIRECTORY. That directory is not state: --resume reports nothing to

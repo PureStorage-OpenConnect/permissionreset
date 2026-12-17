@@ -34,6 +34,10 @@ type memTransport struct {
 	writes     int
 	firstDelay time.Duration // sleep on the very first ReadDir, to let a ticker fire
 	onRead     func(n int)   // called under the lock with the post-increment read count
+	// failRead makes the next n ReadDir calls for a path fail with permission
+	// denied before anything is delivered: the shape of the first listing that
+	// earns the prepass a fix-and-retry.
+	failRead map[string]int
 }
 
 func (m *memTransport) Root() (transport.Ref, error) { return transport.Ref{Path: m.root}, nil }
@@ -55,6 +59,10 @@ func (m *memTransport) ReadDir(r transport.Ref) ([]transport.Dirent, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if n := m.failRead[r.Path]; n > 0 {
+		m.failRead[r.Path] = n - 1
+		return nil, fmt.Errorf("readdir %s: permission denied", r.Path)
+	}
 	ents, ok := m.dirs[r.Path]
 	if !ok {
 		return nil, fmt.Errorf("memTransport: no such directory: %s", r.Path)

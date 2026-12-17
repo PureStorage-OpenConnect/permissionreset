@@ -1520,11 +1520,18 @@ func isNumeric(s string) bool {
 // write only restores traversability: it is not the spec's real mode, so the
 // directory still needs the ordinary apply path to set final permissions.
 // It is also false when ProcessPath itself failed outright (OK false).
+//
+// NoRule carries Result.NoRule out of the skipped case: an object no rule
+// covers was never compared, and a caller folding this outcome into its stats
+// must keep it out of the "already correct" column -- the same separation the
+// ordinary apply path draws with r.NoRule. Without it, a no-rule directory
+// the prepass fixed and then never reprocessed would land in Skipped.
 type FixOutcome struct {
 	OK        bool
 	Msg       string
 	Applied   bool
 	RealApply bool
+	NoRule    bool
 	AuditKept int // Result.AuditKept of the real apply
 }
 
@@ -1547,7 +1554,7 @@ func FixDirPerms(t transport.Transport, ref transport.Ref, s *spec.Spec, opts Op
 	if r.Applied {
 		return FixOutcome{OK: true, Msg: fmt.Sprintf("[pre-pass] %s", r.LogMsg), Applied: true, RealApply: true, AuditKept: r.AuditKept}
 	}
-	return FixOutcome{OK: true, RealApply: true}
+	return FixOutcome{OK: true, RealApply: true, NoRule: r.NoRule}
 }
 
 // CheckRestorable runs the principal guards a DACL-keeping write applies to
