@@ -8,8 +8,12 @@ package nfs41
 // hardware, and is a millisecond here.
 //
 // It implements exactly the operations the client sends: EXCHANGE_ID,
-// CREATE_SESSION, DESTROY_SESSION, SEQUENCE, READDIR, SETATTR, plus
+// CREATE_SESSION, DESTROY_SESSION, SEQUENCE, READDIR, SETATTR, CREATE (NF4DIR
+// only — OpCreateDir is the client's only CREATE caller) and REMOVE, plus
 // PUTROOTFH, PUTFH, LOOKUP, GETFH and GETATTR as the plumbing those need.
+// CREATE and REMOVE exist because ProbeTarget creates and deletes a disposable
+// directory through them, and its cancellation-cleanup behaviour is testable
+// only against a server the probe really mutates.
 //
 // Deliberately NOT implemented: OPEN, CLOSE, LOCK, delegations, the back
 // channel, BIND_CONN_TO_SESSION. A fake that answered an op the client cannot
@@ -63,6 +67,18 @@ const (
 	// operations without a leading SEQUENCE, and a SEQUENCE anywhere but first.
 	errOpNotInSession = uint32(xdr.NFS4ERR_OP_NOT_IN_SESSION)
 	errSequencePos    = uint32(xdr.NFS4ERR_SEQUENCE_POS)
+
+	// errNotEmpty ends an RMDIR of a directory the fake still has children
+	// under, matching what a real server does rather than deleting blindly.
+	errNotEmpty = uint32(xdr.NFS4ERR_NOTEMPTY)
+)
+
+// opCREATE and opREMOVE are aliased here rather than in ops.go because only
+// this file's tests and dispatch need the numbers; the production client names
+// the operations through OpCreateDir/OpRemove without ever spelling the opnum.
+const (
+	opCREATE = uint32(xdr.OP_CREATE)
+	opREMOVE = uint32(xdr.OP_REMOVE)
 )
 
 const (
@@ -261,9 +277,9 @@ func withChainedLookupsAcrossRoot() fakeOpt {
 // lost reply is the other half of RFC 8881 section 18.36.4 — "the server already
 // recorded it" — and it is the only way to drive the client's
 // retry-the-same-csa_sequence path end to end. The client is expected to give up
-// on its own deadline; the connection stays open.
-//
-//lint:ignore U1000 wired into fakeServer.dropReplyAfter, waiting for a retry-path test
+// on its own deadline; the connection stays open. ConsumedReplyDrops reports
+// when the drop has actually fired, so a test can sequence its cancellation
+// after the operation landed server-side.
 func withDropReplyAfter(op uint32, n int) fakeOpt {
 	return func(s *fakeServer) { s.dropReplyAfter[op] = n }
 }
@@ -378,6 +394,9 @@ type fakeServer struct {
 	// dropReplyAfter counts, per opnum, how many more COMPOUND replies to throw
 	// away after the operation has already run. See withDropReplyAfter.
 	dropReplyAfter map[uint32]int
+	// replyDropsConsumed counts, per opnum, how many of those budgets have
+	// fired. See ConsumedReplyDrops.
+	replyDropsConsumed map[uint32]int
 
 	readdirPageSize int
 	readdirReplies  int
@@ -929,7 +948,22 @@ func (s *fakeServer) takeReplyDrop(op uint32) bool {
 	} else {
 		s.dropReplyAfter[op] = remaining
 	}
+	if s.replyDropsConsumed == nil {
+		s.replyDropsConsumed = map[uint32]int{}
+	}
+	s.replyDropsConsumed[op]++
 	return true
+}
+
+// ConsumedReplyDrops reports how many occurrences of op have had their reply
+// thrown away so far. The drop fires only after the operation ran, so a count
+// of one means the server applied the mutation and the client has no reply for
+// it — the state a test that cancels "after the create, before the answer"
+// needs to know it has arrived.
+func (s *fakeServer) ConsumedReplyDrops(op uint32) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replyDropsConsumed[op]
 }
 
 // DropConnection closes every open connection without a clean shutdown, which
@@ -1383,8 +1417,19 @@ type compoundState struct {
 // WRITE, LOCK, LOCKT, LOCKU and LINK go through the same gate on the array. Only
 // SETATTR is listed here because it is the only one of them this fake implements;
 // add them here if it ever grows them.
+//
+// CREATE and REMOVE join the list as the fake grows them per that instruction.
+// The gate is the forwarding architecture's single is_mutable_, not a SETATTR
+// property, so any operation that mutates the namespace belongs on it. Note this
+// is inference from the mechanism, not a second measurement; nothing this client
+// sends puts two mutable operations in one COMPOUND (mkdir is CREATE alone,
+// remove is REMOVE alone), so the gate only fires on hypothetical shapes.
 func isForwardRequiredOp(opnum uint32) bool {
-	return opnum == uint32(xdr.OP_SETATTR)
+	switch opnum {
+	case uint32(xdr.OP_SETATTR), uint32(xdr.OP_CREATE), uint32(xdr.OP_REMOVE):
+		return true
+	}
+	return false
 }
 
 func (s *fakeServer) runCompound(body []byte) (res xdr.COMPOUND4res, drop bool, err error) {
@@ -1645,6 +1690,31 @@ func (s *fakeServer) runOp(opnum uint32, d *wireDecoder, st *compoundState) (xdr
 		}
 		return s.readDir(st.fh, args)
 
+	case uint32(xdr.OP_CREATE):
+		var args xdr.CREATE4args
+		args.XdrMarshal(xdr.XdrIn{In: &decoderReader{d: d}}, "")
+		if !st.haveFH {
+			return errResult(opnum, errNoFilehandle), errNoFilehandle
+		}
+		return s.createDir(st, args)
+
+	case uint32(xdr.OP_REMOVE):
+		var args xdr.REMOVE4args
+		args.XdrMarshal(xdr.XdrIn{In: &decoderReader{d: d}}, "")
+		if !st.haveFH {
+			return errResult(opnum, errNoFilehandle), errNoFilehandle
+		}
+		if name := string(args.Target); !validComponent(name) {
+			return errResult(opnum, NFS4ERR_INVAL), NFS4ERR_INVAL
+		}
+		if status := s.removeChild(st.fh, string(args.Target)); status != NFS4_OK {
+			return errResult(opnum, status), status
+		}
+		r := xdr.Nfs_resop4{Resop: xdr.OP_REMOVE}
+		r.Opremove().Status = xdr.NFS4_OK
+		*r.Opremove().Resok4() = xdr.REMOVE4resok{}
+		return r, NFS4_OK
+
 	case uint32(xdr.OP_EXCHANGE_ID):
 		var args xdr.EXCHANGE_ID4args
 		args.XdrMarshal(xdr.XdrIn{In: &decoderReader{d: d}}, "")
@@ -1720,6 +1790,12 @@ func (s *fakeServer) skipArgs(opnum uint32, d *wireDecoder) {
 		a.XdrMarshal(r, "")
 	case uint32(xdr.OP_READDIR):
 		var a xdr.READDIR4args
+		a.XdrMarshal(r, "")
+	case uint32(xdr.OP_CREATE):
+		var a xdr.CREATE4args
+		a.XdrMarshal(r, "")
+	case uint32(xdr.OP_REMOVE):
+		var a xdr.REMOVE4args
 		a.XdrMarshal(r, "")
 	case uint32(xdr.OP_EXCHANGE_ID):
 		var a xdr.EXCHANGE_ID4args
@@ -1805,6 +1881,14 @@ func errResult(opnum uint32, status uint32) xdr.Nfs_resop4 {
 	case uint32(xdr.OP_READDIR):
 		r := xdr.Nfs_resop4{Resop: xdr.OP_READDIR}
 		r.Opreaddir().Status = s
+		return r
+	case uint32(xdr.OP_CREATE):
+		r := xdr.Nfs_resop4{Resop: xdr.OP_CREATE}
+		r.Opcreate().Status = s
+		return r
+	case uint32(xdr.OP_REMOVE):
+		r := xdr.Nfs_resop4{Resop: xdr.OP_REMOVE}
+		r.Opremove().Status = s
 		return r
 	case uint32(xdr.OP_EXCHANGE_ID):
 		r := xdr.Nfs_resop4{Resop: xdr.OP_EXCHANGE_ID}
@@ -2242,6 +2326,105 @@ func (s *fakeServer) lookup(dir, name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// validComponent rejects the names a real server refuses outright rather than
+// treating as children: empty, the self/parent entries, and anything carrying a
+// separator (a LOOKUP-style traversal smuggled into CREATE/REMOVE).
+func validComponent(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
+}
+
+// createDir answers the CREATE the client's OpCreateDir sends — NF4DIR under the
+// current filehandle — and moves the compound state to the new object, which is
+// what makes the client's trailing GETFH name the child. Other object types are
+// refused like the unimplemented-ops arm: the client cannot send them, so
+// answering one here would only hide a bug.
+//
+// createattrs are consumed off the wire and deliberately not applied: no test
+// reads a fresh probe's mode back through the fake.
+func (s *fakeServer) createDir(st *compoundState, args xdr.CREATE4args) (xdr.Nfs_resop4, uint32) {
+	opnum := uint32(xdr.OP_CREATE)
+	if args.Objtype.Type != xdr.NF4DIR {
+		return errResult(opnum, NFS4ERR_NOTSUPP), NFS4ERR_NOTSUPP
+	}
+	name := string(args.Objname)
+	if !validComponent(name) {
+		return errResult(opnum, NFS4ERR_INVAL), NFS4ERR_INVAL
+	}
+	status, childFH := s.mkdir(st.fh, name)
+	if status != NFS4_OK {
+		return errResult(opnum, status), status
+	}
+	st.fh = childFH
+	r := xdr.Nfs_resop4{Resop: xdr.OP_CREATE}
+	r.Opcreate().Status = xdr.NFS4_OK
+	*r.Opcreate().Resok4() = xdr.CREATE4resok{}
+	return r, NFS4_OK
+}
+
+// mkdir adds name as an empty directory under the directory named by dirFH,
+// mirroring AddTree's bookkeeping: the parent's child list, the child's byFH
+// entry, and a tree key so the new directory itself enumerates as empty and
+// PUTFHs. The new object's filehandle is its tree path, the fake's default.
+func (s *fakeServer) mkdir(dirFH, name string) (uint32, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dirPath, ok := s.pathForLocked(dirFH)
+	if !ok {
+		return NFS4ERR_STALE, ""
+	}
+	entries, isDir := s.tree[dirPath]
+	if !isDir {
+		return errNotDir, ""
+	}
+	for _, e := range entries {
+		if e.Name == name {
+			return NFS4ERR_EXIST, ""
+		}
+	}
+	childPath := path.Join(dirPath, name)
+	entry := fakeEntry{Name: name, IsDir: true}
+	s.tree[dirPath] = append(entries, entry)
+	s.tree[childPath] = nil
+	s.byFH[childPath] = fhTarget{path: childPath, entry: entry}
+	return NFS4_OK, childPath
+}
+
+// removeChild deletes name from the directory named by dirFH. A directory with
+// children earns NFS4ERR_NOTEMPTY rather than a recursive delete; a name that
+// is not there earns NFS4ERR_NOENT, which the probe cleanup reads as "already
+// gone" rather than as a failure.
+func (s *fakeServer) removeChild(dirFH, name string) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dirPath, ok := s.pathForLocked(dirFH)
+	if !ok {
+		return NFS4ERR_STALE
+	}
+	entries, isDir := s.tree[dirPath]
+	if !isDir {
+		return errNotDir
+	}
+	for i, e := range entries {
+		if e.Name != name {
+			continue
+		}
+		childPath := path.Join(dirPath, name)
+		childFH := effectiveFH(childPath, e)
+		if e.IsDir && len(s.tree[childPath]) > 0 {
+			return errNotEmpty
+		}
+		s.tree[dirPath] = append(entries[:i], entries[i+1:]...)
+		if e.IsDir {
+			delete(s.tree, childPath)
+		}
+		delete(s.byFH, childFH)
+		delete(s.acls, childFH)
+		delete(s.modes, childFH)
+		return NFS4_OK
+	}
+	return NFS4ERR_NOENT
 }
 
 // entryFor returns the tree entry describing fh, and whether fh is a directory.

@@ -462,8 +462,14 @@ func (c *Conn) Call(ctx context.Context, prog, vers, proc uint32, args []byte) (
 	if ctx == nil {
 		return nil, errors.New("nfs41: nil context")
 	}
+	// A context already done here means nothing was written, so this is a
+	// not-sent failure like the admission arm below, not a bare context error.
+	// Callers holding sequence state branch on ErrNotSent — session.do reclaims
+	// the slot's reserved seqid rather than releasing it as consumed — and a
+	// bare ctx.Err() here would read as "sent, outcome unknown", which spends a
+	// session rebuild on a request the server provably never saw.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 
 	xid, waiter, err := c.registerCall()

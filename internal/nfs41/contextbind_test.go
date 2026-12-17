@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
@@ -173,6 +174,167 @@ func TestWithContextAbortsRetryBackoff(t *testing.T) {
 // every RPC-issuing method on the view must fail with the context error
 // without reaching the server at all — GETATTR and the batch path included,
 // not just READDIR.
+// TestWithContextCancelsBehindSessionLifecycleLock is finding 3. A session
+// rebuild or destroy holds Session.lifecycle for writing across a DESTROY/CREATE
+// exchange with the server; a plain read-lock acquisition by a concurrent op
+// would therefore make a cancelled view wait out that RPC even though it has
+// abandoned the work. The acquisition itself must honour cancellation.
+//
+// The rebuild is simulated by taking the write lock directly and parking on a
+// gate, so the only thing the cancelled op can be waiting on is the shared-lock
+// acquisition.
+func TestWithContextCancelsBehindSessionLifecycleLock(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	srv.AddTree(map[string][]fakeEntry{"/": makeNumberedEntries(4)})
+	defer srv.Close()
+
+	cl, ctx, cancel := newBoundTestClient(t, srv, Config{Connections: 1, Export: "/"})
+	sess := cl.pool[0].session
+
+	writeHeld := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		sess.lifecycle.Lock()
+		close(writeHeld)
+		<-release
+		sess.lifecycle.Unlock()
+	}()
+	<-writeHeld
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := sess.Do(ctx, []xdr.Nfs_argop4{OpPutFH([]byte(fakeRootFH))})
+		errCh <- err
+	}()
+
+	// Give the call time to reach the blocked acquisition. If it completed in
+	// that window it never waited on the lock and the test would prove nothing,
+	// so fail loudly rather than measuring a cancellation nobody waited on.
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-errCh:
+		close(release)
+		t.Fatalf("Session.Do completed while the lifecycle write lock was held: %v", err)
+	default:
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			close(release)
+			t.Fatalf("cancelling behind the session lifecycle lock returned %v, want context.Canceled", err)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		close(release)
+		t.Fatal("a cancelled op is still parked behind the session lifecycle write lock after 1.5s")
+	}
+	close(release)
+}
+
+// TestUncancelledCallerQueuesBehindLifecycleLockThenProceeds is the other half
+// of the cancel-aware acquisition: a caller that does NOT cancel must still be
+// excluded by the lifecycle write lock and run once it is released. Without
+// this, "return promptly on cancel" could be smuggled in as "skip the lock".
+func TestUncancelledCallerQueuesBehindLifecycleLockThenProceeds(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	defer srv.Close()
+	cl, _, _ := newBoundTestClient(t, srv, Config{Connections: 1, Export: "/"})
+	sess := cl.pool[0].session
+
+	writeHeld := make(chan struct{})
+	release := make(chan struct{})
+	released := make(chan struct{})
+	go func() {
+		sess.lifecycle.Lock()
+		close(writeHeld)
+		<-release
+		sess.lifecycle.Unlock()
+		close(released)
+	}()
+	<-writeHeld
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := sess.Do(context.Background(), []xdr.Nfs_argop4{OpPutFH([]byte(fakeRootFH))})
+		errCh <- err
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-errCh:
+		close(release)
+		t.Fatalf("Session.Do bypassed the held lifecycle write lock: %v", err)
+	default:
+	}
+
+	close(release)
+	<-released
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Session.Do after the lock was released: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Session.Do never proceeded after the lifecycle write lock was released")
+	}
+}
+
+// TestWithContextCancelsBehindEntryRebuildLock is the same property one level
+// up: rebuildEntry holds the pool entry's lifecycle lock for writing across the
+// whole rebuild (and, on the dead-connection path, a redial). A cancelled op
+// routed through retryCall must not queue behind it either.
+func TestWithContextCancelsBehindEntryRebuildLock(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	srv.AddTree(map[string][]fakeEntry{"/": makeNumberedEntries(4)})
+	defer srv.Close()
+
+	cl, ctx, cancel := newBoundTestClient(t, srv, Config{Connections: 1, Export: "/"})
+	root, err := cl.Root()
+	if err != nil {
+		t.Fatalf("Root: %v", err)
+	}
+	view := cl.WithContext(ctx)
+	entry := cl.pool[0]
+
+	writeHeld := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		entry.lifecycle.Lock()
+		close(writeHeld)
+		<-release
+		entry.lifecycle.Unlock()
+	}()
+	<-writeHeld
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := view.Stat(root)
+		errCh <- err
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-errCh:
+		close(release)
+		t.Fatalf("view.Stat completed while the entry lifecycle write lock was held: %v", err)
+	default:
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			close(release)
+			t.Fatalf("cancelling behind the entry rebuild lock returned %v, want context.Canceled", err)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		close(release)
+		t.Fatal("a cancelled op is still parked behind the entry lifecycle write lock after 1.5s")
+	}
+	close(release)
+}
+
 func TestWithContextBoundClientFailsFastAfterCancel(t *testing.T) {
 	srv := startFakeServer(t, withMaxFileSize(1<<46))
 	srv.AddTree(map[string][]fakeEntry{"/": makeNumberedEntries(4)})

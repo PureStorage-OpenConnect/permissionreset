@@ -774,6 +774,50 @@ func (s *Session) clearStateLocked() {
 	s.attrs = ChannelAttrs{}
 }
 
+// lifecycleRetryInterval is how often tryRLockContext retries TryRLock while
+// parked behind a lifecycle change. It only runs when the lock is contended,
+// which is the rare recovery path, so a millisecond is patient enough not to
+// spin and short enough that a cancellation is answered promptly.
+const lifecycleRetryInterval = time.Millisecond
+
+// tryRLockContext acquires rw for reading, abandoning the attempt and returning
+// ctx.Err() if ctx is done first.
+//
+// It exists for the two session lifecycle locks (Session.lifecycle and
+// poolEntry.lifecycle). A lifecycle writer — Rebuild or Destroy — holds the
+// lock across RPCs to the server, so a plain RLock taken by a caller whose
+// context is already cancelled would make that caller wait out work it has
+// abandoned: DESTROY/CREATE timeouts, backoff, the whole recovery. A cancelled
+// Scan is supposed to stop promptly, and this is what keeps the shared-lock
+// acquisition itself responsive to cancellation.
+//
+// On the uncontended path this costs one TryRLock. Only a genuinely contended
+// lock enters the poll loop, and that is the recovery path the interval note
+// above covers.
+func tryRLockContext(ctx context.Context, rw *sync.RWMutex) error {
+	if ctx == nil {
+		return errors.New("nfs41: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if rw.TryRLock() {
+		return nil
+	}
+	ticker := time.NewTicker(lifecycleRetryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if rw.TryRLock() {
+				return nil
+			}
+		}
+	}
+}
+
 // Do runs one session-bound COMPOUND. SEQUENCE is always its first operation and
 // always sets cachethis=false through OpSequence. The returned results include
 // that leading SEQUENCE result followed by the caller's operation results.
@@ -791,8 +835,14 @@ func (s *Session) Do(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []xdr.N
 	}
 
 	// Lifecycle changes wait for every in-flight call to finish before replacing
-	// or destroying the session and its slot table.
-	s.lifecycle.RLock()
+	// or destroying the session and its slot table. A caller whose context is
+	// already gone must not join that wait: Rebuild holds the write lock across
+	// a DESTROY/CREATE exchange with the server, so an abandoned request parked
+	// behind it outlives its cancellation by however long that exchange — and
+	// its timeouts — take.
+	if err := tryRLockContext(ctx, &s.lifecycle); err != nil {
+		return 0, nil, err
+	}
 	defer s.lifecycle.RUnlock()
 	status, reply, err := s.do(ctx, ops, false)
 	return status, reply.gen, err
@@ -828,7 +878,10 @@ func (s *Session) DoFast(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []f
 		}
 	}
 
-	s.lifecycle.RLock()
+	// Same cancel-aware acquisition as Do; see the note there.
+	if err := tryRLockContext(ctx, &s.lifecycle); err != nil {
+		return 0, nil, nil, err
+	}
 	defer s.lifecycle.RUnlock()
 	status, reply, err := s.do(ctx, ops, true)
 	return status, reply.fast, reply.gen, err

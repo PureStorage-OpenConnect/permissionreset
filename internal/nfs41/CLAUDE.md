@@ -12,7 +12,11 @@ connections. Each pool entry gets its own EXCHANGE_ID (FlashBlade allows one
 session per client ID — measured, not spec-derived; see `trunkprobe_live_test.go`).
 
 `Close()` is once-only: destroys each session best-effort, closes each TCP
-connection, returns same error to all concurrent callers.
+connection, returns same error to all concurrent callers. Close through a
+`WithContext` view whose context is already cancelled (`boundClient.Close`)
+bounds the DESTROY_SESSION handshake by `cancelCloseTimeout` (5s) and closes the
+connection hard: a cancelled run unwinds inside a caller's drain deadline, and
+the server may be the one that stopped answering.
 
 ## Key types
 
@@ -90,6 +94,17 @@ Generic over result type (Go 1.21 type parameter). Three recovery paths:
 Generation check prevents two failed callers from rebuilding the same entry
 twice. Budget caps total attempts.
 
+Shared-lock acquisition on the cancel-aware path is `tryRLockContext`
+(session.go): `Session.Do`/`DoFast` and `retryCall` take the lifecycle locks
+through it, so a cancelled caller gets `ctx.Err()` instead of parking behind a
+rebuilder that holds the write lock across its RPCs. Un-cancelled callers keep
+the same exclusion as a plain `RLock`; only the wait becomes cancellable.
+
+`Conn.Call` reports every pre-write failure wrapped in both `ErrNotSent` and the
+cause (nil-context and already-cancelled-context entries included), so
+`session.do` reclaims the slot's reserved seqid instead of releasing it as
+consumed; a pre-send cancel must not cost a rebuild.
+
 ## ProbeTarget (disposable probes, PS-01/#70)
 
 `ProbeTarget` used to return the real target directory (falling back to the export root when the
@@ -101,6 +116,17 @@ closed with an actionable error — it never substitutes a live, existing object
 cannot reconstruct SMB inheritance metadata lost in translation. The collision-retry/fail-closed
 policy itself (`probeTargetWith`) takes injectable `resolveDir`/`mkdir`/`remove`/`newName` funcs so
 it is unit-tested (`probetarget_test.go`) without a live or fake RPC server.
+
+Cleanup is cancel-aware in three ways. The cleanup func's REMOVE runs on a fresh
+context bounded by `probeCleanupTimeout` (5s, var) — never the cancelled run ctx,
+never unbounded. A create that failed indeterminate (`createMayHaveLanded`:
+context error or `ErrConnClosed` — the server may have created the dir and only
+lost the reply) triggers a best-effort removal of that name inside
+`probeTargetWith` before the fail-closed error returns; NOENT there means "already
+gone" (`isNoSuchEntry`), and any other removal failure surfaces as an error whose
+text names the leftover probe path with a WARNING for the operator
+(`probecleanup_test.go`). A definitive refusal (NFS status other than a collision)
+never triggers a remove — it would delete an object the probe did not create.
 
 ## GetACLBatch and the 4×GETATTR cap
 
@@ -144,8 +170,10 @@ overrides both. Platform recorded as `PlatformFlashBlade` or `PlatformFlashArray
 
 **Offline tests** (run in CI, no network):
 - `fakeserver_test.go`: in-process NFSv4.1 server. Implements EXCHANGE_ID,
-  CREATE_SESSION, SEQUENCE, READDIR, SETATTR, PUTFH, LOOKUP, GETATTR, GETFH.
-  Injects faults (DELAY, BADSESSION, TCP reset, TOOSMALL, stale FH).
+  CREATE_SESSION, SEQUENCE, READDIR, SETATTR, CREATE (NF4DIR), REMOVE, PUTFH,
+  LOOKUP, GETATTR, GETFH. Injects faults (DELAY, BADSESSION, TCP reset,
+  TOOSMALL, stale FH; `withDropReplyAfter` executes an op then loses its
+  reply — `ConsumedReplyDrops` tells a test when that landed).
 - `client_test.go` (37 tests): retry, recovery, ReadDir edge cases, Chmod, pool.
 - `fastencode_test.go`, `fastdecode_test.go`: differential tests against
   generated encoder/decoder. Byte-identical required.

@@ -746,7 +746,9 @@ func (c *Client) readDirInternal(ctx context.Context, ref transport.Ref, acl []b
 	if err != nil {
 		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, err)
 	}
-	entry.lifecycle.RLock()
+	if err := tryRLockContext(ctx, &entry.lifecycle); err != nil {
+		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, err)
+	}
 	maxResponse := entry.session.ChannelAttrs().MaxResponseSize
 	entry.lifecycle.RUnlock()
 	if maxResponse == 0 {
@@ -1434,6 +1436,14 @@ func (c *Client) chown(ctx context.Context, ref transport.Ref, uid, gid int) err
 // same convention os.CreateTemp uses on the kernel transport.
 const probeDirPrefix = ".permissionreset-probe-"
 
+// probeCleanupTimeout bounds one disposable-probe removal. Cleanup deliberately
+// does not run under the caller's context — a cancelled run still has to delete
+// its litter — so without a bound of its own a REMOVE against a silent server
+// would inherit the full RPC timeout, and a cancelled GUI scan's drain deadline
+// (gui/buildspec scanCancelDrainTimeout) is spent partly on that. 5 seconds is
+// ample for one metadata op and well under the drain. A var so tests shrink it.
+var probeCleanupTimeout = 5 * time.Second
+
 // probeName returns a collision-safe disposable probe directory name. It is a
 // var, not a plain function call inside ProbeTarget, so probeTargetWith's
 // tests can supply their own deterministic sequence without touching
@@ -1492,6 +1502,21 @@ func probeTargetWith(
 		// target. Restoring an NFS ACL on a real object cannot reconstruct
 		// SMB inheritance metadata lost in translation (PS-01), so a target
 		// this client cannot safely dispose of is not a target at all.
+		//
+		// A create that failed with a context or connection error is different
+		// from a refusal: the server may have created the directory and merely
+		// lost the reply (the cancel landing after the CREATE executed is
+		// exactly this). Leaving that directory behind is litter in the tree
+		// with no cleanup func to ever delete it, so attempt a removal before
+		// returning — best effort, on the remove seam's own bounded fresh
+		// context, never the caller's.
+		if createMayHaveLanded(err) {
+			if rmErr := remove(dirRef, name); rmErr != nil && !isNoSuchEntry(rmErr) {
+				return transport.Ref{}, false, nil, fmt.Errorf(
+					"nfs41: create disposable probe in %s: %w; WARNING: the disposable probe %s/%s may exist in the tree and could not be removed (%v): delete it manually. (disposable probing is required; refusing to fall back to a live object)",
+					dirRef.Path, err, dirRef.Path, name, rmErr)
+			}
+		}
 		return transport.Ref{}, false, nil, fmt.Errorf(
 			"nfs41: create disposable probe in %s: %w (disposable probing is required; refusing to fall back to a live object)",
 			dirRef.Path, err)
@@ -1499,6 +1524,31 @@ func probeTargetWith(
 	return transport.Ref{}, false, nil, fmt.Errorf(
 		"nfs41: create disposable probe in %s: exhausted %d collision attempts: %w",
 		dirRef.Path, maxAttempts, lastErr)
+}
+
+// createMayHaveLanded reports whether a failed probe create left genuine doubt
+// about the server-side effect. A definitive answer (NFS4ERR_EXIST is handled
+// as a collision earlier, and any other NFS status means the server refused
+// before creating) is NOT doubt; a context error or a connection failure means
+// the CREATE may have executed with only its reply lost, so the name must be
+// cleaned up. The cleanup removing a name that was never created costs one
+// NOENT, which the caller tolerates.
+func createMayHaveLanded(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	return errors.Is(err, ErrConnClosed)
+}
+
+// isNoSuchEntry reports an NFS4ERR_NOENT answer, which for the probe cleanup
+// means the server already has nothing by that name: the desired postcondition,
+// not a failure to warn about.
+func isNoSuchEntry(err error) bool {
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.Status == NFS4ERR_NOENT
+	}
+	return false
 }
 
 // cryptorandRead is a var so tests could, if ever needed, force the
@@ -1534,8 +1584,10 @@ func (c *Client) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func() err
 // probeTarget is the context-aware ProbeTarget. ctx governs the resolve and the
 // create — the work a cancelled run should abandon — and deliberately NOT the
 // cleanup: a disposable probe left behind because the operator cancelled is
-// litter in the tree, so the remove runs on a fresh background context even
-// after ctx is done. The client's own Close still bounds that call.
+// litter in the tree, so the remove runs on a fresh context even after ctx is
+// done. That fresh context is bounded by probeCleanupTimeout rather than left
+// open-ended: the cleanup has to survive the cancellation, but it must not eat
+// the cancelled scan's drain budget on a server that has stopped answering.
 func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.Ref, bool, func() error, error) {
 	if c == nil {
 		return transport.Ref{}, false, nil, errors.New("nfs41: nil client")
@@ -1558,7 +1610,11 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 			return c.mkdir(ctx, dirRef, name, nil, 0o700)
 		},
 		func(dirRef transport.Ref, name string) error {
-			return c.remove(context.Background(), dirRef, name)
+			// Fresh and bounded, so a cleanup runs after cancellation still
+			// runs, and still finishes.
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), probeCleanupTimeout)
+			defer cancel()
+			return c.remove(cleanupCtx, dirRef, name)
 		},
 		probeName,
 	)
@@ -1704,10 +1760,26 @@ func (c *Client) remove(ctx context.Context, dirRef transport.Ref, name string) 
 	return nil
 }
 
+// cancelCloseTimeout bounds the DESTROY_SESSION handshake when a client is
+// closed through a view whose context was already cancelled. Such a close is
+// unwinding a cancelled run — typically inside a caller that is itself waiting
+// on a drain deadline — and the server it is saying goodbye to may be exactly
+// the server that stopped answering. The handshake is a courtesy (an
+// undestroyed session expires on its own), so the run's full RPC timeout is the
+// wrong bound here: give the destroy a few seconds, then close the connection
+// hard. A var so tests shrink it.
+var cancelCloseTimeout = 5 * time.Second
+
 // Close prevents new operations, then destroys every session best-effort,
 // closes every RPC connection, and returns the same result on every invocation.
 // Concurrent callers wait for the one teardown to finish before reading it.
-func (c *Client) Close() error {
+func (c *Client) Close() error { return c.closeWithin(c.cfg.RPCTimeout) }
+
+// closeWithin is Close with an explicit bound on each session's DESTROY_SESSION
+// handshake. Every destroy timeout is recorded as an error, but the connection
+// below it is closed hard regardless: waiting out a silent server cannot be
+// allowed to delay the close of the transport that follows it.
+func (c *Client) closeWithin(destroyTimeout time.Duration) error {
 	if c == nil {
 		return nil
 	}
@@ -1724,7 +1796,7 @@ func (c *Client) Close() error {
 		for _, entry := range c.pool {
 			entry.lifecycle.Lock()
 			if entry.session != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), c.cfg.RPCTimeout)
+				ctx, cancel := context.WithTimeout(context.Background(), destroyTimeout)
 				errs = append(errs, entry.session.Destroy(ctx))
 				cancel()
 			}
@@ -2138,7 +2210,12 @@ func retryCall[T any](
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
-		entry.lifecycle.RLock()
+		// Cancel-aware like Session.Do: the entry's write lock is held across a
+		// rebuild's DESTROY/CREATE (rebuildEntry), and a caller that cancelled
+		// must not queue behind an RPC it no longer wants an answer from.
+		if err := tryRLockContext(ctx, &entry.lifecycle); err != nil {
+			return zero, err
+		}
 		failedGeneration, failedRegistration := entry.generation, entry.session.reg
 		status, results, callErr := attempt(ctx)
 		entry.lifecycle.RUnlock()

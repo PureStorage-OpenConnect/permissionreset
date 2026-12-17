@@ -7,6 +7,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
 )
 
 // The sent/not-sent distinction exists so a caller holding sequence state can
@@ -141,6 +143,81 @@ func TestNotSentLeavesNoPendingWaiter(t *testing.T) {
 	// The one wedged call may still be registered; the 25 cancelled ones must not.
 	if n > 1 {
 		t.Errorf("pending holds %d waiters after 25 not-sent cancellations, want at most 1", n)
+	}
+}
+
+// TestCallOnAlreadyCancelledContextReportsNotSent is finding 4: the entry check
+// at the top of Call runs before any registration or write, so the request is
+// provably unsent. Returning a bare ctx.Err() there was the bug — callers that
+// branch on ErrNotSent (session.do reclaiming the slot's seqid rather than
+// releasing it as consumed) would have read "sent, outcome unknown" and spent a
+// rebuild on a request the server never received.
+func TestCallOnAlreadyCancelledContextReportsNotSent(t *testing.T) {
+	srv, cli := net.Pipe()
+	defer srv.Close()
+	go func() {
+		for {
+			if _, err := readRecord(srv); err != nil {
+				return
+			}
+		}
+	}()
+
+	c := newConnOnWire(cli, AuthSys{Machine: "test"})
+	defer c.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already done before Call is entered
+
+	_, err := c.Call(ctx, nfsProgram, nfsProgramVersion, nfsProcCompound, []byte("never-written"))
+	if err == nil {
+		t.Fatal("want an error from a pre-send cancel, got nil")
+	}
+	if !errors.Is(err, ErrNotSent) {
+		t.Errorf("err = %v, want errors.Is(err, ErrNotSent): nothing was sent, so the slot must be reclaimed, not rebuilt around", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the underlying context error preserved", err)
+	}
+
+	c.mu.Lock()
+	n := len(c.pending)
+	c.mu.Unlock()
+	if n != 0 {
+		t.Errorf("a pre-send cancel left %d pending waiters, want 0 (the xid is never registered)", n)
+	}
+}
+
+// TestPreSendCancelDoesNotTriggerRebuildOrReconnect drives the same path against
+// the fake server and counts the rebuild/reconnect it must NOT cause through the
+// existing ConnectionCount/SessionCount seams. A live client is built, then a
+// pre-send-cancelled call on its real connection is made; the connection and
+// session must be exactly the ones already open.
+func TestPreSendCancelDoesNotTriggerRebuildOrReconnect(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	defer srv.Close()
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/"})
+
+	connsBefore := srv.ConnectionCount()
+	sessionsBefore := srv.SessionCount()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := cl.pool[0].conn.Call(ctx, nfsProgram, nfsProgramVersion, nfsProcCompound, []byte("pre-send-cancel"))
+	if !errors.Is(err, ErrNotSent) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want it to wrap both ErrNotSent and context.Canceled", err)
+	}
+
+	if got := srv.ConnectionCount(); got != connsBefore {
+		t.Errorf("ConnectionCount = %d, want unchanged %d: a not-sent call must not redial", got, connsBefore)
+	}
+	if got := srv.SessionCount(); got != sessionsBefore {
+		t.Errorf("SessionCount = %d, want unchanged %d: a not-sent call must not rebuild the session", got, sessionsBefore)
+	}
+	// A rebuild begins with DESTROY_SESSION; seeing none is the direct proof
+	// the machinery took the sentinel at its word.
+	if got := srv.CallCount(uint32(xdr.OP_DESTROY_SESSION)); got != 0 {
+		t.Errorf("DESTROY_SESSION count = %d, want 0: no rebuild handshake was triggered", got)
 	}
 }
 
