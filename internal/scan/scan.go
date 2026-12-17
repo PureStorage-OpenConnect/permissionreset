@@ -16,6 +16,7 @@ package scan
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -147,7 +148,15 @@ func Scan(ctx context.Context, req Request, progress func(run.Progress), now fun
 	res, runErr := run.Run(ctx, cfg, io.Discard)
 	finished := now()
 
-	return buildReport(req, started, finished, res, logSink, errSink, runErr), runErr
+	// A cancel can land before run.Run ever records one: with the context done
+	// during transport setup, preflight or the identity stat, Run returns
+	// context.Canceled with Interrupted false and every counter zero, and the
+	// walk's in-loop check never runs. The caller cancelled either way, so the
+	// verdict must say "cancelled", not "incomplete". buildReport applies this
+	// to any outcome short of a finished all-clear scan.
+	cancelled := ctx.Err() != nil || errors.Is(runErr, context.Canceled)
+
+	return buildReport(req, started, finished, res, logSink, errSink, runErr, cancelled), runErr
 }
 
 // Counts is the headline tally of a Scan, derived from run.Result. The mapping is
@@ -235,7 +244,11 @@ type Report struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
-func buildReport(req Request, started, finished time.Time, res run.Result, logSink, errSink *lineSink, runErr error) Report {
+// buildReport turns one run's Result into the Report. cancelled says the run's
+// context was done when run.Run returned (the caller cancelled), whether or
+// not the run itself recorded the interruption; it forces the "cancelled"
+// verdict for any scan that did not finish all-clear.
+func buildReport(req Request, started, finished time.Time, res run.Result, logSink, errSink *lineSink, runErr error, cancelled bool) Report {
 	unreadableDirs := int64(res.DirFixErrors + res.ReaddirErrors)
 
 	c := Counts{
@@ -292,6 +305,22 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		verdict = VerdictNothingCompared
 	default:
 		verdict = VerdictAllMatch
+	}
+
+	// A cancel the run never recorded: the context went done during transport
+	// setup, preflight or the identity stat, so run.Run returned
+	// context.Canceled with Interrupted false and the counters below are
+	// whatever the run managed before that. The operator stopped this scan;
+	// "incomplete" would read like an engine failure and "nothing-compared"
+	// like a spec problem, and neither is true. Any outcome short of a
+	// finished all-clear run reports as cancelled, in place of the
+	// interrupted-verdict branch above for the case that branch could not
+	// see. A scan that reached "all match" did its work before the cancel
+	// landed and keeps its verdict.
+	if cancelled && verdict != VerdictAllMatch && verdict != VerdictCancelled {
+		complete = false
+		verdict = VerdictCancelled
+		reasons = append([]string{"cancelled: the scan was interrupted before it finished"}, reasons...)
 	}
 
 	// run.Run returns an error for a refused preflight or spec as well as for

@@ -430,7 +430,7 @@ func (r *recordingTransport) readCount() int {
 // rather than green.
 func TestReportRunErrorWithCleanResultIsNotAllMatch(t *testing.T) {
 	now := time.Now()
-	r := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), newLineSink(8), errors.New("preflight refused"))
+	r := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), newLineSink(8), errors.New("preflight refused"), false)
 	if r.Verdict != VerdictIncomplete || r.Complete {
 		t.Fatalf("verdict=%q complete=%v, want incomplete/false", r.Verdict, r.Complete)
 	}
@@ -440,7 +440,7 @@ func TestReportRunErrorWithCleanResultIsNotAllMatch(t *testing.T) {
 	// A zero Result with no run error is the "nothing was ever compared"
 	// shape -- an empty tree, or a spec with no constraint anywhere. That is
 	// the nothing-compared verdict, never "all match" (see noconstraint_test).
-	ok := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), newLineSink(8), nil)
+	ok := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), newLineSink(8), nil, false)
 	if ok.Verdict != VerdictNothingCompared || !ok.Complete {
 		t.Fatalf("clean run over nothing: verdict=%q complete=%v, want %q/true", ok.Verdict, ok.Complete, VerdictNothingCompared)
 	}
@@ -495,7 +495,7 @@ func TestReportErrOutLinesCappedAtFive(t *testing.T) {
 	for i := 0; i < 7; i++ {
 		fmt.Fprintf(errSink, "  ERROR: refusal line %d  \n", i)
 	}
-	r := buildReport(Request{Root: "/root"}, now, now, run.Result{}, newLineSink(8), errSink, errors.New("run failed"))
+	r := buildReport(Request{Root: "/root"}, now, now, run.Result{}, newLineSink(8), errSink, errors.New("run failed"), false)
 	for _, line := range r.Incomplete {
 		if strings.HasPrefix(line, "NOTE:") {
 			t.Errorf("NOTE line surfaced as an incomplete reason: %q", line)
@@ -523,7 +523,7 @@ func TestReportErrOutLinesCappedAtFive(t *testing.T) {
 	// A clean run: nothing from ErrOut lands in the report.
 	cleanErr := newLineSink(64)
 	fmt.Fprintln(cleanErr, "ERROR: stray line that a complete run never produces")
-	ok := buildReport(Request{Root: "/root"}, now, now, run.Result{}, newLineSink(8), cleanErr, nil)
+	ok := buildReport(Request{Root: "/root"}, now, now, run.Result{}, newLineSink(8), cleanErr, nil, false)
 	if len(ok.Incomplete) != 0 || len(ok.Problems) != 0 {
 		t.Errorf("clean run carries ErrOut lines: reasons=%v problems=%v", ok.Incomplete, ok.Problems)
 	}
