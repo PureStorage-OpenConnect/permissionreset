@@ -920,7 +920,12 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	// transport — which Run never closes — is left intact either way. A kernel
 	// transport implements WithContext as a no-op returning itself; a test fake
 	// that omits the interface is used unchanged. See transport.ContextBinder.
-	if binder, ok := tr.(transport.ContextBinder); ok {
+	//
+	// Validate only. An apply keeps its established cancel semantics: a signal
+	// stops new work being admitted, but a write already admitted (a chmod
+	// followed by its chown, say) is finished rather than aborted between its
+	// RPCs and left half-applied.
+	if binder, ok := tr.(transport.ContextBinder); ok && cfg.Validate {
 		tr = binder.WithContext(ctx)
 	}
 
@@ -2107,6 +2112,9 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	fmt.Fprintf(out, "  Mismatch:   %d\n", mismatchCount)
 	if result.NoConstraintCount > 0 {
 		fmt.Fprintf(out, "  No constraint: %d (no rule compared these; not counted as Match)\n", result.NoConstraintCount)
+	}
+	if matchCount+mismatchCount == 0 && result.NoConstraintCount > 0 {
+		fmt.Fprintln(out, "  WARNING:    no objects were compared: no rule in the spec applied to anything checked")
 	}
 	if result.Stats.Symlinks > 0 {
 		fmt.Fprintf(out, "  Symlinks:   %d (not checked)\n", result.Stats.Symlinks)

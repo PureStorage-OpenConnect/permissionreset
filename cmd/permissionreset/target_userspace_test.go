@@ -54,10 +54,9 @@ func TestTargetForUserspaceRefusesWindowsStylePaths(t *testing.T) {
 		in   string
 		want string // substring of the refusal
 	}{
-		{`\x`, "backslashes"},                  // rooted-looking to filepath, not to path
-		{`C:\x`, "backslashes"},                // drive-qualified local path
-		{`/a\b`, "backslashes"},                // slash root with a backslash component
-		{`\\server\share\data`, "backslashes"}, // UNC
+		{`\x`, "absolute"},                  // rooted-looking to filepath, not to path
+		{`C:\x`, "absolute"},                // drive-qualified local path
+		{`\\server\share\data`, "absolute"}, // UNC
 	} {
 		got, err := targetForUserspace(tc.in, "/")
 		if err == nil {
@@ -70,5 +69,17 @@ func TestTargetForUserspaceRefusesWindowsStylePaths(t *testing.T) {
 		if !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("error for %q = %v, want it to mention %q", tc.in, err, tc.want)
 		}
+	}
+}
+
+// A backslash inside an absolute server path is a legal NFS file name byte and
+// must pass through untouched.
+func TestTargetForUserspaceKeepsLiteralBackslashInName(t *testing.T) {
+	got, err := targetForUserspace(`/data/old\backup`, "/data")
+	if err != nil {
+		t.Fatalf("targetForUserspace: %v", err)
+	}
+	if got != `/data/old\backup` {
+		t.Errorf("target = %q, want the name kept as typed", got)
 	}
 }

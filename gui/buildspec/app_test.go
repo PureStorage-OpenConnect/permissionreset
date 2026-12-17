@@ -1373,3 +1373,60 @@ func TestBlockedListDirDoesNotBlockCancelOrProgress(t *testing.T) {
 	close(gate)
 	<-listDone
 }
+
+// A ListDir that fails with ErrSessionLost AFTER a reconnect belongs to the old
+// session: it must not close or clear the new one.
+func TestStaleSessionLossDoesNotTouchNewSession(t *testing.T) {
+	rt := &fakeRuntime{}
+	a := newTestApp(rt)
+	old := &fakeSess{root: "/old", transport: session.Userspace, listErr: session.ErrSessionLost, listGate: make(chan struct{})}
+	a.sess = old
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := a.ListDir("/", 10)
+		errCh <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // parked in the old session's ListDir
+
+	fresh := &fakeSess{root: "/new", transport: session.Userspace}
+	a.mu.Lock()
+	a.sess = fresh
+	a.mu.Unlock()
+
+	close(old.listGate)
+	if err := <-errCh; !errors.Is(err, session.ErrSessionLost) {
+		t.Fatalf("ListDir error = %v, want ErrSessionLost", err)
+	}
+	a.mu.Lock()
+	cur := a.sess
+	a.mu.Unlock()
+	if cur != sess(fresh) {
+		t.Fatal("the stale failure detached the new session")
+	}
+	if fresh.closed {
+		t.Fatal("the stale failure closed the new session")
+	}
+	if rt.countEvents("session:lost") != 0 {
+		t.Error("a stale failure emitted session:lost for the new session")
+	}
+}
+
+// A StartScan that snapshotted the endpoint before Disconnect must not claim
+// the scan slot after it.
+func TestStartScanRefusedWhenConnectionChangedBeforeClaim(t *testing.T) {
+	withScanStateDir(t)
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+	gen := a.connGen.Load()
+	if err := a.Disconnect(); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	err := a.launchScan(context.Background(), gen, ScanRequest{SpecYAML: scanSpecYAML}, "/root", "array.example.com", "/data", nil)
+	if err == nil {
+		t.Fatal("launchScan claimed the slot against a connection that was torn down")
+	}
+	if a.scanActive() {
+		t.Fatal("a scan is active after a refused launch")
+	}
+}

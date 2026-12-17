@@ -42,7 +42,7 @@ func TestRefusedRunCreatesNoLocalEvidence(t *testing.T) {
 			name:   "userspace with a backslashed target",
 			args:   []string{"--transport=userspace", "--server", "array.example.com", "--export", "/data"},
 			target: `\\server\share\data`,
-			want:   "contains backslashes",
+			want:   "absolute server-side path",
 		},
 		{
 			name:   "unknown transport",

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -115,10 +116,18 @@ type App struct {
 
 	// scanMu guards the scan state machine in scan.go (scanPhase, scanCancel,
 	// scanDone). Deliberately separate from mu: see the type comment.
-	scanMu     sync.Mutex
-	scanPhase  scanPhase
-	scanCancel context.CancelFunc
-	scanDone   chan struct{}
+	scanMu sync.Mutex
+	// connGen counts connection changes (detach, replace). StartScan snapshots
+	// it with the endpoint it reads and the claim refuses if it moved, so a
+	// scan can never start against a connection Disconnect is tearing down.
+	connGen atomic.Uint64
+	// scanCancelRequested is set under scanMu by the same step that cancels
+	// the scan context, so a cancel that lands while the engine is returning
+	// is still seen when the verdict is fixed.
+	scanCancelRequested bool
+	scanPhase           scanPhase
+	scanCancel          context.CancelFunc
+	scanDone            chan struct{}
 
 	// emitMu guards emitCtx, the Wails context delivered by startup. Kept
 	// separate from mu so event emission never waits behind session traffic.
@@ -144,6 +153,7 @@ func (a *App) session() sess {
 // detachSession removes and returns the live session (nil if none). Closing
 // the returned session must happen with no App lock held.
 func (a *App) detachSession() sess {
+	a.connGen.Add(1)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := a.sess
@@ -211,6 +221,7 @@ func (a *App) tick() {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.connGen.Add(1)
 	// Interrupt AND drain a running scan first, without holding a.mu: a scan
 	// still walking must finish its report before the App goes away, and the
 	// scan's completion path must never queue behind a lock shutdown holds.
@@ -415,7 +426,11 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 // handleSessionErr classifies err: if it is ErrSessionLost or ErrExpired, the
 // session is closed, nilled, and a "session:lost" event is emitted. Callers
 // hold no lock. err is returned unchanged either way.
-func (a *App) handleSessionErr(err error) error {
+//
+// origin is the session the failing call ran on. Only that session is
+// detached: a delayed failure from an old session must never close, or clear
+// the UI state of, a newer session a Connect has installed since.
+func (a *App) handleSessionErr(origin sess, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -424,16 +439,18 @@ func (a *App) handleSessionErr(err error) error {
 		// verdict is the session's own, so clearing the current pointer matches
 		// the old in-lock behavior — and Connect serializes any swap anyway.
 		a.mu.Lock()
-		var s sess
-		if a.sess != nil {
-			s = a.sess
+		current := a.sess == origin
+		if current {
 			a.sess = nil
 		}
 		a.mu.Unlock()
-		if s != nil {
-			_ = s.Close()
+		if current {
+			_ = origin.Close()
+			a.emit("session:lost", err.Error())
+		} else if origin != nil {
+			// A stale session: close it (idempotent) but leave the live one.
+			_ = origin.Close()
 		}
-		a.emit("session:lost", err.Error())
 	}
 	return err
 }
@@ -456,7 +473,7 @@ func (a *App) Exports() (ExportsResult, error) {
 	defer cancel()
 	names, supported, err := s.Exports(ctx)
 	if err != nil {
-		return ExportsResult{}, a.handleSessionErr(err)
+		return ExportsResult{}, a.handleSessionErr(s, err)
 	}
 	return ExportsResult{Exports: names, Supported: supported}, nil
 }
@@ -485,7 +502,7 @@ func (a *App) ListDir(path string, limit int) (ListDirResult, error) {
 
 	entries, truncated, err := s.ListDir(path, limit)
 	if err != nil {
-		return ListDirResult{}, a.handleSessionErr(err)
+		return ListDirResult{}, a.handleSessionErr(s, err)
 	}
 	out := make([]Entry, len(entries))
 	for i, e := range entries {
@@ -589,7 +606,7 @@ func (a *App) Capture(dir, file string, withDACL, acceptUnprovenRead bool) (Capt
 
 	res, err := s.Capture(dir, file, speccapture.Options{WithDACL: withDACL, AcceptUnprovenRead: acceptUnprovenRead})
 	if err != nil {
-		return CaptureResult{}, a.handleSessionErr(err)
+		return CaptureResult{}, a.handleSessionErr(s, err)
 	}
 	return toCaptureResult(res), nil
 }
@@ -607,7 +624,7 @@ func (a *App) Verify(scratch, dir, file string, withDACL bool) (CaptureResult, e
 
 	res, err := s.Verify(scratch, dir, file, speccapture.Options{WithDACL: withDACL})
 	if err != nil {
-		return CaptureResult{}, a.handleSessionErr(err)
+		return CaptureResult{}, a.handleSessionErr(s, err)
 	}
 	return toCaptureResult(res), nil
 }
@@ -768,6 +785,9 @@ func (a *App) ChooseScratch() (SaveResult, error) {
 // refactor removes: the scan cannot finish saving/emitting its report while
 // Disconnect sits on the lock every completion path needs.
 func (a *App) Disconnect() error {
+	// Move the connection generation first: a StartScan that snapshotted the
+	// old endpoint can no longer claim the scan slot after the drain below.
+	a.connGen.Add(1)
 	scanErr := a.stopScanAndDrain()
 	s := a.detachSession()
 	if s == nil {

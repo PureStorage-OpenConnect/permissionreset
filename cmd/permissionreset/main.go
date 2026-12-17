@@ -1374,16 +1374,9 @@ func targetForKernel(target string) (string, error) {
 // containment check does not: TARGET / under --export /, the whole-server case. With
 // any other export, TARGET / is outside the export and the client refuses it.
 func targetForUserspace(target, export string) (string, error) {
-	// A backslash in the target is a host path that reached a server-side
-	// slot. path.Clean would pass it through as an ordinary filename
-	// character -- a component named `\x`, or the whole string `C:\x` --
-	// and the array would look up that name, not the path the operator
-	// meant. Refusing here keeps the promise this function makes: its
-	// output is a slash path on every client OS, and Windows path
-	// semantics never reach the server.
-	if strings.ContainsRune(target, '\\') {
-		return "", fmt.Errorf("TARGET %q contains backslashes: a server-side path uses forward slashes on every client OS, so give it like /srv/share/x", target)
-	}
+	// A host path (`\x`, `C:\x`, `\\host\share`) never starts with "/", so the
+	// absolute-path rule below refuses it. A backslash INSIDE an absolute
+	// path is a legal byte in an NFS file name and is passed through.
 	if !strings.HasPrefix(target, "/") {
 		return "", fmt.Errorf("TARGET must be an absolute server-side path with --transport=userspace: %q", target)
 	}

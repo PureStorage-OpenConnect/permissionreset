@@ -157,6 +157,7 @@ func (a *App) StartScan(req ScanRequest) error {
 	a.mu.Lock()
 	s := a.sess
 	ctx := a.ctx
+	gen := a.connGen.Load()
 	var sessionRoot string
 	if s != nil {
 		sessionRoot = s.Root()
@@ -165,7 +166,7 @@ func (a *App) StartScan(req ScanRequest) error {
 		if s.Transport() != session.Userspace {
 			return errors.New("scan needs the userspace transport: the kernel transport has no server endpoint for a background scan")
 		}
-		return a.launchScan(ctx, req, sessionRoot, server, export, auth)
+		return a.launchScan(ctx, gen, req, sessionRoot, server, export, auth)
 	}
 	a.mu.Unlock()
 	return errNoSession
@@ -175,7 +176,7 @@ func (a *App) StartScan(req ScanRequest) error {
 // claim goes into the scan state machine under scanMu; once scanCancel is set,
 // CancelScan can pull the brake, so the goroutine starts with the bookkeeping
 // already consistent.
-func (a *App) launchScan(ctx context.Context, req ScanRequest, sessionRoot, server, export string, auth *nfs41.AuthSys) error {
+func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessionRoot, server, export string, auth *nfs41.AuthSys) error {
 	yamlText := strings.TrimSpace(req.SpecYAML)
 	if yamlText == "" {
 		return errors.New("scan needs a spec: capture one in this window or load a spec file")
@@ -209,6 +210,12 @@ func (a *App) launchScan(ctx context.Context, req ScanRequest, sessionRoot, serv
 		cancel()
 		return errScanRunning
 	}
+	if a.connGen.Load() != gen {
+		a.scanMu.Unlock()
+		cancel()
+		return errors.New("the connection changed while the scan was starting; connect again and retry")
+	}
+	a.scanCancelRequested = false
 	a.scanPhase = scanRunning
 	a.scanCancel = cancel
 	a.scanDone = make(chan struct{})
@@ -242,13 +249,14 @@ func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.
 	// pretending it can still stop something.
 	a.scanMu.Lock()
 	a.scanPhase = scanFinishing
+	cancelRequested := a.scanCancelRequested
 	a.scanMu.Unlock()
 
 	// Never green after a cancel. The engine downgrades a run it saw cancelled
 	// itself, but a cancel that landed after the engine produced a clean
 	// (or any non-cancelled) report must not let that verdict through: this
 	// scan was stopped by the operator, and that is the truth the UI shows.
-	if ctx.Err() != nil && report.Verdict != scan.VerdictCancelled && report.Verdict != scan.VerdictIncomplete {
+	if (cancelRequested || ctx.Err() != nil) && report.Verdict != scan.VerdictCancelled && report.Verdict != scan.VerdictIncomplete {
 		report.Complete = false
 		report.Verdict = scan.VerdictCancelled
 		report.Incomplete = append(report.Incomplete, cancelDowngradeReason)
@@ -308,6 +316,7 @@ func (a *App) CancelScan() error {
 	}
 	cancel := a.scanCancel
 	done := a.scanDone
+	a.scanCancelRequested = true
 	a.scanMu.Unlock()
 
 	if cancel != nil {
@@ -328,6 +337,7 @@ func (a *App) stopScanAndDrain() error {
 	}
 	cancel := a.scanCancel
 	done := a.scanDone
+	a.scanCancelRequested = true
 	a.scanMu.Unlock()
 
 	if cancel != nil {
