@@ -1214,6 +1214,10 @@ function scanVerdict(rep) {
   switch (rep.verdict) {
     case 'all match':
       return { title: 'All objects match', passed: true, iconName: 'shield' };
+    case 'nothing-compared':
+      // Warning style, never the shield: the walk finished but the spec
+      // compared nothing (no rule applied to anything scanned).
+      return { title: 'Nothing was compared', passed: false, iconName: 'alert' };
     case 'mismatches':
       return { title: 'Mismatches found', passed: false, iconName: 'alert' };
     case 'cancelled':
@@ -1267,6 +1271,7 @@ function renderScanDone(d, fromRestart) {
   }
   const lines = [];
   if (bannerBody.length) lines.push(bannerBody.join(' · '));
+  (rep.warnings || []).forEach((r) => lines.push(r));
   (rep.incomplete || []).forEach((r) => lines.push(r));
   if (d.error) lines.push(String(d.error));
 
@@ -1299,6 +1304,7 @@ function renderScanDone(d, fromRestart) {
       statCard(c.enumerated, 'Enumerated', false),
       statCard(c.matched, 'Matched', false),
       statCard(c.mismatched, 'Mismatched', Number(c.mismatched || 0) > 0),
+      statCard(c.noConstraint, 'No constraint', Number(c.noConstraint || 0) > 0),
       statCard(c.unreadableDirs, 'Unreadable dirs', Number(c.unreadableDirs || 0) > 0),
       statCard(c.excluded, 'Excluded', false),
       statCard(c.errors, 'Errors', Number(c.errors || 0) > 0),
@@ -1421,7 +1427,7 @@ function renderScanSection(s) {
 
   panel.push(
     el('p', { class: 'scan-footnote' }, [
-      'Footnote — NFSv4 specs: before walking, the engine proves the audit-bypass privilege by writing and immediately removing one short-lived probe file under the scan root (a spec with sacl: rules also writes the spec’s own ACL to that probe). Posix specs create no probe. Apart from that probe, the scan changes nothing on the share.',
+      'Footnote — the scan writes nothing to scanned objects. NFSv4 specs: before walking, the engine proves the audit-bypass privilege by creating and removing one short-lived probe directory under the scan root (a spec with sacl: rules also writes the spec’s own ACL to that probe; a sacl: spec is not scannable yet and shows as incomplete). Posix specs create no probe. Apart from that probe, the scan changes nothing on the share.',
     ])
   );
 

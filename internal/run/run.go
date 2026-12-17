@@ -499,6 +499,11 @@ type Result struct {
 	MatchCount      int64
 	MismatchCount   int64
 	UnreadableCount int64
+	// NoConstraintCount counts objects that were enumerated, readable, but
+	// whose effective spec rule named nothing to compare (a `{}` default with
+	// rules matching nothing, say). They are NOT in MatchCount: nothing was
+	// compared, so an all-zero-comparison validate cannot read as "all match".
+	NoConstraintCount int64
 
 	// AuditKept counts objects whose existing audit ACEs a DACL reset carried
 	// forward (an acl: rule with no sacl: key). It is what the write sent, as
@@ -618,12 +623,21 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	if errOut == nil {
 		errOut = io.Discard
 	}
-	// The platform refusals come before everything, evidence close included:
-	// on the restricted platform (windows) the refused features would misbehave
-	// at runtime rather than fail cleanly, and a refusal here has made no
-	// change and opened no transport.
-	if err := platformRefusals(cfg, restrictedPlatform); err != nil {
+	// The platform refusals come before everything, transport construction and
+	// the walk included: on the restricted platform (windows) the refused
+	// features would misbehave at runtime rather than fail cleanly, and a
+	// refusal here has made no change and opened no transport. The one caller
+	// resource this path can hold is an already-open evidence sink (a Config
+	// that passed cmdflags validation but tripped a refusal Run alone can see);
+	// the refusal closes it rather than leaking a half-open sink, with the
+	// reason written into the manifest.
+	if err := platformRefusalsForRun(cfg, restrictedPlatform); err != nil {
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		if cfg.Evidence != nil {
+			if _, cerr := cfg.Evidence.Close(false, err.Error()); cerr != nil {
+				fmt.Fprintf(errOut, "ERROR: evidence: %v\n", cerr)
+			}
+		}
 		return result, errRunFailed
 	}
 	// reachedEnd is set once the run has done everything it was going to do,
@@ -1837,7 +1851,7 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	}
 
 	var mismatches sync.Map
-	var mismatchCount, matchCount, errCount int64
+	var mismatchCount, matchCount, errCount, noConstraintCount int64
 	var mu sync.Mutex
 
 	var wg sync.WaitGroup
@@ -1901,6 +1915,14 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 				errCount++
 				mu.Unlock()
 				writeLog(fmt.Sprintf("ERR: %v", r.Error))
+			} else if r.Matches && r.NoConstraint {
+				// Counted apart from matchCount: an object the spec said
+				// nothing about is not a passed comparison, and letting it
+				// read as one would let a constraint-free spec report a
+				// clean validate of a tree it never checked.
+				mu.Lock()
+				noConstraintCount++
+				mu.Unlock()
 			} else if r.Matches {
 				mu.Lock()
 				matchCount++
@@ -1968,6 +1990,7 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	result.MatchCount = matchCount
 	result.MismatchCount = mismatchCount
 	result.UnreadableCount = errCount
+	result.NoConstraintCount = noConstraintCount
 	result.DirFixErrors = prepassResult.Errors
 	result.ReaddirErrors = prepassResult.ReaddirErrors
 	// The same accounting the apply path uses: a directory the walk could not
@@ -1986,6 +2009,9 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	fmt.Fprintf(out, "  Checked:    %d\n", result.Stats.Enumerated)
 	fmt.Fprintf(out, "  Match:      %d\n", matchCount)
 	fmt.Fprintf(out, "  Mismatch:   %d\n", mismatchCount)
+	if result.NoConstraintCount > 0 {
+		fmt.Fprintf(out, "  No constraint: %d (no rule compared these; not counted as Match)\n", result.NoConstraintCount)
+	}
 	if result.Stats.Symlinks > 0 {
 		fmt.Fprintf(out, "  Symlinks:   %d (not checked)\n", result.Stats.Symlinks)
 	}

@@ -425,7 +425,9 @@ func (r *recordingTransport) readCount() int {
 }
 
 // TestReportRunErrorWithCleanResultIsNotAllMatch pins that a run that failed
-// before checking anything (a refused preflight) never reports "all match".
+// before checking anything (a refused preflight) never reports "all match",
+// and that the same zero Result without a run error reads as nothing-compared
+// rather than green.
 func TestReportRunErrorWithCleanResultIsNotAllMatch(t *testing.T) {
 	now := time.Now()
 	r := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), newLineSink(8), errors.New("preflight refused"))
@@ -435,9 +437,12 @@ func TestReportRunErrorWithCleanResultIsNotAllMatch(t *testing.T) {
 	if len(r.Incomplete) == 0 {
 		t.Fatal("no reason recorded")
 	}
+	// A zero Result with no run error is the "nothing was ever compared"
+	// shape -- an empty tree, or a spec with no constraint anywhere. That is
+	// the nothing-compared verdict, never "all match" (see noconstraint_test).
 	ok := buildReport(Request{Root: "/"}, now, now, run.Result{}, newLineSink(8), newLineSink(8), nil)
-	if ok.Verdict != VerdictAllMatch || !ok.Complete {
-		t.Fatalf("clean run: verdict=%q complete=%v", ok.Verdict, ok.Complete)
+	if ok.Verdict != VerdictNothingCompared || !ok.Complete {
+		t.Fatalf("clean run over nothing: verdict=%q complete=%v, want %q/true", ok.Verdict, ok.Complete, VerdictNothingCompared)
 	}
 }
 

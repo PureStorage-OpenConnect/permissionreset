@@ -63,6 +63,15 @@ Output is `gui/buildspec/build/bin/buildspec.exe`. Building natively on Windows 
 8. Click "Save" to write the output to a file — never overwrites an existing file
 9. The footer displays the equivalent CLI command
 
+## Scan
+
+The Scan action checks a whole tree against a spec, read-only, through the same in-process engine the
+CLI's `--validate` uses. It writes nothing to scanned objects. For NFSv4 specs it first proves the
+audit bypass by creating and removing one short-lived probe directory under the scan root (a `sacl:`
+spec also writes the spec's own ACL to that probe; a `sacl:` spec is not scannable yet and shows as
+incomplete). POSIX specs create no probe. A scan where no spec rule compared any object reports the
+verdict `nothing-compared` with a warning — never a green "all match".
+
 ## Audit ACEs (SACL)
 
 When either exemplar carries audit (`U`) ACEs, the capture routes them to `sacl:`, exactly as the CLI

@@ -749,6 +749,14 @@ type ValidateResult struct {
 	Matches bool
 	Detail  string // human-readable mismatch description; empty if matches
 	Error   error
+	// NoConstraint says the effective rule named NOTHING to compare: no mode,
+	// no ACL to write, no DACL-keeping sacl: tail, no owner or group. The
+	// object "matched" only in the sense that nothing was asked of it, so the
+	// caller must not count it as a comparison -- an all-default-{} spec would
+	// otherwise read as a clean green validate of a tree no rule ever spoke
+	// to. Set only when Matches is true; an Error or a mismatch is a real
+	// comparison outcome.
+	NoConstraint bool
 }
 
 // ValidatePath checks whether the object named by ref currently matches the spec
@@ -759,6 +767,26 @@ type ValidateResult struct {
 // caller to pre-fetch ACLs in batch.
 // matchRoot is Options.MatchRoot's: the root match.path rules are relative
 // to, "" only when the spec has none.
+// hasConstraint reports whether these effective permissions name anything for
+// validate to compare against the object: a mode, an ACL to write, a
+// DACL-keeping rule's SACL tail (an empty one included -- "no audit entries"
+// is a statement the object is checked against), or an owner/group. A spec
+// whose default is `{}` with rules matching nothing yields constraint-free
+// perms for the whole tree; callers count those objects separately so a
+// zero-comparison validate can never read as "all match".
+//
+// Protocol exclusivity (spec.validatePerms refuses mode on nfsv4 and acl/sacl
+// on posix) keeps one predicate correct for both protocols.
+func hasConstraint(perms *spec.RulePerms) bool {
+	if perms.Owner != "" || perms.Group != "" || perms.Mode != "" {
+		return true
+	}
+	if perms.KeepDACL() {
+		return true
+	}
+	return len(perms.EncodedACL()) > 0
+}
+
 func ValidatePath(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, cachedMode uint32, cachedACL []byte, resolver idmap.Resolver, matchRoot string) ValidateResult {
 	switch s.Protocol {
 	case "posix":
@@ -803,7 +831,7 @@ func validatePosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec
 	}
 
 	if len(mismatches) == 0 {
-		return ValidateResult{Matches: true}
+		return ValidateResult{Matches: true, NoConstraint: !hasConstraint(perms)}
 	}
 	return ValidateResult{
 		Detail: fmt.Sprintf("MISMATCH: %s %s", path, strings.Join(mismatches, ", ")),
@@ -871,7 +899,7 @@ func validateNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec
 	}
 
 	if len(mismatches) == 0 {
-		return ValidateResult{Matches: true}
+		return ValidateResult{Matches: true, NoConstraint: !hasConstraint(perms)}
 	}
 	return ValidateResult{
 		Detail: fmt.Sprintf("MISMATCH: %s %s", path, strings.Join(mismatches, ", ")),

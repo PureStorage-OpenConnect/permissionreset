@@ -1101,3 +1101,48 @@ func TestDisconnectCancelsRunningScan(t *testing.T) {
 		t.Fatal("Disconnect did not cancel the running scan")
 	}
 }
+
+// TestStartScanNothingComparedWarnsAndSaves: a spec that never compared
+// anything must arrive in the event AND the persisted report with the
+// nothing-compared verdict and its warning, so the panel (and the restart
+// view) render it in warning style, never green.
+func TestStartScanNothingComparedWarnsAndSaves(t *testing.T) {
+	withScanStateDir(t)
+	withScanTransport(t, buildScanTree(scanTreeOpts{dirs: 2, files: 3}))
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	const noConstraintSpec = "protocol: posix\ndefault: {}\nrules:\n" +
+		"  - match:\n      type: file\n      pattern: \"nomatch-zqx*\"\n    mode: \"0600\"\n"
+	if err := a.StartScan(ScanRequest{SpecYAML: noConstraintSpec}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	done := scanDonePayload(t, rt)
+	if done.Error != "" {
+		t.Errorf("a zero-comparison scan is not a run failure: %q", done.Error)
+	}
+	if done.Report.Verdict != scan.VerdictNothingCompared {
+		t.Errorf("emitted verdict = %q, want %q", done.Report.Verdict, scan.VerdictNothingCompared)
+	}
+	if len(done.Report.Warnings) == 0 || !strings.Contains(done.Report.Warnings[0], "No objects were compared") {
+		t.Errorf("emitted warnings = %v, want the no-comparisons warning", done.Report.Warnings)
+	}
+	if done.Report.Counts.NoConstraint == 0 {
+		t.Error("NoConstraint count missing from the emitted report")
+	}
+
+	res, err := a.LastScan()
+	if err != nil || !res.Found || res.Report == nil {
+		t.Fatalf("LastScan = (%+v, %v), want the saved report", res, err)
+	}
+	if res.Report.Verdict != scan.VerdictNothingCompared {
+		t.Errorf("saved verdict = %q, want %q", res.Report.Verdict, scan.VerdictNothingCompared)
+	}
+	if len(res.Report.Warnings) != len(done.Report.Warnings) ||
+		(len(res.Report.Warnings) > 0 && res.Report.Warnings[0] != done.Report.Warnings[0]) {
+		t.Errorf("saved warnings %v differ from emitted %v", res.Report.Warnings, done.Report.Warnings)
+	}
+	if res.Report.Counts.NoConstraint != done.Report.Counts.NoConstraint {
+		t.Errorf("saved NoConstraint = %d, want %d", res.Report.Counts.NoConstraint, done.Report.Counts.NoConstraint)
+	}
+}

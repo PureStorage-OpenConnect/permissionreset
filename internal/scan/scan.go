@@ -167,10 +167,15 @@ func Scan(ctx context.Context, req Request, progress func(run.Progress), now fun
 //	WalkErrors     = Result.WalkErrors
 //	Errors         = Result.TotalErrors       (the headline count the CLI prints;
 //	                  = ObjectErrors + WalkErrors + UnreadableDirs + Mismatched)
+//
+//	NoConstraint   = Result.NoConstraintCount (objects the enumerated set
+//	                included but the effective spec rule said nothing about;
+//	                deliberately NOT in Matched -- nothing was compared)
 type Counts struct {
 	Enumerated     int64 `json:"enumerated"`
 	Matched        int64 `json:"matched"`
 	Mismatched     int64 `json:"mismatched"`
+	NoConstraint   int64 `json:"noConstraint"`
 	UnreadableDirs int64 `json:"unreadableDirs"`
 	Excluded       int64 `json:"excluded"`
 	Symlinks       int64 `json:"symlinks"`
@@ -179,13 +184,19 @@ type Counts struct {
 	Errors         int64 `json:"errors"`
 }
 
-// Verdict is the one-word outcome a GUI shows. The four values below are the only
-// ones Scan produces.
+// Verdict is the one-word outcome a GUI shows. The five values below are the
+// only ones Scan produces.
 const (
-	VerdictAllMatch   = "all match"
-	VerdictMismatches = "mismatches"
-	VerdictIncomplete = "incomplete"
-	VerdictCancelled  = "cancelled"
+	VerdictAllMatch = "all match"
+	// VerdictNothingCompared means the walk completed but no comparison
+	// happened: Matched+Mismatched == 0, so either no spec rule applied to any
+	// scanned object (every object landed on a constraint-free default) or the
+	// tree held no checkable object at all. It is deliberately NOT "all
+	// match": an untested tree must not read as a clean one.
+	VerdictNothingCompared = "nothing-compared"
+	VerdictMismatches      = "mismatches"
+	VerdictIncomplete      = "incomplete"
+	VerdictCancelled       = "cancelled"
 )
 
 // Report is the durable record of one Scan. It carries no secrets: Server and
@@ -211,6 +222,11 @@ type Report struct {
 	Incomplete []string `json:"incomplete,omitempty"`
 	// Verdict is one of the Verdict* constants.
 	Verdict string `json:"verdict"`
+	// Warnings holds advisory lines the GUI must show in warning style. Today
+	// the only producer is VerdictNothingCompared: a scan that compared
+	// nothing is neither green nor a mismatch, and the sentence says so.
+	// Empty for every other verdict.
+	Warnings []string `json:"warnings,omitempty"`
 
 	// Problems carries up to the first maxProblemLines lines from the run's error
 	// log: mismatch details and object-error lines, oldest first. On an
@@ -226,6 +242,7 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		Enumerated:     res.Stats.Enumerated,
 		Matched:        res.MatchCount,
 		Mismatched:     res.MismatchCount,
+		NoConstraint:   res.NoConstraintCount,
 		UnreadableDirs: unreadableDirs,
 		Excluded:       res.Stats.Excluded,
 		Symlinks:       res.Stats.Symlinks,
@@ -254,9 +271,15 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 	// run did not fully check.
 	complete := !res.Interrupted && unreadableDirs == 0 && res.WalkErrors == 0 && res.UnreadableCount == 0
 
-	// Precedence: cancelled > incomplete > mismatches > all match. A scan that
-	// stopped early is reported as such rather than as a clean "mismatches," which
-	// would overstate confidence in a partial result.
+	// Precedence: cancelled > incomplete > mismatches > nothing-compared >
+	// all match. A scan that stopped early is reported as such rather than as
+	// a clean "mismatches," which would overstate confidence in a partial
+	// result. A scan that completed but compared nothing (every object landed
+	// on a constraint-free default, or nothing checkable was reached) is
+	// "nothing-compared", never "all match": matchCount excludes no-constraint
+	// objects, so Matched+Mismatched == 0 says exactly "no object passed a
+	// comparison". A partially constrained spec still lands on all match with
+	// the NoConstraint count riding in Counts.
 	var verdict string
 	switch {
 	case res.Interrupted:
@@ -265,17 +288,29 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		verdict = VerdictIncomplete
 	case c.Mismatched > 0 || c.Errors > 0:
 		verdict = VerdictMismatches
+	case c.Matched+c.Mismatched == 0:
+		verdict = VerdictNothingCompared
 	default:
 		verdict = VerdictAllMatch
 	}
 
 	// run.Run returns an error for a refused preflight or spec as well as for
 	// mismatches. If it failed and nothing above explains it, the tree was not
-	// checked, so the report must not say "all match".
-	if runErr != nil && verdict == VerdictAllMatch {
+	// checked, so the report must not say "all match" -- and a clean-looking
+	// nothing-compared over a refused run (walk never started, all counters
+	// zero) is "incomplete" with the refusal for the same reason.
+	if runErr != nil && (verdict == VerdictAllMatch || verdict == VerdictNothingCompared) {
 		complete = false
 		verdict = VerdictIncomplete
 		reasons = append(reasons, "the scan stopped before checking the tree: "+runErr.Error())
+	}
+
+	// Warnings ride only with the verdict that produced them, after the
+	// downgrade above so a refused run's report carries its reasons in
+	// Incomplete, not a nothing-compared warning.
+	var warnings []string
+	if verdict == VerdictNothingCompared {
+		warnings = append(warnings, "No objects were compared: no rule in the spec applied to anything that was scanned")
 	}
 
 	// The run's own error is often the generic errRunFailed; the specific
@@ -319,6 +354,7 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		Complete:   complete,
 		Incomplete: reasons,
 		Verdict:    verdict,
+		Warnings:   warnings,
 		Problems:   problems,
 	}
 }
