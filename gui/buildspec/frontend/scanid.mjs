@@ -1,6 +1,6 @@
-// scanid.mjs — the scan-identity guards the frontend shares between the
-// Cancel button and the scan events. Pure functions only: no DOM, no imports,
-// so `node` can exercise them directly (see frontend_test.go).
+// scanid.mjs — the scan-identity guards the frontend shares between the Scan
+// and Cancel buttons and the scan events. Pure functions only: no DOM, no
+// imports, so `node` can exercise them directly (see frontend_test.go).
 //
 // The rule they encode: every scan the backend launches carries an id
 // (StartScan's return value, echoed in every scan:progress / scan:done
@@ -26,4 +26,15 @@ export function scanEventIsCurrent(currentId, eventId) {
 // later, must never disable Cancel on a scan the operator started meanwhile.
 export function cancelReplyIsCurrent(idAtClick, currentId) {
   return idAtClick === currentId;
+}
+
+// launchReplyIsCurrent reports whether a settled StartScan reply may still fill
+// in the tracked scan id. A scan id alone cannot answer that: a launch whose
+// own scan:done was already delivered carries an id the panel would still
+// match, and applying it after a newer launch overwrites the newer scan's id,
+// so the panel drops that scan's completion and stays on "Scanning...". Each
+// launch therefore captures a monotonic sequence number, and only the reply of
+// the most recent launch applies.
+export function launchReplyIsCurrent(seqAtLaunch, latestSeq) {
+  return seqAtLaunch === latestSeq;
 }

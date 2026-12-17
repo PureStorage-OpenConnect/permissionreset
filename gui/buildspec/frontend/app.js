@@ -1,5 +1,5 @@
 import { api, isMock, onSessionLost, onBusy, onScanProgress, onScanDone } from './api.js';
-import { scanEventIsCurrent, cancelReplyIsCurrent } from './scanid.mjs';
+import { scanEventIsCurrent, cancelReplyIsCurrent, launchReplyIsCurrent } from './scanid.mjs';
 
 // ---------------------------------------------------------------------
 // State
@@ -63,6 +63,14 @@ const state = {
 // result — or the absence of one yet — owns the panel, so the stale persisted
 // report is dropped rather than overwriting it.
 let scanGeneration = 0;
+
+// launchSequence numbers StartScan launches. Every click takes a number, and a
+// settled reply may fill in state.scan.id only while its own number is still
+// the latest one. A scan id alone cannot decide that: an earlier scan's done
+// event can be delivered before that scan's own StartScan reply, and applying
+// the late reply would overwrite the id of the scan running now, dropping its
+// completion (see launchReplyIsCurrent in scanid.mjs).
+let launchSequence = 0;
 
 // ---------------------------------------------------------------------
 // DOM helpers
@@ -413,6 +421,7 @@ async function doStartScan() {
       .map((x) => x.trim())
       .filter((x) => !!x),
   };
+  const seq = ++launchSequence; // the launch token this reply must still match
   state.scan.running = true;
   state.scan.cancelling = false; // a new scan always gets a live Cancel button
   state.scan.id = null;          // the launch reply fills this in
@@ -423,11 +432,21 @@ async function doStartScan() {
   render(state);
   try {
     const res = await api.startScan(req);
+    if (!launchReplyIsCurrent(seq, launchSequence)) {
+      // A newer launch went off while this reply was in flight, so the panel
+      // tracks that scan now. This reply's id belongs to a launch the operator
+      // moved past (its own scan:done may already have landed); applying it
+      // would clobber the running scan's id and make that scan's completion
+      // look stale, so the reply is dropped and the newer launch's state
+      // stands.
+      return;
+    }
     state.scan.id = res && res.id !== undefined && res.id !== null ? res.id : null;
     // Launched: this scan's events now own the panel, and a startup LastScan
     // fetch still in flight is stale from here on.
     scanGeneration++;
   } catch (e) {
+    if (!launchReplyIsCurrent(seq, launchSequence)) return; // a newer launch owns the panel now
     // Synchronous refusal (no session, kernel transport, a scan already
     // running, no spec, spec that will not parse): nothing launched, so the
     // generation does not move and a pending restart report stays eligible.

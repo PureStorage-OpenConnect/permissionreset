@@ -1,12 +1,52 @@
 package main
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/scan"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
+
+// parkedScanEngine is a scanFn seam standing in for a scan with a long walk
+// ahead: it announces itself, waits for release, and records whether anything
+// pulled the brake in the meantime. The record is what the connection tests
+// assert -- a Connect or an idle tick that no longer owns the connection must
+// never be the one cancelling.
+type parkedScanEngine struct {
+	entered   chan struct{}
+	release   chan struct{}
+	cancelled atomic.Bool
+	once      sync.Once
+}
+
+func (p *parkedScanEngine) install(t *testing.T) {
+	t.Helper()
+	orig := scanFn
+	scanFn = func(ctx context.Context, req scan.Request, progress func(run.Progress), now func() time.Time) (scan.Report, error) {
+		p.once.Do(func() { close(p.entered) })
+		select {
+		case <-p.release:
+			return scan.Report{
+				Verdict:  scan.VerdictAllMatch,
+				Complete: true,
+				Counts:   scan.Counts{Enumerated: 3, Matched: 3},
+			}, nil
+		case <-ctx.Done():
+			p.cancelled.Store(true)
+			return scan.Report{Verdict: scan.VerdictIncomplete}, ctx.Err()
+		}
+	}
+	t.Cleanup(func() { scanFn = orig })
+}
+
+// wasCancelled reports whether the scan's context was cancelled while it was
+// parked.
+func (p *parkedScanEngine) wasCancelled() bool { return p.cancelled.Load() }
 
 // statGateTransport fires onStat once, on the first Stat -- which is the run's
 // root identity read, before the walk admits any object. Parking there and

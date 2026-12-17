@@ -56,6 +56,12 @@ var connect = func(ctx context.Context, req session.ConnectRequest, idle time.Du
 	return session.Connect(ctx, req, idle, now)
 }
 
+// connectClaimedHook, when non-nil, runs between a Connect's claim of the
+// connection generation and the teardown of whatever that claim replaced. Nil
+// in production. A test parks a Connect here to reproduce an attempt whose
+// claim was superseded before it got the chance to stop anything.
+var connectClaimedHook func()
+
 // runtimeSeam is the slice of wails runtime functions App uses, narrowed so
 // tests can inject a fake instead of a real Wails context.
 type runtimeSeam interface {
@@ -166,6 +172,16 @@ func (a *App) detachSession() sess {
 	return s
 }
 
+// claimCurrent reports whether a Connect's generation claim is still the live
+// one: true until a newer Connect, a Disconnect or shutdown bumps the
+// generation. A false answer means this attempt no longer owns the connection
+// and must touch none of its state.
+func (a *App) claimCurrent(claim uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.connGen.Load() == claim
+}
+
 // NewApp constructs an App bound to the real Wails runtime.
 func NewApp() *App {
 	return &App{rt: wailsSeam{}}
@@ -201,7 +217,9 @@ func (a *App) startup(ctx context.Context) {
 //
 // A running Scan is not session traffic -- but closing the session under the
 // operator's feet mid-scan would strand the UI the scan is reporting into, so
-// expiry waits for the scan to finish and fires on the next tick.
+// expiry waits for the scan to finish and fires on the next tick. That holds
+// for a scan that launched while Expired() was parked too, which is why the
+// scan slot is re-checked at the detach and not only up front.
 func (a *App) tick() {
 	// Scan state lives under scanMu; take it (and never a.mu with it held,
 	// see scan.go's lock-order note) before deciding about the session.
@@ -221,16 +239,31 @@ func (a *App) tick() {
 		return
 	}
 	a.mu.Lock()
-	// Either the generation moved (a Connect claimed, a Disconnect or shutdown
-	// tore the connection down) or the pointer itself changed (handleSessionErr
-	// or a replacement detached it). In every such case whoever moved it owns
-	// closing it, so this tick closes nothing.
-	if a.connGen.Load() != gen || a.sess != s {
-		a.mu.Unlock()
+	a.scanMu.Lock()
+	// Three things must all still hold. The generation is where the snapshot
+	// left it: if it moved, a newer Connect claimed or a Disconnect or shutdown
+	// tore the connection down, and whoever moved it owns closing it. The
+	// pointer is still the session that answered Expired: if it changed,
+	// handleSessionErr or a replacement detached it, and again that party closes
+	// it. And the scan slot is idle: a scan launched while Expired() was parked
+	// runs through this very session, and pulling the session out from under it
+	// strands the UI that scan reports into.
+	//
+	// Bumping the generation here, with scanMu held, is what makes this detach
+	// and a concurrent StartScan claim mutually exclusive (lock order a.mu ->
+	// scanMu, see scan.go): a launch that snapshotted the old generation is
+	// refused by launchScan's own generation re-check under scanMu, and a launch
+	// that claimed the slot first is seen by the idle test above.
+	detach := a.connGen.Load() == gen && a.sess == s && a.scanPhase == scanIdle
+	if detach {
+		a.connGen.Add(1)
+		a.sess = nil
+	}
+	a.scanMu.Unlock()
+	a.mu.Unlock()
+	if !detach {
 		return
 	}
-	a.sess = nil
-	a.mu.Unlock()
 	_ = s.Close()
 	a.emit("session:lost", "idle timeout")
 }
@@ -339,6 +372,13 @@ type ConnectResult struct {
 // freshly built session and returns errConnectSuperseded, so at most one
 // session ends up installed and every other built session is closed exactly
 // once.
+//
+// The teardown is scoped to the claim too. An attempt stops only the scan that
+// owned the slot at its own claim (captured in the same critical section), and
+// only while its claim is still current: an attempt that a newer Connect has
+// overtaken must not reach across into the connection it no longer holds and
+// cancel the scan that newer connection launched. The session this attempt
+// detached is its own to close either way -- nobody else has a reference to it.
 func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 	a.emit("busy", "connecting")
 	defer a.emit("busy", "")
@@ -421,9 +461,11 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 	// older in-flight Connect lose its install race, and doing it in the same
 	// critical section as the detach means no StartScan can snapshot the
 	// session between the two. The old session is replaced the way Disconnect
-	// replaces: interrupt and drain a running scan first (with no lock held),
-	// then Close off-lock, so a cancelled scan's report can never land after
-	// the reconnection has announced itself. If the replacement dial fails,
+	// replaces: interrupt and drain the scan that owned the slot at this claim
+	// (with no lock held), then Close off-lock, so a cancelled scan's report can
+	// never land after the reconnection has announced itself. Unlike Disconnect,
+	// an attempt a newer claim overtook stops no scan at all: whatever runs then
+	// belongs to the connection that superseded it. If the replacement dial fails,
 	// the app is left session-less exactly as before: Connect never had a
 	// keep-the-old-session-on-failure contract, and a half-live session under
 	// a UI that just announced "connecting" would be worse than none.
@@ -431,10 +473,25 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 	claim := a.connGen.Add(1)
 	old := a.sess
 	a.sess = nil
+	// In the same critical section: which scan, if any, belongs to the session
+	// being replaced. Lock order is a.mu -> scanMu (see scan.go); no path takes
+	// them the other way, so this nesting is safe.
+	replaced := a.captureScan()
 	a.mu.Unlock()
 
-	if err := a.stopScanAndDrain(); err != nil {
-		a.addLog("connect: " + err.Error())
+	if connectClaimedHook != nil {
+		connectClaimedHook()
+	}
+
+	// Stop the scan this attempt replaced, and only while this attempt still
+	// holds the connection. A superseded attempt that skipped this leaves the
+	// running scan alone on purpose: whoever claimed last owns that scan's
+	// teardown, and stopping it here would cancel a scan this Connect never
+	// replaced anything from.
+	if a.claimCurrent(claim) {
+		if err := a.stopCapturedScan(replaced); err != nil {
+			a.addLog("connect: " + err.Error())
+		}
 	}
 	if old != nil {
 		_ = old.Close()

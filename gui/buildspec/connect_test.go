@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/platform"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/scan"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
 )
 
@@ -207,5 +208,96 @@ func TestConnectReplacesPreviousSessionAndStopsRunningScan(t *testing.T) {
 	}
 	if n := next.closeCalls.Load(); n != 0 {
 		t.Fatalf("new session closed %d times, want 0", n)
+	}
+}
+
+// TestSupersededConnectDoesNotCancelWinningConnectionsScan: a Connect parks
+// right after claiming its generation; a second Connect claims a newer one,
+// installs its session and starts a scan through it; only then does the first
+// attempt resume. What it replaces is the session and the scan that existed at
+// ITS claim, so it may stop neither the second connection's session nor the
+// scan that connection launched afterwards.
+//
+// The test is deterministic because of WHEN A returns: A gets there only after
+// its own teardown step, and with the bug that step was "stop whatever scan is
+// running and drain it", which would have cancelled the parked scan. So a scan
+// that reports clean, with no cancellation recorded, is proof the teardown never
+// reached across the connection.
+func TestSupersededConnectDoesNotCancelWinningConnectionsScan(t *testing.T) {
+	withCredentialFromProcess(t)
+	withScanStateDir(t)
+
+	parked := &parkedScanEngine{entered: make(chan struct{}), release: make(chan struct{})}
+	parked.install(t)
+
+	replaced := &fakeSess{root: "/old", transport: session.Userspace}
+	winners := &fakeSess{root: "/new", transport: session.Userspace}
+	built := &fakeSess{root: "/stale", transport: session.Userspace}
+	// A parks before it dials, so the first dial here is B's.
+	scriptConnects(t, func(call int) (sess, error) {
+		if call == 1 {
+			return winners, nil
+		}
+		return built, nil
+	})
+
+	claimA := make(chan struct{})
+	releaseA := make(chan struct{})
+	// Only the first Connect (A) parks here. A sync.Once would be wrong: its
+	// other callers block until the parked call returns, which is the very
+	// connection B needs to keep making.
+	var parkedOnce atomic.Bool
+	origHook := connectClaimedHook
+	connectClaimedHook = func() {
+		if parkedOnce.CompareAndSwap(false, true) {
+			close(claimA)
+			<-releaseA
+		}
+	}
+	t.Cleanup(func() { connectClaimedHook = origHook })
+
+	rt := &fakeRuntime{}
+	a := newTestApp(rt)
+	a.sess = replaced
+
+	superseded := connectAsync(a)
+	<-claimA // A holds a claim and has torn nothing down yet
+
+	if _, err := a.Connect(simpleConnectReq()); err != nil {
+		t.Fatalf("Connect while A was parked: %v", err)
+	}
+	launched, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+	if err != nil {
+		t.Fatalf("StartScan on the new connection: %v", err)
+	}
+	<-parked.entered // the new connection's scan is running now
+
+	close(releaseA)
+	if out := <-superseded; !errors.Is(out.err, errConnectSuperseded) {
+		t.Fatalf("parked Connect returned %v, want errConnectSuperseded", out.err)
+	}
+	if parked.wasCancelled() {
+		t.Fatal("a superseded Connect cancelled the scan of the connection that replaced it")
+	}
+
+	close(parked.release)
+	done := scanDonePayload(t, rt)
+	if done.ID != launched.ID {
+		t.Errorf("scan:done carries id %d, want the running scan's id %d", done.ID, launched.ID)
+	}
+	if done.Report.Verdict != scan.VerdictAllMatch || !done.Report.Complete {
+		t.Errorf("the winning scan reported %q (complete=%v), want a clean %q", done.Report.Verdict, done.Report.Complete, scan.VerdictAllMatch)
+	}
+	if got := a.session(); got != sess(winners) {
+		t.Fatal("the winning connection's session is no longer installed")
+	}
+	if n := winners.closeCalls.Load(); n != 0 {
+		t.Fatalf("winning session closed %d times, want 0", n)
+	}
+	if n := replaced.closeCalls.Load(); n != 1 {
+		t.Fatalf("session replaced at A's claim closed %d times, want exactly 1", n)
+	}
+	if n := built.closeCalls.Load(); n != 1 {
+		t.Fatalf("session A built but could not install closed %d times, want exactly 1", n)
 	}
 }

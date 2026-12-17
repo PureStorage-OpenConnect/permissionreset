@@ -8,9 +8,10 @@
 // a.scanMu -- deliberately NOT a.mu -- so a scan's cancel/progress/completion
 // path never queues behind session traffic (a ListDir waiting on RPC retries
 // used to block all three), and session bindings never wait on a scan. Lock
-// order, stated once: a.mu may be taken before scanMu (StartScan snapshots the
-// session, then claims the scan slot); no path takes a.mu while holding
-// scanMu.
+// order, stated once: a.mu may be taken before scanMu (Connect and the idle
+// tick hold a.mu while they read or claim the scan slot; StartScan snapshots
+// the session, releases, then claims the slot), and no path takes a.mu while
+// holding scanMu.
 //
 // The race this fixes: CancelScan used to return nil the moment it pulled the
 // brake. If the engine had already finished -- or finished mid-cancel -- with a
@@ -66,6 +67,12 @@ var saveScanReport = scan.Save
 // wait for a cancelled scan to finish unwinding -- engine return, save, emit --
 // before reporting that it did not stop. A var so tests shrink it.
 var scanCancelDrainTimeout = 30 * time.Second
+
+// scanLaunchHook, when non-nil, runs between a StartScan's snapshot of the
+// connection and its claim of the scan slot. Nil in production. A test parks a
+// launch there to reproduce a scan launch that straddles the idle tick's
+// detach: the launch has the old generation in hand and has not claimed yet.
+var scanLaunchHook func()
 
 // maxSpecFileBytes bounds what ChooseSpec reads; a permissionreset spec is a
 // few KB, and anything at megabyte scale is not a spec.
@@ -217,6 +224,9 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessi
 	}
 
 	scanCtx, cancel := context.WithCancel(ctx)
+	if scanLaunchHook != nil {
+		scanLaunchHook()
+	}
 	a.scanMu.Lock()
 	if a.scanPhase != scanIdle {
 		a.scanMu.Unlock()
@@ -224,6 +234,11 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessi
 		return ScanStartResult{}, errScanRunning
 	}
 	if a.connGen.Load() != gen {
+		// The connection moved since StartScan's snapshot: a Connect replaced it,
+		// a Disconnect or shutdown tore it down, or the idle tick detached the
+		// expired session. The tick bumps the generation under scanMu, exactly
+		// here, so a launch either sees the idle slot it snapshotted or is
+		// refused; it can never start against a session that is being closed.
 		a.scanMu.Unlock()
 		cancel()
 		return ScanStartResult{}, errors.New("the connection changed while the scan was starting; connect again and retry")
@@ -348,6 +363,54 @@ func (a *App) CancelScan() error {
 func (a *App) stopScanAndDrain() error {
 	a.scanMu.Lock()
 	if a.scanPhase == scanIdle {
+		a.scanMu.Unlock()
+		return nil
+	}
+	cancel := a.scanCancel
+	done := a.scanDone
+	a.scanCancelRequested = true
+	a.scanMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	return drainScan(done)
+}
+
+// capturedScan is the scan slot's identity at one point in time: the id of the
+// scan that owned it then, plus the handles needed to stop exactly that scan.
+// Connect captures it together with its connection claim, so its teardown can
+// never reach a scan a newer connection launched.
+type capturedScan struct {
+	id     uint64
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// captureScan returns whichever scan owns the slot right now, or nil when no
+// scan is running or finishing. Takes scanMu; the caller may hold a.mu (the
+// documented order is a.mu -> scanMu) but no lock taken after scanMu.
+func (a *App) captureScan() *capturedScan {
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	if a.scanPhase == scanIdle {
+		return nil
+	}
+	return &capturedScan{id: a.scanSeq, cancel: a.scanCancel, done: a.scanDone}
+}
+
+// stopCapturedScan is stopScanAndDrain for a scan someone captured earlier: it
+// cancels and drains c only while c still owns the slot. If the slot is idle or
+// holds a different scan, that scan belongs to somebody else's connection and
+// this returns nil without touching it. Callers hold no App lock.
+func (a *App) stopCapturedScan(c *capturedScan) error {
+	if c == nil {
+		return nil
+	}
+	a.scanMu.Lock()
+	// Both the id and the drain channel must match: each claim mints a fresh
+	// channel, so together they say "still the very same scan".
+	if a.scanPhase == scanIdle || a.scanSeq != c.id || a.scanDone != c.done {
 		a.scanMu.Unlock()
 		return nil
 	}
