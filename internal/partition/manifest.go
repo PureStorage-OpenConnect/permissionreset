@@ -106,6 +106,57 @@ type Plan struct {
 
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
+// stateFileNames are the fixed entries a partitioned run keeps directly
+// inside state_dir: the lock file, the state file (with the ".tmp" sibling
+// its atomic rewrite uses), and the aggregate report. Every partition owns a
+// DIRECTORY of its own at state_dir/<name>, so a partition named like one of
+// these files collides with the file the run itself creates there.
+//
+// The comparison is case-insensitive and runs on every platform: the volumes
+// a manifest travels through (Windows local drives, SMB shares) fold case,
+// so "LOCK" and "lock" are the same name there even where a Linux NFS export
+// would tell them apart, and a manifest must be portable. ResidualName is
+// reserved separately with its own message.
+var stateFileNames = []string{lockName, StateName, StateName + ".tmp", ReportName}
+
+// isWindowsDeviceName reports whether name -- base portion before the first
+// '.', case-insensitively -- is one of the names Windows reserves in every
+// directory, with or without an extension: CON, PRN, AUX, NUL, COM1-COM9,
+// LPT1-LPT9. "NUL", "nul.log" and "com1.txt" all fail CreateFile on a Windows
+// volume, so a state_dir/<name> of any of those shapes cannot be created
+// there. Like the state-file reservation above, this runs on every platform
+// so one manifest works on every client OS.
+func isWindowsDeviceName(name string) bool {
+	base := name
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	base = strings.ToUpper(base)
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && '1' <= base[3] && base[3] <= '9' {
+		return true
+	}
+	return false
+}
+
+// checkReservedName refuses a partition name that state_dir cannot hold. Its
+// message names the collision so the operator changes the name, not the
+// layout.
+func checkReservedName(label, name string) error {
+	for _, fixed := range stateFileNames {
+		if strings.EqualFold(name, fixed) {
+			return fmt.Errorf("%s.name: %q collides with the %q the partitioned run keeps directly in state_dir; every partition owns a directory there, so no partition may be named like a state file", label, name, fixed)
+		}
+	}
+	if isWindowsDeviceName(name) {
+		return fmt.Errorf("%s.name: %q is a Windows reserved device name; a state directory of that name cannot be created on a Windows volume", label, name)
+	}
+	return nil
+}
+
 // Load reads, parses and validates a manifest. It reads nothing under Root:
 // see CheckIdentity for the checks that need the tree.
 func Load(path string) (*Plan, error) {
@@ -194,6 +245,9 @@ func (p *Plan) resolve() error {
 		}
 		if strings.EqualFold(part.Name, ResidualName) {
 			return fmt.Errorf("%s.name: %q is reserved for the implicit partition", label, part.Name)
+		}
+		if err := checkReservedName(label, part.Name); err != nil {
+			return err
 		}
 		if j, dup := names[strings.ToLower(part.Name)]; dup {
 			return fmt.Errorf("%s.name: %q duplicates partitions[%d]", label, part.Name, j)

@@ -229,16 +229,24 @@ func underRoot(p, root string, allowRoot bool) error {
 	}
 	clean := path.Clean(p)
 	rootClean := path.Clean(root)
+	// The root "/" is its own case: the generic prefix rootClean+"/" is
+	// "//", which no clean slash path starts with, so every path under a
+	// session rooted at "/" -- a whole-server connection -- would read as
+	// outside the root. Same shape as spec.RelToRoot's root-"/" case.
+	prefix := rootClean + "/"
+	if rootClean == "/" {
+		prefix = "/"
+	}
 	if clean == rootClean {
 		if allowRoot {
 			return nil
 		}
 		return fmt.Errorf("path %q is the session root %q; give a path inside it", p, root)
 	}
-	if !strings.HasPrefix(clean, rootClean+"/") {
+	if !strings.HasPrefix(clean, prefix) {
 		return fmt.Errorf("path %q is not inside %q", p, root)
 	}
-	rel := strings.TrimPrefix(clean, rootClean+"/")
+	rel := strings.TrimPrefix(clean, prefix)
 	if rel == ".." || strings.Contains(rel, "/../") || strings.HasSuffix(rel, "/..") || strings.HasPrefix(rel, "../") {
 		return fmt.Errorf("path %q contains a '..' component that escapes %q", p, root)
 	}

@@ -23,8 +23,10 @@ import (
 )
 
 // ReportName is the aggregate report runPartitioned writes into the state
-// directory after every invocation.
-const ReportName = "report.json"
+// directory after every invocation. The name lives in internal/partition so
+// manifest validation reserves it there (checkReservedName); this is the
+// spelling this command has always used.
+const ReportName = partition.ReportName
 
 // partitionConflicts are the flags a manifest supplies, or that would point
 // every partition's files at one place. Each is refused rather than ignored.

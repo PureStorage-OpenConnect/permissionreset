@@ -1,6 +1,11 @@
 package run
 
 import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -85,6 +90,61 @@ func TestPlatformRefusalsRestrictedAllowsHandoff(t *testing.T) {
 	cfg.Handoff = []string{"/export/data/part-0001"}
 	if err := platformRefusals(cfg, true); err != nil {
 		t.Fatalf("platformRefusals(restricted, handoff set) = %v, want nil (partitioned runs work on every platform)", err)
+	}
+}
+
+// TestPlatformRefusalsExportedMatchesPredicate pins that the exported
+// pre-check is the same predicate Run applies, evaluated against this build's
+// restrictedPlatform. The refusal triggers themselves are enumerated by
+// TestPlatformRefusalsRestricted (refused) and the Allows* tests (not
+// refused): if platformRefusals grows a trigger, the command's pre-check
+// (cmd/permissionreset validateTransport) must carry the field, and those
+// tests are where the new trigger shows up.
+func TestPlatformRefusalsExportedMatchesPredicate(t *testing.T) {
+	clean := platformTestConfig()
+	if got, want := PlatformRefusals(clean), platformRefusals(clean, restrictedPlatform); got != want {
+		t.Errorf("PlatformRefusals(clean) = %v, want %v", got, want)
+	}
+	pfind := platformTestConfig()
+	pfind.Pfind = true
+	if got, want := PlatformRefusals(pfind), platformRefusals(pfind, restrictedPlatform); got != want {
+		t.Errorf("PlatformRefusals(Pfind) = %v, want %v", got, want)
+	}
+	if restrictedPlatform && PlatformRefusals(pfind) == nil {
+		t.Error("on the restricted platform the exported check must refuse --pfind")
+	}
+	if !restrictedPlatform && PlatformRefusals(pfind) != nil {
+		t.Error("on an unrestricted platform the exported check must pass --pfind")
+	}
+}
+
+// TestRunClosesSinkWhenPlatformRefused: the refusal at the top of Run happens
+// before Run registers its evidence-close defer, so a caller that handed Run
+// an open sink must not get a half-open one back. The seam stands in for the
+// restricted platform, which a Linux (or darwin) test build cannot otherwise
+// reach.
+func TestRunClosesSinkWhenPlatformRefused(t *testing.T) {
+	orig := platformRefusalsForRun
+	platformRefusalsForRun = func(Config, bool) error {
+		return errors.New("test platform refusal")
+	}
+	t.Cleanup(func() { platformRefusalsForRun = orig })
+
+	evDir := t.TempDir() + "/ev"
+	sink, err := evidence.Open(evidence.Options{Dir: evDir})
+	if err != nil {
+		t.Fatalf("evidence.Open: %v", err)
+	}
+	_, runErr := Run(context.Background(), Config{
+		Spec:     &spec.Spec{},
+		Evidence: sink,
+		ErrOut:   io.Discard,
+	}, io.Discard)
+	if runErr == nil {
+		t.Fatal("Run with a refusing platform predicate should fail")
+	}
+	if _, err := os.Stat(filepath.Join(evDir, evidence.ManifestName)); err != nil {
+		t.Errorf("the refused run must close the sink and write its manifest: %v", err)
 	}
 }
 

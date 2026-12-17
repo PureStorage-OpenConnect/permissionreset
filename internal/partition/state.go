@@ -15,6 +15,16 @@ import (
 // StateName is the state file inside the manifest's state_dir.
 const StateName = "state.json"
 
+// ReportName is the aggregate report a partitioned run writes into the
+// manifest's state_dir after every invocation. The writer lives in the
+// command (cmd/permissionreset runPartitioned); the name lives here because
+// manifest validation must reserve it (see checkReservedName in manifest.go).
+const ReportName = "report.json"
+
+// lockName is the lock file the state directory holds for the life of a
+// run (lockDir). Reserved in manifests for the same reason as ReportName.
+const lockName = "lock"
+
 const stateVersion = 1
 
 // Partition status values.
@@ -187,7 +197,7 @@ func writeAtomic(path string, data []byte) error {
 // at once, which is exactly the shared-boundary race serial execution rules
 // out, so the second is refused rather than queued.
 func lockDir(dir string) (release func(), err error) {
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +208,7 @@ func lockDir(dir string) (release func(), err error) {
 			// sentinel (errors.Is(err, syscall.EWOULDBLOCK) -- see
 			// lock_windows_test.go), and dropping the cause here makes the
 			// operator text and the sentinel mutually exclusive.
-			return nil, fmt.Errorf("another partitioned run holds %s: %w", filepath.Join(dir, "lock"), err)
+			return nil, fmt.Errorf("another partitioned run holds %s: %w", filepath.Join(dir, lockName), err)
 		}
 		return nil, err
 	}

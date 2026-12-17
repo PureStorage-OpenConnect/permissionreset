@@ -611,6 +611,20 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		fmt.Fprintf(os.Stderr, "WARNING: could not digest spec %s: %v\n", *specPath, digestErr)
 	}
 
+	// TARGET canonicalization and command-line rejection stay in the command.
+	// internal/run receives only a configuration that has passed these gates.
+	//
+	// This gate runs BEFORE evidenceOptions/setupLogging/openSink on purpose.
+	// setupLogging's os.Create truncates, and evidence.Open creates the
+	// evidence directory, so a refusal after them left an empty evidence
+	// directory and an emptied --log file behind a command line the transport
+	// was about to turn away. Same reason the exclude patterns are checked at
+	// the top of postProcessFlags: validate before touching local state.
+	target, err = validateTransport(target, f, s, excludes, explicit, workersTyped, errOut)
+	if err != nil {
+		return 1
+	}
+
 	// The client gate logs the observed server value before it can return an
 	// intentionally opaque refusal. Keep that sink available during construction.
 	evOpts, err := evidenceOptions(f, errOut)
@@ -642,15 +656,14 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		return 1
 	}
 
-	// TARGET canonicalization and command-line rejection stay in the command.
-	// internal/run receives only a configuration that has passed these gates.
-	target, err = validateTransport(target, f, s, excludes, explicit, workersTyped, errOut)
-	if err != nil {
-		return 1
-	}
-
 	bcr, err := buildConfig(target, s, excludes, explicit, workersTyped, authCred, lh.logOut, sink, f, out, errOut)
 	if err != nil {
+		// The sink is open by now: close it so a refusal leaks no half-open
+		// sink. Its manifest records the refusal (the directory keeps the
+		// manifest and nothing else).
+		if sink != nil {
+			sink.Close(false, "run configuration failed")
+		}
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		return 1
 	}
@@ -758,6 +771,16 @@ func validateTransport(target string, f *flags, s *spec.Spec, excludes []string,
 	default:
 		fmt.Fprintf(errOut, "error: unknown --transport %q (want kernel or userspace)\n", *transportName)
 		return "", fmt.Errorf("unknown --transport %q", *transportName)
+	}
+
+	// Refuse restricted-platform features here, while the caller still has
+	// created nothing: internal/run applies the identical check (it must -- a
+	// library cannot trust its callers), but by the time Run sees it the
+	// evidence sink and log file are already open. Same pure function, same
+	// Config, so the early gate and Run's cannot drift.
+	if err := runpkg.PlatformRefusals(runpkg.Config{Pfind: *usePfindFlag}); err != nil {
+		fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		return "", err
 	}
 
 	if *noPfind {
@@ -1351,6 +1374,16 @@ func targetForKernel(target string) (string, error) {
 // containment check does not: TARGET / under --export /, the whole-server case. With
 // any other export, TARGET / is outside the export and the client refuses it.
 func targetForUserspace(target, export string) (string, error) {
+	// A backslash in the target is a host path that reached a server-side
+	// slot. path.Clean would pass it through as an ordinary filename
+	// character -- a component named `\x`, or the whole string `C:\x` --
+	// and the array would look up that name, not the path the operator
+	// meant. Refusing here keeps the promise this function makes: its
+	// output is a slash path on every client OS, and Windows path
+	// semantics never reach the server.
+	if strings.ContainsRune(target, '\\') {
+		return "", fmt.Errorf("TARGET %q contains backslashes: a server-side path uses forward slashes on every client OS, so give it like /srv/share/x", target)
+	}
 	if !strings.HasPrefix(target, "/") {
 		return "", fmt.Errorf("TARGET must be an absolute server-side path with --transport=userspace: %q", target)
 	}

@@ -31,3 +31,25 @@ func platformRefusals(cfg Config, restricted bool) error {
 	}
 	return nil
 }
+
+// platformRefusalsForRun is a seam over platformRefusals so tests can drive
+// the refusal path on a platform where the real predicate never fires (it is
+// restricted only on Windows). Run must stay the authority at call time; the
+// seam only ever widens what a test can reach.
+var platformRefusalsForRun = platformRefusals
+
+// PlatformRefusals is the exported view of the refusals Run applies to cfg
+// before it opens a transport or writes anything (see platformRefusals). A
+// caller that opens an evidence sink or a log file before calling Run -- the
+// command, a GUI wrapper -- can refuse the same configuration here first, so
+// a run that would be refused creates nothing local. Run applies the check
+// itself regardless; this exists to run it earlier, not instead.
+//
+// A Config assembled only for this call must carry every field
+// platformRefusals consults -- today that is Pfind, enumerated by the
+// trigger tests in run_platform_test.go. If a trigger is added there, the
+// command's pre-check (cmd/permissionreset validateTransport) must be given
+// the field too, or the early gate quietly stops covering it.
+func PlatformRefusals(cfg Config) error {
+	return platformRefusals(cfg, restrictedPlatform)
+}

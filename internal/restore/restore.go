@@ -476,9 +476,20 @@ func (e *engine) childFinished(n *dirNode) {
 func (e *engine) ref(rel string) string  { return joinRel(e.cfg.Reference, rel) }
 func (e *engine) live(rel string) string { return joinRel(e.cfg.Target, rel) }
 
+// joinRel joins a walk-relative path to a root. Both are slash paths: the
+// reference and target are server-side (or mount-point) paths, and the
+// transport compares and sends them with slash semantics on every client OS,
+// so the join must never go through the host's separator.
+//
+// The root "/" is its own case: the generic root+"/" prefix would make
+// "//rel", which no clean slash path equals, so lookups and error paths under
+// a root-exported tree would name objects the server does not recognize.
 func joinRel(root, rel string) string {
 	if rel == "" {
 		return root
+	}
+	if root == "/" {
+		return "/" + rel
 	}
 	return root + "/" + rel
 }
