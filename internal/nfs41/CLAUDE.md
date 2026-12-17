@@ -18,6 +18,17 @@ bounds the DESTROY_SESSION handshake by `cancelCloseTimeout` (5s) and closes the
 connection hard: a cancelled run unwinds inside a caller's drain deadline, and
 the server may be the one that stopped answering.
 
+`closeWithin` bounds the pool with ONE absolute deadline (`context.WithDeadline`
+on the destroy, not per-session timeouts), so a late session gets only the time
+remaining. It also refuses to wait on any session's lifecycle lock past that
+deadline: each entry is try-locked until the deadline (`lockEntryUntil`), and an
+entry still lock-busy then (an RPC parked on a wedged server holds its lifecycle
+lock for reading) gets its destroy handshake skipped and its socket force-closed
+at the deadline from `poolEntry.connPublished` — a lock-free mirror of `conn`
+paired with `closeForced`, which `rebuildEntry` checks after publishing a
+replacement so a rebuild racing the close cannot leave a socket owned by nobody.
+One in-flight RPC must not keep every other pool socket open past the budget.
+
 ## Key types
 
 - **`Client`** (`client.go`): pool of `poolEntry`, filehandle cache, retry
@@ -101,9 +112,18 @@ rebuilder that holds the write lock across its RPCs. Un-cancelled callers keep
 the same exclusion as a plain `RLock`; only the wait becomes cancellable.
 
 `Conn.Call` reports every pre-write failure wrapped in both `ErrNotSent` and the
-cause (nil-context and already-cancelled-context entries included), so
-`session.do` reclaims the slot's reserved seqid instead of releasing it as
-consumed; a pre-send cancel must not cost a rebuild.
+cause (nil-context, already-cancelled-context, and the dead-connection
+registration refusal — whose error matches `ErrConnClosed` too, so a live caller
+still rebuilds while the probe knows nothing was sent), so `session.do` reclaims
+the slot's reserved seqid instead of releasing it as consumed; a pre-send cancel
+must not cost a rebuild.
+
+`classify` keeps one exception to its transport-means-rebuild rule: an error
+that wraps `ErrNotSent` AND `context.DeadlineExceeded` but NOT `ErrConnClosed`
+is the per-RPC deadline expiring while the call is parked BEFORE sending (slot
+wait, lifecycle lock) with the caller still live. The session and connection are
+healthy; that classifies `dispRetry`, because rebuilding would tear down working
+state to cure a queue — and spend the one-session-per-client-ID limit doing it.
 
 ## ProbeTarget (disposable probes, PS-01/#70)
 
@@ -117,16 +137,39 @@ cannot reconstruct SMB inheritance metadata lost in translation. The collision-r
 policy itself (`probeTargetWith`) takes injectable `resolveDir`/`mkdir`/`remove`/`newName` funcs so
 it is unit-tested (`probetarget_test.go`) without a live or fake RPC server.
 
-Cleanup is cancel-aware in three ways. The cleanup func's REMOVE runs on a fresh
-context bounded by `probeCleanupTimeout` (5s, var) — never the cancelled run ctx,
-never unbounded. A create that failed indeterminate (`createMayHaveLanded`:
-context error or `ErrConnClosed` — the server may have created the dir and only
-lost the reply) triggers a best-effort removal of that name inside
-`probeTargetWith` before the fail-closed error returns; NOENT there means "already
-gone" (`isNoSuchEntry`), and any other removal failure surfaces as an error whose
-text names the leftover probe path with a WARNING for the operator
-(`probecleanup_test.go`). A definitive refusal (NFS status other than a collision)
-never triggers a remove — it would delete an object the probe did not create.
+Cleanup is cancel-aware and verification-gated. The cleanup func's REMOVE runs
+on a fresh context bounded by `probeCleanupTimeout` (5s, var) — never the
+cancelled run ctx, never unbounded — and EVERY probe removal (the success-path
+cleanup, the timestamp-fallback path, and the indeterminate path) goes through
+`removeProbeVerified`: LOOKUP the exact name, GETATTR it, and send REMOVE only
+if the entry is `NF4DIR`. Not present → nothing to do (nil, no REMOVE). Present
+but not a directory (regular file, symlink) → remove nothing and WARNING the
+operator naming the path, because this probe's CREATE only ever produces
+directories. The verify-then-REMOVE pair is NOT atomic; that is accepted because
+the name carries 128 random bits from `crypto/rand` no other client can know,
+and a probe CREATE cannot recurse or overwrite — the only way anything else
+occupies that name is EXIST, which never removes.
+
+Indeterminacy is a WHITELIST (`requestMayHaveExecuted`): only `ErrNotSent`,
+`ErrGarbageArgs`, or a decoded not-executed NFS status (`provedNotExecuted` —
+DELAY/GRACE and the other pre-execution refusals) means "definitely did not
+run"; everything else, including a reply that failed to decode or an
+unrecognized error, means MAY HAVE EXECUTED. An indeterminate create under a
+token name triggers the verified removal inside `probeTargetWith` before the
+fail-closed error returns; NOENT there means "already gone" (`isNoSuchEntry`),
+and any other removal failure surfaces as an error whose text names the
+leftover probe path with a WARNING for the operator (`probecleanup_test.go`). A
+definitive refusal (a non-collision not-executed NFS status) never triggers a
+remove — it would delete an object the probe did not create.
+
+`errEarlierAttemptMayHaveExecuted` is STICKY across retries: `retryCall`
+re-attaches it (`annotateAmbiguous`) to every returned error once any attempt
+was ambiguous — including an exit whose own failure is a truthful `ErrNotSent`
+about a later pre-send attempt — and `probeTargetWith` checks the marker BEFORE
+`ErrNotSent` so ambiguity wins. That is what makes "CREATE executed with a
+dropped reply, rebuild succeeded, then a cancel hit while the retry waited for
+a slot" still run the verified removal instead of silently skipping it
+(`probeverify_test.go`).
 
 ## GetACLBatch and the 4×GETATTR cap
 
@@ -179,6 +222,9 @@ overrides both. Platform recorded as `PlatformFlashBlade` or `PlatformFlashArray
   generated encoder/decoder. Byte-identical required.
 - `errors_test.go`: disposition classification table.
 - `ops_test.go`: EncodeAttrList/DecodeAttrList round-trip.
+- `probeverify_test.go`: verified probe removal (directory/non-directory/
+  absent), the non-execution whitelist, and the sticky-ambiguity chain from
+  `retryCall` to `probeTargetWith` (seam-level, no scheduler races).
 
 **Live tests** (`*_live_test.go`, gated by env vars):
 - `PERMISSIONRESET_TEST_SERVER`, `PERMISSIONRESET_TEST_EXPORT`, `PERMISSIONRESET_TRAVERSE_DIR`

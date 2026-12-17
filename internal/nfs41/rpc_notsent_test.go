@@ -258,3 +258,55 @@ func TestRecordMarkerIsNotSentOnAnAdmissionCancel(t *testing.T) {
 		t.Errorf("a second record reached the server (%d bytes); the cancelled call was not-sent", len(extra))
 	}
 }
+
+// TestRegisterRefusalAfterTerminateReportsBothSentinels is finding 6: when
+// registerCall refuses a call because the reader already failed the
+// connection, nothing was handed to the writer, but the bare terminalErr that
+// used to come back asserted only "connection closed". A live caller holding
+// sequence state read that as "sent, outcome unknown" and released the slot's
+// reserved seqid as consumed -- leaving the next request one ahead of the
+// server -- and a probe read it as license to clean up a CREATE that provably
+// never left the process. The returned error must satisfy errors.Is for BOTH
+// ErrNotSent (nothing was sent: reclaim the seqid, skip the probe cleanup)
+// and ErrConnClosed (the entry is still dead: rebuild it).
+func TestRegisterRefusalAfterTerminateReportsBothSentinels(t *testing.T) {
+	srv, cli := net.Pipe()
+	defer srv.Close()
+
+	c := newConnOnWire(cli, AuthSys{Machine: "test"})
+	// Close is synchronous through terminate: by the time it returns,
+	// registerCall refuses every caller with the recorded terminal error.
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	_, err := c.Call(context.Background(), 100003, 4, 1, []byte("after-death"))
+	if err == nil {
+		t.Fatal("Call on a terminated connection = nil, want the refusal")
+	}
+	if !errors.Is(err, ErrNotSent) {
+		t.Errorf("err = %v, want errors.Is(err, ErrNotSent): registration was refused before any hand-off to the writer", err)
+	}
+	if !errors.Is(err, ErrConnClosed) {
+		t.Errorf("err = %v, want errors.Is(err, ErrConnClosed): the connection is still dead and the pool must rebuild it", err)
+	}
+
+	// Both consumers branch on the right half and nothing else: the slot
+	// accounting reclaims (not-sent), and the classifier still rebuilds
+	// (dead entry), so the live caller keeps its rebuild and the probe keeps
+	// its knowledge that nothing was sent.
+	if got := classify(0, err); got != dispRebuild {
+		t.Errorf("classify(refusal) = %v, want dispRebuild: ErrNotSent must not cancel the rebuild a dead connection needs", got)
+	}
+	if requestMayHaveExecuted(err) {
+		t.Errorf("requestMayHaveExecuted(%v) = true, want false: ErrNotSent outranks nothing here because nothing was handed to the writer at all", err)
+	}
+
+	// And the refused call registered nothing it leaves behind.
+	c.mu.Lock()
+	n := len(c.pending)
+	c.mu.Unlock()
+	if n != 0 {
+		t.Errorf("the refused call left %d pending waiters, want 0", n)
+	}
+}

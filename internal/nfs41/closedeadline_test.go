@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
 )
 
 // The pool-close bound exists for a server that has stopped answering while a
@@ -147,4 +149,83 @@ func TestCancelledConstructionBoundsWholePoolClose(t *testing.T) {
 	if !sawCleanupWarn {
 		t.Errorf("construction log = %v, want the abandoned destroy handshake reported", logLines)
 	}
+}
+
+// TestCloseWithinHardClosesSocketsDespiteLockedEntry is finding 4: a live RPC
+// holds its entry's lifecycle lock for reading for exactly as long as its
+// server takes to answer, and closeWithin used to take that lock with an
+// unhedged Lock() on every entry. One RPC parked on a wedged array therefore
+// kept EVERY socket in the pool open -- the whole point of the close budget
+// defeated by the one call it cannot evict. The close must instead try-lock
+// each entry only until the deadline and, past it, skip that entry's destroy
+// handshake and close its socket anyway from the lock-free published handle.
+//
+// The gate is the lock itself: the test holds entry 0's read lock (what an
+// in-flight RPC looks like from the outside) and keeps holding it across the
+// whole close, so any code that still blocks on entry 0's write lock fails
+// this test by never returning.
+func TestCloseWithinHardClosesSocketsDespiteLockedEntry(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	defer srv.Close()
+	cl := newTestClient(t, srv, Config{Connections: 2, Export: "/"})
+	if n := srv.SessionCount(); n != 2 {
+		t.Fatalf("SessionCount = %d, want 2 established sessions before the close", n)
+	}
+
+	cl.pool[0].lifecycle.RLock()
+	defer cl.pool[0].lifecycle.RUnlock()
+
+	const budget = 200 * time.Millisecond
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { done <- cl.closeWithin(budget) }()
+
+	var closeErr error
+	select {
+	case closeErr = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("closeWithin is still parked on entry 0's lifecycle lock %s after the %s budget: an in-flight RPC must not keep the pool's sockets open", time.Since(start), budget)
+	}
+	elapsed := time.Since(start)
+	if elapsed < 150*time.Millisecond {
+		t.Errorf("close returned in %s: too fast -- the budgeted try-lock on the gated entry never waited as designed", elapsed)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Errorf("close took %s, want the %s budget plus hard closes, not another full wait", elapsed, budget)
+	}
+	_ = closeErr // the gated destroy's absence and the hard closes are the subject, not their error text
+
+	// Entry 0's socket must be gone WHILE its lifecycle lock is still held
+	// (the deferred RUnlock has not run): poll the fake's live-connection set
+	// until both connections have dropped, so the proof is the sockets, not
+	// the returned error.
+	deadline := time.Now().Add(2 * time.Second)
+	for srv.openConns() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("open connections = %d with entry 0's lock still held: the forced close at the deadline never reached the gated socket", srv.openConns())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	// Nothing waits on a handshake either, and none was even sent: the gated
+	// entry's destroy was skipped, and the other entry's turn came after the
+	// shared deadline had already been spent on the gate.
+	if n := srv.InFlight(); n != 0 {
+		t.Errorf("held requests = %d, want 0: past the deadline, handshakes are skipped and sockets just close", n)
+	}
+	if n := srv.CallCount(uint32(xdr.OP_DESTROY_SESSION)); n != 0 {
+		t.Errorf("DESTROY_SESSION count = %d, want 0: the budget went to the gated entry's lock wait, so no handshake should have started", n)
+	}
+	// ConnectionCount is the lifetime accept count: 2 means the close caused
+	// no redial on its way past the locked entry.
+	if n := srv.ConnectionCount(); n != 2 {
+		t.Errorf("ConnectionCount = %d, want 2: a bounded close must not redial", n)
+	}
+}
+
+// openConns reports the fake server's currently-open TCP connections, as
+// opposed to ConnectionCount's lifetime accept total.
+func (s *fakeServer) openConns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
 }

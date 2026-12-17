@@ -474,7 +474,20 @@ func (c *Conn) Call(ctx context.Context, prog, vers, proc uint32, args []byte) (
 
 	xid, waiter, err := c.registerCall()
 	if err != nil {
-		return nil, err
+		// Registration was refused because the reader had already failed this
+		// connection: the record was never handed to the writer, so this is a
+		// not-sent failure — but the reason underneath it is a dead
+		// connection. Both proofs must ride the returned error: ErrNotSent so
+		// a live caller holding sequence state reclaims the slot's reserved
+		// seqid (and a probe classifies the attempt as provably unexecuted)
+		// instead of reading "sent, outcome unknown", and the ErrConnClosed
+		// the reader recorded so the pool still classifies the entry as
+		// needing a rebuild. err comes from registerCall reading
+		// terminalErr, which terminate always stores through
+		// connectionClosedError -- an error that already satisfies
+		// errors.Is(err, ErrConnClosed) -- so wrapping with %w keeps both
+		// sentinels reachable.
+		return nil, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 
 	record, err := c.buildCall(xid, prog, vers, proc, args)

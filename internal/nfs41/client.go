@@ -248,6 +248,26 @@ type poolEntry struct {
 	conn       *Conn
 	session    *Session
 	generation uint64
+
+	// connPublished mirrors conn for the one reader that must not take the
+	// lifecycle lock: closeWithin's forced socket close at the deadline, when
+	// an in-flight RPC still holds that lock and the close budget must not
+	// wait for it. Every write to conn happens under lifecycle (pool
+	// construction, rebuildEntry's replacement), and each one stores the new
+	// pointer here too, so the lock-free read sees either the conn from
+	// before a swap or the replacement -- two valid *Conn values whose Close
+	// is idempotent -- never a torn field.
+	connPublished atomic.Pointer[Conn]
+
+	// closeForced marks the entry whose socket closeWithin force-closed past
+	// the deadline without the lifecycle lock. The forced close takes the
+	// published conn with a Swap, and rebuildEntry re-reads this flag after
+	// publishing its replacement: whichever side stores first, the pairing of
+	// Swap and load means a replacement dialed past the deadline is either
+	// force-closed by the close (if it was published before the Swap) or
+	// discarded by the rebuild (if the flag was already set when the rebuild
+	// looked) -- never left published and owned by nobody.
+	closeForced atomic.Bool
 }
 
 // Client implements transport.Transport over a pool of NFSv4.1 sessions, one
@@ -427,7 +447,7 @@ func newClientWithDialer(ctx context.Context, cfg Config, d Dialer) (*Client, er
 		cfg:       cfg,
 		dialer:    d,
 		auth:      auth,
-		pool:      []*poolEntry{{conn: conn, session: session}},
+		pool:      []*poolEntry{entryOn(conn, session)},
 		fhCache:   make(map[string][]byte),
 		closeDone: make(chan struct{}),
 		retry: RetryPolicy{
@@ -583,7 +603,17 @@ func (c *Client) newPoolEntry(ctx context.Context) (*poolEntry, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &poolEntry{conn: conn, session: session}, nil
+	return entryOn(conn, session), nil
+}
+
+// entryOn builds a pool entry and keeps the connPublished mirror in step with
+// conn from the first instant: closeWithin's forced-close path reads that
+// mirror without the lifecycle lock, and an entry whose mirror was never
+// stored would have its socket silently skipped at the deadline.
+func entryOn(conn *Conn, session *Session) *poolEntry {
+	entry := &poolEntry{conn: conn, session: session}
+	entry.connPublished.Store(conn)
+	return entry
 }
 
 func normalizeConfig(cfg Config) (Config, error) {
@@ -1473,13 +1503,14 @@ var probeCleanupTimeout = 5 * time.Second
 // crypto/rand (128 bits, far above the 64 this client's cleanup rule requires)
 // make it a practical certainty that no other client could choose this name.
 // Wherever cleanup must act on an ambiguous outcome -- a CREATE whose reply
-// was lost, so the client cannot point to a successful reply -- REMOVE by name
-// is safe because an entry found under a name only this process generated,
-// and REMOVE is never recursive (the server refuses to remove a non-empty
-// directory), can only be the entry this run created. nameHasProbeToken is
-// how the cleanup path checks for that proof; the timestamp fallback below
-// carries none, so an ambiguous create under a fallback name is warned about,
-// never removed.
+// was lost, so the client cannot point to a successful reply -- removing by
+// name is safe because an entry found under a name only this process
+// generated, which the removal path verifies is a directory before sending
+// the REMOVE (see removeProbeVerified), and which no REMOVE can take
+// recursively (the server refuses to remove a non-empty directory), can only
+// be the entry this run created. nameHasProbeToken is how the cleanup path
+// checks for the name proof; the timestamp fallback below carries none, so an
+// ambiguous create under a fallback name is warned about, never removed.
 func probeName() string {
 	var b [16]byte
 	if _, err := cryptorandRead(b[:]); err != nil {
@@ -1534,10 +1565,15 @@ func possibleLeftoverProbeWarning(dirPath, name string) string {
 // Removal is licensed only by proof of creation, never by suspicion: a
 // successful CREATE reply (the cleanup func), or an ambiguous outcome under a
 // name carrying probeName's random token, which no other client could have
-// chosen. An EXIST answers "occupied", not "occupied by us", so it never
-// removes -- the case that once justified removing on EXIST (an ambiguous
-// earlier attempt) is exactly the case where an unrelated client could have
-// claimed the name in between.
+// chosen. Both paths remove through a seam that verifies before deleting --
+// the client's real seam confirms by LOOKUP+GETATTR that the entry is a
+// directory before sending REMOVE (see removeProbeVerified) -- so the cleanup
+// of a CREATE that was proved to succeed follows the same verified path as
+// the cleanup of one whose reply was lost, including under the timestamp
+// fallback name. An EXIST answers "occupied", not "occupied by us", so it
+// never removes -- the case that once justified removing on EXIST (an
+// ambiguous earlier attempt) is exactly the case where an unrelated client
+// could have claimed the name in between.
 func probeTargetWith(
 	resolveDir func() (transport.Ref, error),
 	mkdir func(dirRef transport.Ref, name string) (transport.Ref, error),
@@ -1587,20 +1623,33 @@ func probeTargetWith(
 		// SMB inheritance metadata lost in translation (PS-01), so a target
 		// this client cannot safely dispose of is not a target at all.
 		//
-		// A create that failed with a context or connection error is different
-		// from a refusal: the server may have created the directory and merely
-		// lost the reply (the cancel landing after the CREATE executed is
-		// exactly this). Leaving that directory behind is litter in the tree
-		// with no cleanup func to ever delete it, so attempt a removal before
-		// returning — best effort, on the remove seam's own bounded fresh
-		// context, never the caller's, and only under the name-token proof:
-		// the token makes an empty entry at that exact name unarguably ours,
-		// and the transport's REMOVE is never recursive, so this can only
-		// ever take back an entry this run created. An error the RPC layer
-		// proved was never sent (ErrNotSent, wrapping the same cancel) is NOT
-		// this case at all: nothing reached the server, so a removal could
-		// only target an entry that was somebody else's from the start.
-		if landed := createMayHaveLanded(err); landed && nameHasProbeToken(name) {
+		// A create whose outcome is unknown is different from a refusal: the
+		// server may have created the directory and merely lost the reply (the
+		// cancel landing after the CREATE executed is exactly this). Leaving
+		// that directory behind is litter in the tree with no cleanup func to
+		// ever delete it, so attempt a removal before returning — best effort,
+		// on the remove seam's own bounded fresh context, never the caller's,
+		// and only under two proofs at once: the name-token proof (the token
+		// makes an entry at that exact name unarguably ours) and verification
+		// (the client's real remove seam LOOKUPs the name and GETATTRs it and
+		// sends REMOVE only for a NF4DIR — see removeProbeVerified — because
+		// the only thing this probe's CREATE could have left under that name
+		// is a directory). The verify-then-REMOVE pair is not atomic; why that
+		// is acceptable is documented on removeProbeVerified. An error the RPC
+		// layer proved was never sent (ErrNotSent, wrapping the same cancel)
+		// is NOT this case at all, UNLESS an earlier attempt of the same call
+		// is marked ambiguous — see the check below: nothing reached the
+		// server on THIS attempt says nothing about the earlier one.
+		//
+		// The ambiguity marker is checked BEFORE ErrNotSent, and it wins:
+		// retryCall's sticky annotateAmbiguous keeps the marker on every
+		// return after a lost reply, including a later pre-send exit whose own
+		// error carries ErrNotSent (slot wait, backoff, lock wait, a failed
+		// rebuild). An error bearing both must be treated as ambiguous —
+		// honoring the ErrNotSent half here is how a may-have-landed CREATE
+		// used to be silently skipped for cleanup.
+		ambiguous := errors.Is(err, errEarlierAttemptMayHaveExecuted)
+		if landed := ambiguous || createMayHaveLanded(err); landed && nameHasProbeToken(name) {
 			if rmErr := remove(dirRef, name); rmErr != nil && !isNoSuchEntry(rmErr) {
 				return transport.Ref{}, false, nil, fmt.Errorf(
 					"nfs41: create disposable probe in %s: %w; WARNING: the disposable probe %s/%s may exist in the tree and could not be removed (%v): delete it manually. (disposable probing is required; refusing to fall back to a live object)",
@@ -1624,26 +1673,73 @@ func probeTargetWith(
 		dirRef.Path, maxAttempts, lastErr)
 }
 
-// requestMayHaveExecuted reports whether a failed call left genuine doubt
-// about the server-side effect. A definitive answer (NFS4ERR_EXIST reaches the
-// probe policy as a collision, and any other NFS status means the server
-// refused before acting) is NOT doubt; nor is ErrNotSent, which proves the
-// record never reached the writer -- a cancel or a dead connection underneath
-// it explains why nothing was sent, and nothing reached the server, so
-// cleaning up that name could only ever delete an entry this client never
-// created, including a pre-existing one that merely happens to match. What is
-// doubt: a context error or a connection failure after the request may have
-// gone out, where the CREATE may have executed with only its reply lost. The
-// probe cleanup removing a name that was never created costs one NOENT, which
-// the caller tolerates; deleting somebody else's entry costs data.
+// requestMayHaveExecuted classifies a failed call by INVERSION of the old
+// default: after a request has been handed to the writer, any error that is
+// not a decoded proof of non-execution counts as MAY-HAVE-EXECUTED. A
+// blacklist of known-ambiguous errors (context error, ErrConnClosed) silently
+// mislabels whatever the blacklist has not met yet -- a reply that failed to
+// decode, a server fault status, an error wrapped by a layer that has not
+// touched this function -- as innocent, and each mislabel is one probe
+// directory abandoned without cleanup, or one stale sequence read as current.
+// The whitelist of non-execution proofs is short and each entry is a fact the
+// server itself supplied or the RPC layer can see directly:
+//
+//   - ErrNotSent: the record never reached the writer, so the server never
+//     saw this attempt (see ErrNotSent).
+//   - ErrGarbageArgs: the server refused the call while decoding its
+//     arguments, before any operation of the COMPOUND ran -- the same
+//     property session.do relies on when it reclaims rather than releases
+//     the slot's sequence ID.
+//   - A decoded NFS status that refuses the operation before executing it
+//     (provedNotExecuted): DELAY and GRACE are the server's own "not
+//     executed, try later", and the rest are refusals to act.
+//
+// Anything else leaves the outcome unknown -- including a reply that could
+// not be decoded, which proves the request reached the server and says
+// nothing about what the server did with it.
+//
+// errEarlierAttemptMayHaveExecuted outranks every non-execution proof below
+// it: the marker says a request THIS call already sent may have executed on
+// the server, and a later attempt's "never sent" proves nothing about the
+// earlier one. probeTargetWith checks the marker before ErrNotSent for the
+// same reason.
 func requestMayHaveExecuted(err error) bool {
-	if errors.Is(err, ErrNotSent) {
-		return false
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, errEarlierAttemptMayHaveExecuted) {
 		return true
 	}
-	return errors.Is(err, ErrConnClosed)
+	if errors.Is(err, ErrNotSent) || errors.Is(err, ErrGarbageArgs) {
+		return false
+	}
+	if provedNotExecuted(err) {
+		return false
+	}
+	return true
+}
+
+// provedNotExecuted reports whether err carries a decoded NFS status that
+// refused the operation before the server executed it. NFS4ERR_DELAY and
+// NFS4ERR_GRACE are the server's explicit "did not execute, retry later";
+// the rest of the list answers this particular request without acting on it
+// (a refusal by name, by permission, by type, by argument validity, or
+// because the name is already occupied). Deliberately absent are statuses
+// that say nothing about execution -- NFS4ERR_SERVERFAULT in particular,
+// where the server may have executed the operation and failed on the way to
+// the reply -- so those fall to the may-have-executed default.
+func provedNotExecuted(err error) bool {
+	var se *StatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.Status {
+	case NFS4ERR_DELAY, NFS4ERR_GRACE, NFS4ERR_RESOURCE,
+		NFS4ERR_PERM, NFS4ERR_NOENT, NFS4ERR_ACCESS, NFS4ERR_INVAL,
+		NFS4ERR_STALE, NFS4ERR_BADHANDLE, NFS4ERR_NOFILEHANDLE,
+		NFS4ERR_NOTSUPP, NFS4ERR_OP_ILLEGAL, NFS4ERR_TOOSMALL,
+		NFS4ERR_NOTDIR, NFS4ERR_ATTRNOTSUPP, NFS4ERR_BADXDR,
+		NFS4ERR_EXIST:
+		return true
+	}
+	return false
 }
 
 // createMayHaveLanded is requestMayHaveExecuted named for the probe-create
@@ -1656,13 +1752,18 @@ func createMayHaveLanded(err error) bool { return requestMayHaveExecuted(err) }
 // usually NFS4ERR_EXIST on a CREATE whose earlier attempt already created the
 // entry -- describes the retry; without this marker the retry would silently
 // overwrite the fact that the server may also hold the first attempt's effect.
-// retryCall attaches it (annotateAmbiguous). probeTargetWith is the caller
-// that reads it, and what it reads it for is the leftover warning: the marker
-// says an abandoned probe name may hold this probe's own leftover, which is
-// what the operator needs to be told. It does not license a removal -- an
-// EXIST after an ambiguous attempt still only proves occupancy -- and the
-// ambiguous create failures it annotates elsewhere are classified by
-// requestMayHaveExecuted together with probeName's token proof.
+// retryCall attaches it (annotateAmbiguous), and attaches it STICKILY: every
+// error retryCall finally returns after one ambiguous attempt carries the
+// marker, including a later pre-send exit whose own failure is an honest
+// ErrNotSent about that later attempt. probeTargetWith is the caller that
+// reads it, for two reasons: the leftover warning (the marker says an
+// abandoned probe name may hold this probe's own leftover, which is what the
+// operator needs to be told), and the ordering -- the marker is checked
+// BEFORE ErrNotSent, so it cannot be masked on a create failure that also
+// carries one. It does not by itself license a removal -- an EXIST after an
+// ambiguous attempt still only proves occupancy, and a removal that IS
+// licensed still needs probeName's token proof plus the verified
+// directory-check-before-REMOVE (removeProbeVerified).
 var errEarlierAttemptMayHaveExecuted = errors.New("nfs41: an earlier attempt of this request may have executed on the server")
 
 // annotateAmbiguous preserves the ambiguity of a lost reply in the error a
@@ -1678,7 +1779,7 @@ func annotateAmbiguous(err error, mayHaveExecuted bool) error {
 	return fmt.Errorf("%w: %w", err, errEarlierAttemptMayHaveExecuted)
 }
 
-// notSentError labels an exit taken at a point where this call had written
+// notSentError labels an exit taken at a point where this attempt had written
 // nothing to the wire. Returned bare, the context error underneath reads to
 // requestMayHaveExecuted as "sent, outcome unknown", and a probe cleanup
 // acting on that reading sends a REMOVE for a CREATE the server never saw --
@@ -1689,6 +1790,15 @@ func annotateAmbiguous(err error, mayHaveExecuted bool) error {
 // then "provably never sent" would be a lie about the call as a whole, and
 // the honest label is the ambiguity marker, which keeps the cleanup path
 // working for the doubt that genuinely exists.
+//
+// What the label asserts is "no server-side effect on this call", and one
+// caller reaches it with bytes genuinely already on the wire: a backoff
+// entered after a decoded NFS4ERR_DELAY/GRACE reply that the cancel
+// interrupted. ErrNotSent is honest there only because the server's own
+// not-executed status proves this attempt has no effect to clean up; a
+// request handed to the writer that carries no such proof must never be
+// labelled ErrNotSent, and requestMayHaveExecuted's whitelist is what keeps
+// that true.
 func notSentError(err error, mayHaveExecuted bool) error {
 	if mayHaveExecuted {
 		return annotateAmbiguous(err, true)
@@ -1767,16 +1877,103 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 		},
 		func(dirRef transport.Ref, name string) error {
 			// Fresh and bounded, so a cleanup runs after cancellation still
-			// runs, and still finishes.
+			// runs, and still finishes. Verified: no REMOVE leaves this seam
+			// for a probe name without a LOOKUP+GETATTR that proved the entry
+			// is a directory.
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), probeCleanupTimeout)
 			defer cancel()
-			return c.remove(cleanupCtx, dirRef, name)
+			return c.removeProbeVerified(cleanupCtx, dirRef, name)
 		},
 		probeName,
 		// The policy's leftovers are warnings the caller's error stream is
 		// too late to carry (the probe continues), so they go to the log.
 		c.cfg.Log,
 	)
+}
+
+// removeProbeVerified removes name under dirRef only after LOOKUP+GETATTR
+// proves the entry exists and is a directory. This is the one removal path a
+// probe name ever takes -- both the cleanup func of a CREATE whose reply was
+// received and the ambiguous-outcome cleanup inside probeTargetWith route
+// through it -- because the only thing a probe's CREATE can leave in the tree
+// is a directory: an entry under that exact name that is a regular file or a
+// symlink cannot have been created by this probe (a CREATE into an occupied
+// name answers EXIST and creates nothing).
+//
+// Outcomes: no entry (the desired postcondition, so nil); a directory (REMOVE
+// it -- never recursive, so a directory with children is refused by the
+// server and surfaces as an error the policy turns into a WARNING); a
+// non-directory (remove nothing, warn the operator naming the path, and
+// return an error so the caller says so in its own text).
+//
+// The verify-then-REMOVE pair is NOT atomic: a third party could replace the
+// directory between the LOOKUP and the REMOVE. That is accepted here because
+// of what the name is: probeName's token carries 128 random bits from
+// crypto/rand that no other client can know, so a replacement would have to
+// guess this run's exact throwaway name in the microseconds this window
+// leaves -- and REMOVE itself is never recursive, so the worst a race
+// reaching a replaced entry could still cause is one refused removal, never a
+// recursive delete.
+func (c *Client) removeProbeVerified(ctx context.Context, dirRef transport.Ref, name string) error {
+	fileType, err := c.probeEntryType(ctx, dirRef, name)
+	if err != nil {
+		if isNoSuchEntry(err) {
+			return nil
+		}
+		return fmt.Errorf("nfs41: verify probe entry %s/%s before removal: %w", dirRef.Path, name, err)
+	}
+	if fileType != xdr.NF4DIR {
+		c.cfg.Log(fmt.Sprintf("WARNING: probe path %s/%s exists and is not a directory (NFS type %d); a probe creates only directories, so this entry was not removed because it cannot have been created by this probe; delete it by hand if it is yours",
+			dirRef.Path, name, uint32(fileType)))
+		return fmt.Errorf("nfs41: probe entry %s/%s exists and is not a directory; it was not removed", dirRef.Path, name)
+	}
+	if err := c.remove(ctx, dirRef, name); err != nil {
+		if isNoSuchEntry(err) {
+			// Vanished between the verification and the REMOVE: the desired
+			// postcondition still holds.
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// probeEntryType LOOKUPs name under dirRef and GETATTRs its type in one
+// COMPOUND, returning what the server says the entry is. A LOOKUP answered
+// NFS4ERR_NOENT surfaces as a *StatusError the caller tests with
+// isNoSuchEntry. A reply that omits FATTR4_TYPE is an error, not a guess:
+// removal is licensed by a proved directory, and an attribute the client
+// cannot read proves nothing.
+func (c *Client) probeEntryType(ctx context.Context, dirRef transport.Ref, name string) (xdr.Nfs_ftype4, error) {
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
+	if err != nil {
+		return 0, fmt.Errorf("nfs41: probe entry %s/%s: %w", dirRef.Path, name, err)
+	}
+	entry, err := c.pickEntry()
+	if err != nil {
+		return 0, err
+	}
+	ops := []xdr.Nfs_argop4{OpPutFH(dirFH), OpLookup(name), OpGetAttr(fattr4Type)}
+	label := "probe entry " + dirRef.Path + "/" + name
+	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		return c.sessionDo(callCtx, entry, ops)
+	}, nil)
+	if err != nil {
+		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	// results: [SEQUENCE, PUTFH, LOOKUP, GETATTR]
+	if len(results) != 4 {
+		return 0, fmt.Errorf("nfs41: %s returned an unexpected result sequence (%d ops)", label, len(results))
+	}
+	attrs, err := getAttrResult(results[3])
+	if err != nil {
+		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	fileType, err := decodeUint32Attribute(attrs, fattr4Type)
+	if err != nil {
+		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	return xdr.Nfs_ftype4(fileType), nil
 }
 
 // CreateFile creates a regular file in dirRef with its ACL and mode set in one
@@ -1936,16 +2133,28 @@ var cancelCloseTimeout = 5 * time.Second
 func (c *Client) Close() error { return c.closeWithin(c.cfg.RPCTimeout) }
 
 // closeWithin is Close with an explicit bound on the DESTROY_SESSION
-// handshakes of the whole pool. The bound is ONE deadline computed at entry,
-// not one timeout per session: a pool of N sessions against a server that has
-// stopped answering would otherwise spend N times the bound before the close
-// that follows it, and the bounds exist precisely for closes that must fit
-// inside somebody's drain. Each session gets whatever remains when its turn
-// comes (never more), and once the deadline passes the remaining connections
-// are closed hard with no destroy handshake. Every destroy timeout is recorded
-// as an error, but the connection below it is closed hard regardless: waiting
-// out a silent server cannot be allowed to delay the close of the transport
-// that follows it.
+// handshakes of the whole pool. The bound is ONE absolute deadline computed at
+// entry, not one timeout per session: a pool of N sessions against a server
+// that has stopped answering would otherwise spend N times the bound before
+// the close that follows it, and the bounds exist precisely for closes that
+// must fit inside somebody's drain. Each destroy runs under
+// context.WithDeadline(deadline) -- the same shared instant, so a late session
+// gets whatever remains when its turn comes (never more, and never a drift of
+// per-session timeouts accumulating past the budget). Every destroy timeout is
+// recorded as an error, but the connection below it is closed hard regardless:
+// waiting out a silent server cannot be allowed to delay the close of the
+// transport that follows it.
+//
+// The hard close is also independent of any session's LIFECYCLE LOCK. An
+// entry's lifecycle lock is held for reading by every in-flight RPC, and a
+// DESTROY needs it exclusively, but an RPC parked on a wedged server has no
+// obligation to release it inside the close budget -- so the loop try-locks
+// each entry only until the deadline. If an entry is still lock-busy then, its
+// destroy handshake is skipped (there is no time left to run it honestly
+// anyway) and its socket is closed at the deadline from the lock-free
+// connPublished handle: one in-flight RPC must not keep every other socket in
+// the pool open past the budget, which is exactly what an unhedged Lock()
+// here used to do.
 func (c *Client) closeWithin(destroyBudget time.Duration) error {
 	if c == nil {
 		return nil
@@ -1956,36 +2165,74 @@ func (c *Client) closeWithin(destroyBudget time.Duration) error {
 		// Recovery used to replace a shared registration and publish a whole fresh
 		// pool, so Close had to exclude it; now it replaces one entry while holding
 		// that entry's lifecycle lock, and the loop below takes the same lock per
-		// entry. A rebuild in flight therefore either completes before Close reaches
-		// its entry — and the replacement is torn down here — or observes
-		// checkOpen's closed flag and abandons.
+		// entry when the budget still affords the wait. A rebuild in flight
+		// observes checkOpen's closed flag and abandons, and the replacement path
+		// re-checks after dialing so a rebuild racing the close never publishes a
+		// fresh socket behind it.
 		var errs []error
 		deadline := time.Now().Add(destroyBudget)
 		for _, entry := range c.pool {
-			entry.lifecycle.Lock()
-			if entry.session != nil {
-				// The handshake's context is derived from the REMAINING budget,
-				// which caps it two ways at once: late sessions get less time,
-				// never a fresh full timeout, and an RPC already in flight is cut
-				// at the shared deadline however long its own destroy has been
-				// waiting (Conn.Call honours the context it was handed, so the
-				// cancel this deadline carries IS the RPC's bound).
-				if remaining := time.Until(deadline); remaining > 0 {
-					ctx, cancel := context.WithTimeout(context.Background(), remaining)
+			if lockEntryUntil(&entry.lifecycle, deadline) {
+				if entry.session != nil && time.Now().Before(deadline) {
+					// The handshake's context carries the shared ABSOLUTE
+					// deadline: late sessions get less time, never a fresh
+					// full timeout, and an RPC already in flight is cut at
+					// that instant however long its own destroy has been
+					// waiting (Conn.Call honours the context it was handed, so
+					// the cancel this deadline carries IS the RPC's bound).
+					ctx, cancel := context.WithDeadline(context.Background(), deadline)
 					errs = append(errs, entry.session.Destroy(ctx))
 					cancel()
 				}
+				if entry.conn != nil {
+					errs = append(errs, entry.conn.Close())
+				}
+				entry.lifecycle.Unlock()
+				continue
 			}
-			if entry.conn != nil {
-				errs = append(errs, entry.conn.Close())
+			// The deadline passed while an in-flight RPC (or a rebuild) held
+			// this entry's lifecycle lock. Skip the handshake; close the
+			// socket anyway, lock-free, so this entry costs the budget its own
+			// RPC is parked on and nothing more. Marking closeForced before
+			// taking the published handle is what pairs with rebuildEntry (see
+			// poolEntry.closeForced) so a replacement dialed past the deadline
+			// cannot end up owned by nobody.
+			entry.closeForced.Store(true)
+			if conn := entry.connPublished.Swap(nil); conn != nil {
+				errs = append(errs, conn.Close())
 			}
-			entry.lifecycle.Unlock()
 		}
 		c.closeErr = errors.Join(errs...)
 		close(c.closeDone)
 	})
 	<-c.closeDone
 	return c.closeErr
+}
+
+// lockEntryUntil takes rw's write lock, giving up and returning false once
+// deadline passes without acquiring it. It polls at lifecycleRetryInterval,
+// the same cadence tryRLockContext uses, so the wait is neither a spin nor a
+// surprise to a reader who knows that interval. This is closeWithin's
+// try-lock-with-deadline: a caller of the lock (an in-flight RPC) gets the
+// whole remaining budget to finish, and after that the close proceeds without
+// it.
+func lockEntryUntil(rw *sync.RWMutex, deadline time.Time) bool {
+	if rw.TryLock() {
+		return true
+	}
+	ticker := time.NewTicker(lifecycleRetryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if rw.TryLock() {
+				return true
+			}
+			if !time.Now().Before(deadline) {
+				return false
+			}
+		}
+	}
 }
 
 func (c *Client) checkOpen() error {
@@ -2425,7 +2672,14 @@ func retryCall[T any](
 		// when only callCtx expired, the caller's ctx is still live and the
 		// normal classify path runs.
 		if callErr != nil && ctx.Err() != nil {
-			return zero, lastErr
+			// The ambiguity marker rides this return too. A cancellation
+			// landing here says nothing about whether an EARLIER attempt of
+			// this same call executed on the server, and lastErr alone --
+			// commonly the ErrNotSent-labelled pre-send failure of the
+			// attempt that had just parked (slot wait, lock wait) -- would
+			// otherwise hand probeTargetWith a false "provably never sent" and
+			// silently skip cleanup for a CREATE that may have landed.
+			return zero, annotateAmbiguous(lastErr, mayHaveExecuted)
 		}
 
 		if attemptNumber+1 == c.retry.Budget {
@@ -2450,6 +2704,15 @@ func retryCall[T any](
 
 		switch classify(status, callErr) {
 		case dispRetry:
+			// A backoff entered after a DELAY/GRACE-class answer: the request
+			// was on the wire, but the server's own status proved it did not
+			// execute, so a cancel landing in the wait may still be labelled
+			// ErrNotSent -- the claim is "no server-side effect", not "no
+			// bytes written" (see notSentError). Without such a proof this
+			// path cannot be reached: a transport error classifies as
+			// dispRebuild, and a sent request with an unknown outcome is
+			// already sticky-marked (mayHaveExecuted) and exits via the
+			// annotation instead of ErrNotSent.
 			if err := waitForBackoff(ctx, c.retry.backoff(attemptNumber)); err != nil {
 				return zero, notSentError(err, mayHaveExecuted)
 			}
@@ -2510,6 +2773,20 @@ func (c *Client) rebuildEntry(ctx context.Context, entry *poolEntry, failedGener
 	if err != nil {
 		entry.lifecycle.Unlock()
 		return err
+	}
+	// Publish-then-check pairing with closeWithin's forced close (see
+	// poolEntry.closeForced): whichever side runs first, a replacement dialed
+	// while the deadline was expiring is either taken and closed by the close
+	// or discarded here, never published and owned by nobody. A rebuild that
+	// completes while the close loop is still waiting on THIS lock needs no
+	// such care: the loop acquires and tears down whatever was published --
+	// which is what TestCloseWaitsForAnEntryRebuild pins.
+	entry.connPublished.Store(replacement.conn)
+	if entry.closeForced.Load() {
+		replacement.conn.Close()
+		entry.connPublished.Store(nil)
+		entry.lifecycle.Unlock()
+		return errors.New("nfs41: client close finished while this rebuild was dialing; replacement connection discarded")
 	}
 	oldConn := entry.conn
 	entry.conn = replacement.conn

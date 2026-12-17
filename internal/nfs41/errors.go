@@ -1,6 +1,7 @@
 package nfs41
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -117,6 +118,22 @@ func classify(status uint32, err error) disposition {
 		// section 1 to buy it. Fail the object and let the run continue.
 		if errors.Is(err, ErrGarbageArgs) {
 			return dispFail
+		}
+		// The per-RPC deadline expiring BEFORE the request was sent is a
+		// scheduling timeout, not a transport fault. Every pre-send exit at
+		// the RPC layer (Conn.Call's admission checks, slotTable.acquire's
+		// slot wait, the lifecycle-lock waits) labels its error ErrNotSent,
+		// and a deadline that fires while a call is parked in one of those
+		// wraps context.DeadlineExceeded underneath. The connection is
+		// healthy (a dead one would have put ErrConnClosed on the error), the
+		// session is healthy, and the server never saw the request -- so
+		// rebuilding here tears down working state to cure a slow queue, and
+		// on this platform a rebuild spends the one-session-per-client-ID
+		// limit doing it. Retry with backoff instead: the next attempt gets a
+		// fresh per-RPC deadline, and a queue that stays saturated fails the
+		// object on the bounded budget, which is the honest outcome.
+		if errors.Is(err, ErrNotSent) && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrConnClosed) {
+			return dispRetry
 		}
 		return dispRebuild
 	}

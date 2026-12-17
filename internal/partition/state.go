@@ -268,14 +268,88 @@ func writeAtomic(path string, data []byte) error {
 // legacyLockName for why existence is the precondition and why a directory of
 // that name is ignored). A held legacy lock is refused exactly like a held
 // new lock. The one exception is a legacy file that is the SAME inode as the
-// new lock (a hard link); joining both would block on this run's own first
-// flock, so the shared inode is locked once, through the new name (see
-// tryLockLegacy).
+// new lock (a hard link): one flock on that inode is the whole lock, so the
+// shared inode is locked once, through the new name, and the second handle is
+// dropped -- joining both names would have this process contend with its own
+// first flock.
+//
+// The same-inode decision compares the OPEN handles (each handle's Stat()
+// through os.SameFile), never two stats. A stat and a later open of the same
+// NAME can describe different inodes if the file was replaced in between, and
+// the decision must be about the file this call is going to lock: with stats,
+// a same-inode answer could describe an inode that the subsequent open no
+// longer reaches, and the legacy lock actually sitting under the name would be
+// silently joined by nobody. Comparing handles makes "lock once" and "lock
+// both" each a statement about the inodes that are opened here and locked
+// here.
 func lockDir(dir string) (release func(), err error) {
-	// The legacy lock is taken first so a refusal on it leaves nothing behind.
-	legacy, err := tryLockLegacy(dir)
+	// The legacy lock is opened (never created) first, and flocked before the
+	// new lock file is opened with O_CREATE, so a refusal on it leaves the
+	// state directory exactly as it was found.
+	legacy, err := openExistingLegacy(dir)
 	if err != nil {
 		return nil, err
+	}
+	newPath := filepath.Join(dir, lockName)
+	if legacy != nil {
+		// Is the legacy name a different file, or this run's own new lock seen
+		// from its old name? Compare the handles (see the rule in the doc
+		// above): open the new name WITHOUT O_CREATE first, so this check
+		// creates nothing either.
+		nf, openErr := os.OpenFile(newPath, os.O_RDWR, 0)
+		if openErr == nil {
+			legacyFi, statErr := legacy.Stat()
+			if statErr != nil {
+				nf.Close()
+				legacy.Close()
+				return nil, statErr
+			}
+			newFi, statErr := nf.Stat()
+			if statErr != nil {
+				nf.Close()
+				legacy.Close()
+				return nil, statErr
+			}
+			if os.SameFile(legacyFi, newFi) {
+				// One inode behind both names: lock it once through the new
+				// name and drop the legacy handle. Contention is still
+				// refused, just with the new name's message: another run
+				// reaching the same shared inode fails the flock below, and a
+				// run holding the legacy name of a DIFFERENT file is refused
+				// by the flock further down exactly as before.
+				legacy.Close()
+				legacy = nil
+				if err := flockExclusive(nf); err != nil {
+					nf.Close()
+					if errors.Is(err, syscall.EWOULDBLOCK) {
+						return nil, fmt.Errorf("another partitioned run holds %s: %w", newPath, err)
+					}
+					return nil, err
+				}
+				return func() {
+					flockRelease(nf)
+					nf.Close()
+				}, nil
+			}
+			// Separate inodes: nf was only ever the second handle for the
+			// comparison; the run locks this file through the handle it opens
+			// after the legacy flock below.
+			nf.Close()
+		} else if !errors.Is(openErr, os.ErrNotExist) {
+			legacy.Close()
+			return nil, openErr
+		}
+		// Take the legacy lock before anything new is created: this is the
+		// refusal that must leave nothing behind. O_RDWR without O_CREATE
+		// throughout -- the legacy lock is only ever joined, never started
+		// here.
+		if err := flockExclusive(legacy); err != nil {
+			legacy.Close()
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, fmt.Errorf("a partitioned run by an older release holds %s: %w", filepath.Join(dir, legacyLockName), err)
+			}
+			return nil, err
+		}
 	}
 	releaseLegacy := func() {
 		if legacy != nil {
@@ -283,7 +357,7 @@ func lockDir(dir string) (release func(), err error) {
 			legacy.Close()
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(newPath, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		releaseLegacy()
 		return nil, err
@@ -296,7 +370,7 @@ func lockDir(dir string) (release func(), err error) {
 			// sentinel (errors.Is(err, syscall.EWOULDBLOCK) -- see
 			// lock_windows_test.go), and dropping the cause here makes the
 			// operator text and the sentinel mutually exclusive.
-			return nil, fmt.Errorf("another partitioned run holds %s: %w", filepath.Join(dir, lockName), err)
+			return nil, fmt.Errorf("another partitioned run holds %s: %w", newPath, err)
 		}
 		return nil, err
 	}
@@ -307,13 +381,17 @@ func lockDir(dir string) (release func(), err error) {
 	}, nil
 }
 
-// tryLockLegacy takes the legacy pre-rename lock (legacyLockName) when that
-// lock exists as a regular file, and returns the held file; release it with
-// flockRelease and Close. No file, or a directory of that name (a partition's
-// own directory), returns nil with no error and never creates anything.
-// Contention is refused with the same EWOULDBLOCK cause the new lock carries,
-// so callers that branch on it treat both locks alike.
-func tryLockLegacy(dir string) (*os.File, error) {
+// openExistingLegacy opens the legacy pre-rename lock (legacyLockName) when
+// that lock exists as a regular file, and returns the open handle -- held
+// open so lockDir's same-inode decision (see the note there) can be made
+// about the very inode this call reached, not about whatever a stat saw under
+// the name earlier. No file, or a directory of that name (a partition's own
+// directory), returns nil with no error and never creates anything. O_RDWR
+// without O_CREATE: the legacy lock is only ever joined, never started here.
+// If it vanished between the stat and the open, the pre-rename run that made
+// it is gone (it held the file for its whole life) or never held it, so
+// absence means go ahead.
+func openExistingLegacy(dir string) (*os.File, error) {
 	path := filepath.Join(dir, legacyLockName)
 	fi, err := statPath(path)
 	if err != nil {
@@ -325,34 +403,10 @@ func tryLockLegacy(dir string) (*os.File, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, nil
 	}
-	// When the two names are hard links to one inode, the legacy file adds no
-	// fact the new lock does not carry: they are the same file, so one flock
-	// on that inode is the whole lock. Trying both names would have this
-	// process contend with itself -- lockDir takes the legacy lock before the
-	// new one, and the second flock on the shared inode is an EWOULDBLOCK
-	// against our own first lock -- so skip the legacy join when os.SameFile
-	// says so. Contention is still refused, just through the new name:
-	// another run reaching the same shared inode fails flockExclusive on the
-	// new lock, and a run holding the legacy name of a DIFFERENT file is
-	// refused here exactly as before.
-	if newFi, statErr := statPath(filepath.Join(dir, lockName)); statErr == nil && os.SameFile(fi, newFi) {
-		return nil, nil
-	}
-	// O_RDWR without O_CREATE: the legacy lock is only ever joined, never
-	// started here. If it vanished between the stat and the open, the pre-
-	// rename run that made it is gone (it held the file for its whole life)
-	// or never held it, so absence means go ahead.
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
-		}
-		return nil, err
-	}
-	if err := flockExclusive(f); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("a partitioned run by an older release holds %s: %w", path, err)
 		}
 		return nil, err
 	}
