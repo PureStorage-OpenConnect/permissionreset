@@ -1296,6 +1296,11 @@ func TestStartScanNothingComparedWarnsAndSaves(t *testing.T) {
 	if len(done.Report.Warnings) == 0 || !strings.Contains(done.Report.Warnings[0], "No objects were compared") {
 		t.Errorf("emitted warnings = %v, want the no-comparisons warning", done.Report.Warnings)
 	}
+	// The report text names the command line equivalent, so a GUI operator
+	// and a script driver read one outcome: the same validate exits 4.
+	if len(done.Report.Warnings) == 0 || !strings.Contains(done.Report.Warnings[0], "exit 4") {
+		t.Errorf("emitted warnings = %v, want the warning to name the command line's exit 4", done.Report.Warnings)
+	}
 	if done.Report.Counts.NoConstraint == 0 {
 		t.Error("NoConstraint count missing from the emitted report")
 	}

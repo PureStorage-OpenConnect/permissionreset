@@ -207,7 +207,7 @@ func registerFlags(fs *flag.FlagSet, errOut io.Writer) (*flag.FlagSet, *flags) {
 	specPath := fs.String("spec", "", "YAML permission spec file (required)")
 	workers := fs.Int("workers", defaultWorkersFallback, "parallel workers, maximum 8192"+userspaceDefaultNote())
 	dryRun := fs.Bool("dry-run", false, "show what would change without applying")
-	validate := fs.Bool("validate", false, "check permissions against spec without making changes; exit 1 if mismatches found")
+	validate := fs.Bool("validate", false, "check permissions against spec without making changes; exit 1 if mismatches found, exit 4 if nothing was compared")
 	logPath := fs.String("log", "", "error log file path: errors only (walk, apply, dir-fix, validation mismatches)")
 	auditLogPath := fs.String("audit-log", "", "deprecated: use --evidence-dir. Writes the evidence directory PATH as one uncompressed shard")
 	evidenceDir := fs.String("evidence-dir", "", "write per-object evidence -- record shards and manifest.json -- to this new or empty directory (~100 bytes per object before compression)")
@@ -643,7 +643,7 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		defer func() {
 			if err := lh.logFile.Close(); err != nil {
 				fmt.Fprintf(errOut, "ERROR: close log %s: %v\n", *logPath, err)
-				if exitCode == 0 {
+				if exitCode == 0 || exitCode == exitCodeNothingCompared {
 					exitCode = 1
 				}
 			}
@@ -698,7 +698,7 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		reportCheckpointUnflushed(os.Stderr, err, *ckptPath)
 		reportTraverseNotPreserved(os.Stderr, err)
 	}
-	exitCode = exitCodeFor(err)
+	exitCode = exitCodeForResult(res, err)
 
 	_, exitCode = buildSummary(res, exitCode, buildSummaryOpts{
 		target:        target,
@@ -963,7 +963,7 @@ func buildSummary(res runpkg.Result, exitCode int, opts buildSummaryOpts) (*summ
 			// report could not be written -- but a harness that asked for the
 			// file and did not get it has to hear about it, so this raises a
 			// zero exit to one and leaves a non-zero one alone.
-			if exitCode == 0 {
+			if exitCode == 0 || exitCode == exitCodeNothingCompared {
 				exitCode = 1
 			}
 		} else {
@@ -1174,6 +1174,13 @@ func reportCheckpointUnflushed(errOut io.Writer, err error, checkpointPath strin
 //	    do not --resume from it. Automation that would otherwise retry with
 //	    --resume needs to tell this apart from 1, where the repair itself is
 //	    what went wrong and the checkpoint is still good.
+//	4 — a --validate run that compared no object at all: nothing matched and
+//	    nothing mismatched, because no rule constrained anything checked or the
+//	    tree held nothing checkable. It is not a failure, but it is not an
+//	    all-clear either, and a caller that treats exit 0 as "verified against
+//	    the spec" must not read an untested tree that way. Like 3 it is distinct
+//	    so automation can branch on it; unlike 3 it arrives with no error, so
+//	    exitCodeForResult, not this function, assigns it.
 //
 // internal/run guarantees the two cannot arrive together: it only substitutes
 // ErrCheckpointUnflushed when the run had no error of its own, so 3 never masks
@@ -1187,6 +1194,29 @@ func exitCodeFor(err error) int {
 	default:
 		return 1
 	}
+}
+
+// exitCodeNothingCompared is exit code 4, the --validate-compared-nothing
+// outcome named in exitCodeFor's vocabulary. Named once here so the single-
+// TARGET path and the partitioned path cannot spell it differently.
+const exitCodeNothingCompared = 4
+
+// exitCodeForResult extends exitCodeFor with the one code a run reports
+// through its Result rather than an error: 4, when a clean --validate compared
+// nothing (runpkg.Result.NothingCompared). A 4 only ever replaces a would-be
+// 0: any error keeps its own code, so a mismatch (1), an interruption (1) or
+// an unflushed checkpoint (3) outrank it, which is the same precedence the
+// stdout summary follows. Nothing on the exit path prints a failure message
+// for it -- internal/run already printed the warning line, and the run
+// succeeded in the only sense available to it.
+func exitCodeForResult(res runpkg.Result, err error) int {
+	if code := exitCodeFor(err); code != 0 {
+		return code
+	}
+	if res.NothingCompared {
+		return exitCodeNothingCompared
+	}
+	return 0
 }
 
 // stringList is a repeatable string flag. flag has no built-in slice type, and

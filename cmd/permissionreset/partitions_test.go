@@ -365,3 +365,86 @@ func TestACLWarningPartitionsOncePerInvocation(t *testing.T) {
 		t.Errorf("warning printed %d times across %d jobs, want exactly once per invocation\n%s", n, len(cfgs), jobOut.String())
 	}
 }
+
+// TestPartitionedValidateNothingComparedExitsFour: the single-run exit 4 rule
+// holds for --partitions too, decided from the aggregate. Every attempt
+// compared nothing, none errored, so the run is complete and exits 4 -- and
+// the report must still say complete: comparing nothing is the spec's silence,
+// not any partition's failure, and marking partitions failed here would turn
+// one warning into N errors in the state file.
+func TestPartitionedValidateNothingComparedExitsFour(t *testing.T) {
+	requireKernelTransport(t)
+	_, manifest := nfsv4PartitionFixture(t)
+
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	var out, errOut strings.Builder
+	jobs := 0
+	runCommand = func(ctx context.Context, cfg runpkg.Config, o io.Writer) (runpkg.Result, error) {
+		jobs++
+		return runpkg.Result{IsValidate: true, NothingCompared: true, HandedOff: cfg.Handoff}, nil
+	}
+	args := []string{"--partitions", manifest, "--validate", "--workers=2", "--quiet"}
+	if code := runWithFlagSet(args, &out, &errOut); code != exitCodeNothingCompared {
+		t.Fatalf("exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, exitCodeNothingCompared, out.String(), errOut.String())
+	}
+	if jobs < 3 {
+		t.Fatalf("ran %d partition jobs, want 3 (a, b, residual): the aggregate below proves nothing without them", jobs)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(manifest), "state", ReportName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep partition.Report
+	if err := json.Unmarshal(data, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Complete {
+		t.Errorf("report complete = false, want true: a zero-comparison validate fails no partition (reasons %v)", rep.Reasons)
+	}
+	if rep.Totals.Match+rep.Totals.Mismatch != 0 {
+		t.Errorf("totals Match+Mismatch = %d+%d, want 0/0", rep.Totals.Match, rep.Totals.Mismatch)
+	}
+	for _, ps := range rep.Partitions {
+		if n := len(ps.Attempts); n == 0 || ps.Attempts[n-1].ExitCode != 0 {
+			t.Errorf("partition %s: last attempt exit code = %v, want a completed 0: 4 is the whole run's aggregate verdict, not any attempt's own", ps.Name, n)
+		}
+	}
+}
+
+// TestPartitionedValidatePartialComparisonExitsZero: the aggregate is the
+// point. A residual and one partition that compared nothing alongside one
+// that compared real objects is a run that compared objects -- it exits 0,
+// exactly as an unpartitioned validate with one matched file does. Were the
+// rule per-partition, this run's empty residual would report exit 4 over its
+// siblings' checked files.
+func TestPartitionedValidatePartialComparisonExitsZero(t *testing.T) {
+	requireKernelTransport(t)
+	root, manifest := nfsv4PartitionFixture(t)
+	compared := filepath.Join(root, "proj/a")
+
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	var out, errOut strings.Builder
+	roots := map[string]bool{}
+	runCommand = func(ctx context.Context, cfg runpkg.Config, o io.Writer) (runpkg.Result, error) {
+		roots[cfg.Root] = true
+		res := runpkg.Result{IsValidate: true, HandedOff: cfg.Handoff}
+		if cfg.Root == compared {
+			res.MatchCount = 3
+		} else {
+			res.NothingCompared = true
+		}
+		return res, nil
+	}
+	args := []string{"--partitions", manifest, "--validate", "--workers=2", "--quiet"}
+	if code := runWithFlagSet(args, &out, &errOut); code != 0 {
+		t.Fatalf("exit = %d, want 0: proj/a compared 3 objects\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	if len(roots) < 3 {
+		t.Fatalf("ran %d distinct roots, want 3: the stand-in must have covered proj/a", len(roots))
+	}
+	if !roots[compared] {
+		t.Fatalf("partition proj/a never ran: the comparing case was never exercised")
+	}
+}

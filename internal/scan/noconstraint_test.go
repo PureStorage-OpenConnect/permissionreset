@@ -44,6 +44,11 @@ func TestScanNothingCompared(t *testing.T) {
 	if len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[0], "No objects were compared") {
 		t.Errorf("warnings = %v, want the no-comparisons warning first", rep.Warnings)
 	}
+	// The warning names the command line's exit code for this outcome (the
+	// CLI's --validate exits 4, not 0), so the GUI report and a driver agree.
+	if len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[0], "exit 4") {
+		t.Errorf("warnings = %v, want the warning to name the command line's exit 4", rep.Warnings)
+	}
 	// The report is the GUI's durable record: the warning must survive the
 	// JSON the Save/Load round trip uses.
 	b, err := json.Marshal(rep)

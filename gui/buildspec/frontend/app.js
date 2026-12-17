@@ -1208,7 +1208,10 @@ function fmtElapsedNs(ns) {
 
 // Verdict wording, plain words only. "All objects match" is reserved for the
 // engine's own all-match verdict; an incomplete scan must never read as a
-// success and is never styled as one.
+// success and is never styled as one. cls carries a verdict's own banner
+// class; only nothing-compared has a style of its own: its own amber, neither
+// the green of a pass nor the neutral banner a mismatch or an incomplete run
+// shares.
 function scanVerdict(rep) {
   const c = rep.counts || {};
   switch (rep.verdict) {
@@ -1216,8 +1219,9 @@ function scanVerdict(rep) {
       return { title: 'All objects match', passed: true, iconName: 'shield' };
     case 'nothing-compared':
       // Warning style, never the shield: the walk finished but the spec
-      // compared nothing (no rule applied to anything scanned).
-      return { title: 'Nothing was compared', passed: false, iconName: 'alert' };
+      // compared nothing (no rule applied to anything scanned). The report's
+      // warning line names the command line's exit 4 for the same outcome.
+      return { title: 'Nothing compared', passed: false, iconName: 'alert', cls: 'is-nothing' };
     case 'mismatches':
       return { title: 'Mismatches found', passed: false, iconName: 'alert' };
     case 'cancelled':
@@ -1277,10 +1281,16 @@ function renderScanDone(d, fromRestart) {
 
   // A report from a different connection is shown in the neutral banner even
   // when its verdict passed: success styling would vouch for a tree the
-  // operator is not connected to.
+  // operator is not connected to. The same rule keeps nothing-compared's
+  // amber off a foreign report.
   const otherConn = scanConnMismatch(rep);
+  let bannerCls = 'verifybanner';
+  if (!otherConn) {
+    if (v.passed) bannerCls += ' is-passed';
+    else if (v.cls) bannerCls += ' ' + v.cls;
+  }
   out.push(
-    el('div', { class: 'verifybanner' + (v.passed && !otherConn ? ' is-passed' : '') }, [
+    el('div', { class: bannerCls }, [
       icon(v.iconName, 16),
       el('span', { style: 'display:flex;flex-direction:column;gap:2px' }, [
         el('span', { class: 'verifybanner__title' }, [v.title]),

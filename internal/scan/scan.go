@@ -339,7 +339,10 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 	// Incomplete, not a nothing-compared warning.
 	var warnings []string
 	if verdict == VerdictNothingCompared {
-		warnings = append(warnings, "No objects were compared: no rule in the spec applied to anything that was scanned")
+		// The exit-code clause names the command line equivalent so a GUI
+		// operator and a script driver read the same outcome: the CLI's
+		// --validate over this tree exits 4 (exitCodeNothingCompared), not 0.
+		warnings = append(warnings, "No objects were compared: no rule in the spec applied to anything that was scanned; a command line validate of this would exit 4")
 	}
 
 	// The run's own error is often the generic errRunFailed; the specific

@@ -595,6 +595,10 @@ a:hover { text-decoration: underline; }
   border: 1.5px solid var(--ep-stone-2);
 }
 .verifybanner.is-passed { background: var(--ep-mint); border-color: #9fcbaa; }
+/* Nothing compared: its own amber, deliberately neither the mint of a pass
+   nor the neutral banner a mismatch or an incomplete scan shares. The tree
+   was walked but never tested; the colour must not read as either outcome. */
+.verifybanner.is-nothing { background: var(--ep-parchment); border-color: var(--ep-orange); }
 .verifybanner__title { font-size: 12px; font-weight: 700; }
 .verifybanner__body { font-size: 11px; line-height: 1.4; color: var(--ep-ink-2); }
 

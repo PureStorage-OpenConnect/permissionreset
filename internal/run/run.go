@@ -504,6 +504,17 @@ type Result struct {
 	// rules matching nothing, say). They are NOT in MatchCount: nothing was
 	// compared, so an all-zero-comparison validate cannot read as "all match".
 	NoConstraintCount int64
+	// NothingCompared is true when a --validate run finished clean -- not
+	// interrupted, no mismatches, no errors -- yet compared no object at all:
+	// MatchCount+MismatchCount == 0, whether because no rule constrained
+	// anything checked or because the tree held nothing checkable. It is a
+	// statement about the run's verdict, not a failure, so it travels as a
+	// field rather than an error: an error would make every consumer -- the
+	// partition attempt record above all, which marks any errored attempt
+	// failed -- treat a clean zero-comparison validate as a run that went
+	// wrong. The command maps it to its own exit code. Always false on a
+	// repair or dry run.
+	NothingCompared bool
 
 	// AuditKept counts objects whose existing audit ACEs a DACL reset carried
 	// forward (an acl: rule with no sacl: key). It is what the write sent, as
@@ -2159,6 +2170,13 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	if mismatchCount > 0 || totalErrs > 0 {
 		return result, errRunFailed
 	}
+	// Only a clean return can claim this, so the mismatch and error tests above
+	// already hold. Same comparison the "no objects were compared" warning
+	// above is built from, minus that line's NoConstraintCount term: the
+	// warning explains a spec whose rules applied to nothing, and an empty
+	// tree leaves it nothing to explain, but a validate over an empty tree
+	// still compared nothing and must read the same way to automation.
+	result.NothingCompared = matchCount+mismatchCount == 0
 	return result, nil
 }
 

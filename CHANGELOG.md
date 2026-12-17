@@ -122,6 +122,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `--validate` that compared no object at all exits 4, a code of its own between success and
+  failure. Nothing matched and nothing mismatched -- no rule constrained anything checked, or the
+  tree held nothing checkable -- means the tree was never tested, and exit 0 let a script read that
+  as an all-clear. Any mismatch, error, interruption or checkpoint problem still keeps its existing
+  code, and 4 replaces only a would-be 0; dry runs and `--apply` are unaffected. A partitioned
+  `--validate` decides 4 from the aggregate totals, so one partition that compared objects keeps
+  the run at 0. The `--json-summary` `exit_code` carries 4 (verification reports `unverified`,
+  never `verified`), and the GUI scan shows the same outcome as its own "Nothing compared" verdict
+  in its own banner colour, with the report text naming the exit 4 equivalent.
 - Apply and dry-run summaries count objects no rule covers apart: the summary now prints
   `No rule: N (no rule covered these)` beside `Skipped: N (already correct)` (only when nonzero,
   as `--validate` prints its `No constraint` line). Such an object was never compared, and earlier

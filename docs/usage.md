@@ -79,7 +79,10 @@ comparison, so identity-casing differences introduced by idmapd do not produce f
 the spec grants the access you intended: check that as ordinary users before the full run.
 `--validate` exits 1 on any mismatch, and also on a directory it could not read (the summary shows
 an `Unreadable dirs` line): the unreadable directory's subtree was not checked, so the run does not
-count as clean.
+count as clean. A `--validate` that completed with nothing compared at all -- no object matched or
+mismatched, because no rule constrained anything checked or the tree held nothing checkable --
+exits 4 instead of 0 (see [Exit codes](#exit-codes)); the run prints
+`WARNING: no objects were compared` when it enumerated objects that no rule covered.
 `--apply` and `--validate` write and remove a small disposable probe first
 ([live-read-contract.md](live-read-contract.md)).
 
@@ -176,6 +179,23 @@ SMB client.
   1000000000. The restore refuses such an object (`synthetic_range_principal`), since writing those
   ids back over NFS would land on different SIDs. Expect a few refusals on trees built that way; the
   array-side cause is not yet explained.
+
+## Exit codes
+
+The exit code is one place for automation to read the outcome; `--json-summary` carries the same
+number in `exit_code`.
+
+| Code | Meaning |
+|---|---|
+| 0 | Success: the repair completed, or `--validate` checked objects and found no mismatch |
+| 1 | The repair failed, `--validate` found mismatches or unreadable objects or directories, the run was interrupted, or a pre-flight check refused the spec before anything was modified |
+| 2 | Flag parsing failed (the flag package exits with this itself) |
+| 3 | The repair succeeded, but the checkpoint on disk is not trustworthy: do not `--resume` from it |
+| 4 | `--validate` compared no objects: nothing matched and nothing mismatched, because no rule in the spec constrained anything checked or the tree held nothing checkable. Not a failure, and not an all-clear either -- the tree was never tested. Objects the spec says nothing about count as `No constraint` (or `No rule`), never as matches |
+
+Dry runs and `--apply` runs never exit 4. A partitioned `--validate` (`--partitions`) decides 4
+from the aggregate: it exits 4 only when every partition completed and no partition compared any
+object; one partition that checked objects keeps the whole run at 0.
 
 ## See also
 

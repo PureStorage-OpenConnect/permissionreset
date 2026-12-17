@@ -1415,6 +1415,169 @@ func TestExitCodeThreeIsNotAlreadyTaken(t *testing.T) {
 	}
 }
 
+// TestExitCodeForResultMapsNothingComparedToFour pins exit 4's precedence: it
+// replaces a would-be 0 and nothing else. A caller that branches on "was the
+// tree checked" has to get 4 only for the run that checked nothing; every
+// existing failure keeps the code automation already reads, or 4 becomes a way
+// for a mismatched tree to argue its way back toward success.
+func TestExitCodeForResultMapsNothingComparedToFour(t *testing.T) {
+	nothing := runpkg.Result{IsValidate: true, NothingCompared: true}
+	if got := exitCodeForResult(nothing, nil); got != 4 {
+		t.Errorf("exitCodeForResult(nothing-compared, nil) = %d, want 4", got)
+	}
+	if got := exitCodeForResult(runpkg.Result{IsValidate: true, MatchCount: 3}, nil); got != 0 {
+		t.Errorf("a validate that compared objects must stay 0, got %d", got)
+	}
+	if got := exitCodeForResult(runpkg.Result{DryRun: true}, nil); got != 0 {
+		t.Errorf("a dry run that did nothing must stay 0, got %d", got)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"mismatches", errors.New("permission repair run failed"), 1},
+		{"interrupted", fmt.Errorf("run interrupted: %w", context.Canceled), 1},
+		{"unflushed checkpoint", runpkg.ErrCheckpointUnflushed, 3},
+	} {
+		if got := exitCodeForResult(nothing, tc.err); got != tc.want {
+			t.Errorf("exitCodeForResult(nothing-compared, %s) = %d, want %d: an existing failure outranks 4", tc.name, got, tc.want)
+		}
+	}
+	// 4 joins the vocabulary without disturbing it: exitCodeFor itself, which
+	// reads only the error, must not start producing it.
+	if exitCodeFor(nil) == 4 || exitCodeFor(errors.New("anything else")) == 4 || exitCodeFor(runpkg.ErrCheckpointUnflushed) == 4 {
+		t.Error("exitCodeFor must keep the 0/1/3 vocabulary; 4 comes only from a Result with no error")
+	}
+}
+
+// TestNothingComparedValidateExitsFour is the exit path end to end from the
+// flags in: a clean --validate whose Result says nothing was compared exits 4,
+// with no second failure message around it (internal/run already printed the
+// warning; an ERROR line here would tell the operator the run broke when it
+// merely had nothing to check), and every other validate outcome exits exactly
+// what it did before. runCommand stands in so the Result is the one being
+// tested, not a tree's ACLs.
+func TestNothingComparedValidateExitsFour(t *testing.T) {
+	requireKernelTransport(t)
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	target := t.TempDir()
+
+	runValidate := func(res runpkg.Result, runErr error) (int, string, string) {
+		t.Helper()
+		runCommand = func(context.Context, runpkg.Config, io.Writer) (runpkg.Result, error) {
+			return res, runErr
+		}
+		var out, errOut bytes.Buffer
+		code := runWithFlagSet([]string{
+			"--spec", specFixture(t), "--validate", "--skip-identity-check",
+			"--workers=2", "--quiet", target,
+		}, &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+
+	t.Run("compared nothing exits 4", func(t *testing.T) {
+		code, out, errOut := runValidate(runpkg.Result{IsValidate: true, NothingCompared: true}, nil)
+		if code != 4 {
+			t.Fatalf("exit = %d, want 4\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+		}
+		if strings.Contains(out, "ERROR") || strings.Contains(errOut, "ERROR") {
+			t.Errorf("a zero-comparison validate is not a failure; output must not read like one:\nstdout:\n%s\nstderr:\n%s", out, errOut)
+		}
+	})
+
+	t.Run("compared objects and matched exits 0", func(t *testing.T) {
+		code, out, errOut := runValidate(runpkg.Result{IsValidate: true, MatchCount: 9}, nil)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+		}
+	})
+
+	t.Run("mismatches still exit 1", func(t *testing.T) {
+		code, _, errOut := runValidate(
+			runpkg.Result{IsValidate: true, MismatchCount: 2, TotalErrors: 2},
+			errors.New("permission repair run failed"))
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, errOut)
+		}
+	})
+
+	t.Run("a dry run that compared nothing still exits 0", func(t *testing.T) {
+		code, out, errOut := runValidate(runpkg.Result{DryRun: true}, nil)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0: only validate takes code 4\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+		}
+	})
+}
+
+// TestNothingComparedValidateRecordsExitFourInSummary: --json-summary exists
+// for callers who never see the terminal, so the file and the process exit
+// must agree. The verification verdict must also stay honest: zero
+// comparisons is unverified, never verified -- a summary that exits 4 and
+// calls itself verified is the exact contradiction this code exists to
+// prevent.
+func TestNothingComparedValidateRecordsExitFourInSummary(t *testing.T) {
+	requireKernelTransport(t)
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	runCommand = func(context.Context, runpkg.Config, io.Writer) (runpkg.Result, error) {
+		res := runpkg.Result{IsValidate: true, NothingCompared: true}
+		// The enriched block and the JSON write are gated on the filesystem
+		// identity having been resolved; the stand-in reports it as run would.
+		res.FilesystemID, res.FilesystemIDSource = 42, "st_dev"
+		return res, nil
+	}
+	path := filepath.Join(t.TempDir(), "summary.json")
+	var out, errOut bytes.Buffer
+	// The run-detail block goes to os.Stdout (as it does in production); the
+	// pipes below are what makes its "Exit code: 4" line observable here.
+	realStdout := os.Stdout
+	stdoutFile, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = stdoutFile
+	code := runWithFlagSet([]string{
+		"--spec", specFixture(t), "--validate", "--skip-identity-check",
+		"--workers=2", "--quiet", "--json-summary", path, t.TempDir(),
+	}, &out, &errOut)
+	os.Stdout = realStdout
+	if err := stdoutFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code != 4 {
+		t.Fatalf("exit = %d, want 4\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("summary not written: %v", err)
+	}
+	var got summary.RunSummary
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("summary is not valid JSON: %v\n%s", err, b)
+	}
+	if got.ExitCode != 4 {
+		t.Errorf("summary exit_code = %d, want 4", got.ExitCode)
+	}
+	if got.Verification.Verdict == summary.VerdictVerified {
+		t.Error("a validate that compared nothing must not verify itself")
+	}
+	if got.Verification.Verdict != summary.VerdictUnverified {
+		t.Errorf("verification verdict = %q, want unverified", got.Verification.Verdict)
+	}
+	if _, err := summary.Decode(b); err != nil {
+		t.Errorf("written summary does not decode: %v", err)
+	}
+	printed, err := os.ReadFile(stdoutFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(printed), "  Exit code:  4") {
+		t.Errorf("stdout run detail missing the 4:\n%s", printed)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // --json-summary
 // ---------------------------------------------------------------------------

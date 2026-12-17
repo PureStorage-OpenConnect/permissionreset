@@ -153,6 +153,15 @@ state_dir/
   renamed to `checkpoint.untrusted-<time>` and the next attempt starts that
   partition fresh, rather than resuming from a file that no longer describes
   it.
+- **A `--validate` that compared nothing anywhere exits 4.** When every
+  partition completed and the totals hold no match and no mismatch -- no
+  object anywhere was compared -- the run exits 4, the same code the
+  single-TARGET `--validate` gives for that outcome (see
+  [usage.md](usage.md)). The decision is the aggregate's, not any
+  partition's: one partition that compared objects keeps the whole run at 0
+  even if the residual had nothing to compare, and the attempts themselves
+  stay completed with exit code 0 in the report, because comparing nothing
+  fails no partition.
 
 ### What "complete" means
 

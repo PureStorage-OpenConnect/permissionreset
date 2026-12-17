@@ -172,6 +172,19 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 			fmt.Fprintf(out, "  Summary:    %s\n", *f.jsonSummary)
 		}
 	}
+	// The single-run exit 4, here decided from the aggregate: a complete
+	// validate whose every attempt together compared no object -- no match and
+	// no mismatch anywhere in Totals. One partition on its own cannot trigger
+	// it: a residual that reached nothing next to a partition that compared
+	// ten thousand files is a run that compared things. Any code already paid
+	// for -- a failed partition, an unwritable report -- outranks it, and a
+	// dry run is not a comparison run at all. Per-attempt codes stay 0: an
+	// attempt that completed and errored nothing completed, and recordAttempt
+	// marks any nonzero code's partition failed, which would turn "nothing
+	// compared" into "every partition broken".
+	if code == 0 && mode == partition.ModeValidate && rep.Totals.Match+rep.Totals.Mismatch == 0 {
+		code = exitCodeNothingCompared
+	}
 	return code
 }
 
