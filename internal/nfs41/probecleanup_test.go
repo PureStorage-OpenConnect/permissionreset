@@ -5,24 +5,29 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
-// A disposable probe whose CREATE reply is lost is the one probe the cleanup
-// func can never reach: the create "failed", so ProbeTarget returns an error
-// and hands the caller nothing to defer. The directory it left in the tree is
-// therefore cleaned up inside the probe policy itself, on a fresh bounded
-// context -- but only under the token proof: the ambiguous cleanup removes a
-// name that carries probeName's random token, because no other client could
-// have chosen it, and the REMOVE is empty-directory only. A name without that
-// proof (the crypto/rand fallback) is warned about, never removed. A cleanup
-// that also fails has to say which name to delete by hand. These tests drive
-// that contract at both levels the review named: the injectable policy seams,
-// and the fake RPC server with a cancel landing between the server creating
-// the probe and the client seeing the reply.
+// A disposable probe whose CREATE reply is lost is the one probe no cleanup
+// func can ever reach: the create "failed", so ProbeTarget returns an error
+// and hands the caller nothing to defer. The policy deliberately does NOT
+// clean it up itself: with no reply received, nothing proves that whatever
+// now answers to that name is this probe's, and a lookup-then-remove would
+// act on suspicion, not proof. Removal is licensed by exactly one event --
+// a CREATE reply this client actually received -- so every ambiguous outcome
+// (cancel after hand-off, lost reply, connection closed after send, reply
+// that failed to decode, a retry answered EXIST after an earlier ambiguous
+// attempt) removes NOTHING and instead warns through the warn seam, naming
+// the path an operator may have to delete by hand. The name's shape changes
+// nothing: a token name proves this run chose the name, not that the server
+// created what sits at it. These tests drive that contract at both levels:
+// the injectable policy seams, and the fake RPC server with the cancel or
+// lost reply landing between the server executing the probe CREATE and the
+// client seeing the answer.
 
 // probeChildName returns the name of the single disposable-probe child under
 // dir, or "" when there is none. The name is random, so the fake tree — not a
@@ -55,29 +60,31 @@ func probeChildNames(srv *fakeServer, dir string) []string {
 
 // tokenProbeName builds a name of exactly the shape probeName's crypto/rand
 // branch produces -- the prefix plus 32 hex digits -- so a seam test can hand
-// the policy a name whose token proof (nameHasProbeToken) is deterministic.
+// the policy the same name shape production generates. The shape no longer
+// licenses anything by itself; the policy warns and never removes whatever
+// the name is.
 func tokenProbeName(digits byte) string {
 	token := strings.Repeat(string(digits), 32)
 	return probeDirPrefix + token
 }
 
 // fallbackProbeName builds a name of the shape probeName's crypto/rand-failure
-// fallback produces -- the prefix plus a decimal timestamp -- which carries no
-// token proof.
+// fallback produces -- the prefix plus a decimal timestamp.
 func fallbackProbeName() string {
 	return probeDirPrefix + "1700000000000000000"
 }
 
-// TestProbeTargetWithIndeterminateCreateRemovesProbe: a mkdir failure that
-// wraps context.Canceled proves nothing about what the server did — the cancel
-// may have landed after the CREATE executed — and the name carries probeName's
-// random token, so no other client could have chosen it. That combination is
-// the ambiguous case the policy may clean up: it must attempt a removal of
-// that same name before failing closed.
-func TestProbeTargetWithIndeterminateCreateRemovesProbe(t *testing.T) {
+// TestProbeTargetWithIndeterminateCreateWarnsAndNeverRemoves: a mkdir failure
+// that wraps context.Canceled proves nothing about what the server did -- the
+// cancel may have landed after the CREATE executed -- so the outcome is
+// ambiguous. The policy must fail closed, warn with the possible leftover's
+// path so an operator can delete it by hand, and send no REMOVE: a name this
+// run generated is not proof the server created whatever now occupies it.
+func TestProbeTargetWithIndeterminateCreateWarnsAndNeverRemoves(t *testing.T) {
 	name := tokenProbeName('a')
 	wrapped := fmt.Errorf("nfs41: mkdir %s in /root: %w", name, context.Canceled)
 	var removed []string
+	var warnings []string
 	_, _, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
@@ -86,37 +93,7 @@ func TestProbeTargetWithIndeterminateCreateRemovesProbe(t *testing.T) {
 			return nil
 		},
 		func() string { return name },
-		nil,
-	)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want it to still wrap context.Canceled", err)
-	}
-	if cleanup != nil {
-		t.Error("cleanup != nil, want nil: the probe failed, there is no probe to clean up later")
-	}
-	if len(removed) != 1 || removed[0] != "/root/"+name {
-		t.Fatalf("removal attempts = %v, want [/root/%s]", removed, name)
-	}
-}
-
-// TestProbeTargetWithAmbiguousCreateWithoutTokenNameNeverRemoves: the same
-// lost-reply uncertainty, but under a name the policy cannot prove it chose
-// (probeName's timestamp fallback shape, guessable by anyone). Occupancy is
-// then all a REMOVE would gamble on, so the policy removes nothing and says
-// what may be sitting in the tree instead.
-func TestProbeTargetWithAmbiguousCreateWithoutTokenNameNeverRemoves(t *testing.T) {
-	name := fallbackProbeName()
-	wrapped := fmt.Errorf("nfs41: mkdir %s in /root: %w", name, context.Canceled)
-	var removed []string
-	_, _, cleanup, err := probeTargetWith(
-		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
-		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
-		func(dirRef transport.Ref, name string) error {
-			removed = append(removed, dirRef.Path+"/"+name)
-			return nil
-		},
-		func() string { return name },
-		nil,
+		func(msg string) { warnings = append(warnings, msg) },
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want it to still wrap context.Canceled", err)
@@ -125,33 +102,71 @@ func TestProbeTargetWithAmbiguousCreateWithoutTokenNameNeverRemoves(t *testing.T
 		t.Error("cleanup != nil, want nil: the probe failed, there is no probe to clean up later")
 	}
 	if len(removed) != 0 {
-		t.Fatalf("removal attempts = %v, want none: an unprovable name is not ours to delete", removed)
+		t.Fatalf("removal attempts = %v, want none: an ambiguous create is never removed", removed)
 	}
-	if !strings.Contains(err.Error(), "could not be proven to be ours") {
-		t.Errorf("err = %v, want it to warn about the possibly leftover probe path", err)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "WARNING") || !strings.Contains(warnings[0], "/root/"+name) {
+		t.Fatalf("warnings = %v, want one WARNING naming /root/%s", warnings, name)
 	}
-	if !strings.Contains(err.Error(), "/root/"+name) {
-		t.Errorf("err = %v, want it to name the possibly leftover path /root/%s", err, name)
+	if !strings.Contains(warnings[0], "may have been left behind by an interrupted probe") {
+		t.Errorf("warning = %q, want it to say the probe may have been left behind by an interrupted probe", warnings[0])
+	}
+	if !strings.Contains(warnings[0], "delete it by hand if it is an empty directory with a probe name") {
+		t.Errorf("warning = %q, want it to tell the operator to delete an empty probe-named directory by hand", warnings[0])
 	}
 }
 
-// TestProbeTargetWithDefinitiveCreateFailureDoesNotRemove: NFS4ERR_ACCESS is a
-// real answer that nothing was created, and a name collision is answered by
-// the retry loop, not by a delete. Removing on these paths could delete an
-// object the probe never created — for the collision name, an object that is
-// somebody else's.
-func TestProbeTargetWithDefinitiveCreateFailureDoesNotRemove(t *testing.T) {
+// TestProbeTargetWithAmbiguousCreateUnderFallbackNameWarnsLikeAnyName: the
+// same lost-reply uncertainty under probeName's timestamp-fallback shape.
+// Fallback names behave exactly like token names -- warn, never remove --
+// because neither shape licenses a removal on an unproven create.
+func TestProbeTargetWithAmbiguousCreateUnderFallbackNameWarnsLikeAnyName(t *testing.T) {
+	name := fallbackProbeName()
+	wrapped := fmt.Errorf("nfs41: mkdir %s in /root: %w", name, context.Canceled)
+	var removed []string
+	var warnings []string
+	_, _, cleanup, err := probeTargetWith(
+		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
+		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
+		func(dirRef transport.Ref, name string) error {
+			removed = append(removed, dirRef.Path+"/"+name)
+			return nil
+		},
+		func() string { return name },
+		func(msg string) { warnings = append(warnings, msg) },
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want it to still wrap context.Canceled", err)
+	}
+	if cleanup != nil {
+		t.Error("cleanup != nil, want nil: the probe failed, there is no probe to clean up later")
+	}
+	if len(removed) != 0 {
+		t.Fatalf("removal attempts = %v, want none: nothing licenses a removal here", removed)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "/root/"+name) {
+		t.Fatalf("warnings = %v, want one WARNING naming /root/%s", warnings, name)
+	}
+}
+
+// TestProbeTargetWithDefinitiveCreateFailureDoesNotRemoveOrWarn: NFS4ERR_ACCESS
+// is a real answer that nothing was created, and a name collision is answered
+// by the retry loop, not by a delete. Removing on these paths could delete an
+// object the probe never created -- for the collision name, an object that is
+// somebody else's -- and warning about them would train the operator to
+// ignore warnings that name nothing real.
+func TestProbeTargetWithDefinitiveCreateFailureDoesNotRemoveOrWarn(t *testing.T) {
 	for _, createErr := range []error{
 		&StatusError{Op: "create", Status: NFS4ERR_ACCESS},
 		&StatusError{Op: "create", Status: NFS4ERR_NOTSUPP},
 	} {
 		removed := false
+		var warnings []string
 		_, _, _, err := probeTargetWith(
 			func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 			func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, createErr },
 			func(transport.Ref, string) error { removed = true; return nil },
 			func() string { return "probe" },
-			nil,
+			func(msg string) { warnings = append(warnings, msg) },
 		)
 		if err == nil {
 			t.Fatalf("createErr %v: want a probe failure", createErr)
@@ -159,109 +174,97 @@ func TestProbeTargetWithDefinitiveCreateFailureDoesNotRemove(t *testing.T) {
 		if removed {
 			t.Errorf("createErr %v: a definitive refusal must not trigger a remove", createErr)
 		}
+		if len(warnings) != 0 {
+			t.Errorf("createErr %v: a definitive refusal created nothing, so there is no leftover to warn about: %v", createErr, warnings)
+		}
 	}
 }
 
-// TestProbeTargetWithIndeterminateCreateCleanupFailureWarns: when the
-// best-effort removal of a may-have-landed probe also fails, the error must
-// name the leftover probe for manual deletion and say it failed, while still
-// wrapping the create error and still refusing to fall back to a live object.
-// A NOENT answer is the exception: it proves the name is already gone, which
-// is the desired postcondition, not a warning.
-func TestProbeTargetWithIndeterminateCreateCleanupFailureWarns(t *testing.T) {
-	wrapped := fmt.Errorf("nfs41: mkdir: %w", context.Canceled)
-
-	// Token names both times: this test is about the ambiguous cleanup's
-	// removal FAILING, and a name without the token never reaches a removal.
-	leftoverName := tokenProbeName('b')
-	_, _, _, err := probeTargetWith(
+// TestProbeCleanupToleratesNoSuchEntry: the cleanup func of a proven create
+// targets a directory this run demonstrably created, so its REMOVE is plain.
+// A NOENT answer means it is already gone -- the desired postcondition, not a
+// failure to report.
+func TestProbeCleanupToleratesNoSuchEntry(t *testing.T) {
+	_, _, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
-		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
-		func(transport.Ref, string) error { return errors.New("remove: connection reset") },
-		func() string { return leftoverName },
-		nil,
-	)
-	if err == nil {
-		t.Fatal("want an error")
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "WARNING") {
-		t.Errorf("error = %q, want a WARNING the operator can grep", msg)
-	}
-	if !strings.Contains(msg, "/root/"+leftoverName) {
-		t.Errorf("error = %q, want it to name the leftover probe by full path", msg)
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("error = %q, want it to still wrap the create's context error", msg)
-	}
-
-	// NOENT: already gone, so no warning — just the ordinary fail-closed error.
-	_, _, _, err = probeTargetWith(
-		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
-		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
+		func(dirRef transport.Ref, name string) (transport.Ref, error) {
+			return transport.Ref{Path: dirRef.Path + "/" + name}, nil
+		},
 		func(transport.Ref, string) error { return &StatusError{Op: "remove", Status: NFS4ERR_NOENT} },
-		func() string { return tokenProbeName('c') },
+		func() string { return "probe-noent" },
 		nil,
 	)
-	if err == nil {
-		t.Fatal("want an error")
+	if err != nil {
+		t.Fatalf("probeTargetWith: %v", err)
 	}
-	if strings.Contains(err.Error(), "WARNING") {
-		t.Errorf("NOENT removal must not warn, got %q", err)
+	if cerr := cleanup(); cerr != nil {
+		t.Fatalf("cleanup() = %v, want nil: NOENT answers \"already gone\"", cerr)
 	}
 }
 
-// TestProbeTargetWithConnClosedCreateRemovesProbe covers the other
+// TestProbeTargetWithConnClosedCreateWarnsAndNeverRemoves covers the other
 // indeterminate shape named in the review: the reply was lost because the
-// connection died after the request went out.
-func TestProbeTargetWithConnClosedCreateRemovesProbe(t *testing.T) {
+// connection died after the request went out. Ambiguous like any other lost
+// reply: warn, never remove.
+func TestProbeTargetWithConnClosedCreateWarnsAndNeverRemoves(t *testing.T) {
 	wrapped := fmt.Errorf("nfs41: mkdir: %w", ErrConnClosed)
 	var removed bool
+	var warnings []string
+	name := tokenProbeName('d')
 	_, _, _, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
 		func(transport.Ref, string) error { removed = true; return nil },
-		func() string { return tokenProbeName('d') },
-		nil,
+		func() string { return name },
+		func(msg string) { warnings = append(warnings, msg) },
 	)
 	if !errors.Is(err, ErrConnClosed) {
 		t.Fatalf("err = %v, want it to wrap ErrConnClosed", err)
 	}
-	if !removed {
-		t.Fatal("a lost reply must still attempt a removal of the probe name")
+	if removed {
+		t.Fatal("a lost reply must not attempt a removal: no reply received proves nothing is ours to remove")
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "/root/"+name) {
+		t.Fatalf("warnings = %v, want one WARNING naming /root/%s", warnings, name)
 	}
 }
 
-// TestProbeCreateReplyLostThenCancelledRemovesProbe is the end-to-end version
-// against the fake server. Sequence:
+// TestProbeCreateReplyLostThenCancelledNeverRemovesAndWarns is the end-to-end
+// version against the fake server. Sequence:
 //
 //  1. the client sends the probe CREATE;
 //  2. the fake executes it (the directory exists server-side) and throws the
 //     reply away;
 //  3. the test waits for proof the drop fired, then cancels the view's context;
-//  4. the Call returns with the context error — outcome indeterminate — and the
-//     probe policy must send a REMOVE for that name on a fresh context,
-//     because the run context it just lost would have refused to send anything.
+//  4. the Call returns with the context error -- outcome indeterminate.
 //
-// The assertion that no probe remains is made against the fake's tree, so the
-// REMOVE must have landed with the right name, not merely been attempted.
-func TestProbeCreateReplyLostThenCancelledRemovesProbe(t *testing.T) {
+// The policy must then fail closed WITHOUT sending a REMOVE: whether the
+// directory now at that name is this probe's leftover cannot be proven from
+// a reply that never arrived, so the tree is left exactly as it is and the
+// warning -- to the log and to the typed ProbeWarnings channel -- names the
+// path an operator may have to delete by hand.
+func TestProbeCreateReplyLostThenCancelledNeverRemovesAndWarns(t *testing.T) {
+	var logMu sync.Mutex
+	var logLines []string
+	var warnMu sync.Mutex
+	var probeWarnings []string
 	srv := startFakeServer(t, withMaxFileSize(1<<46), withDropReplyAfter(opCREATE, 1))
 	defer srv.Close()
 
-	cl, ctx, cancel := newBoundTestClient(t, srv, Config{Connections: 1, Export: "/"})
+	cl, ctx, cancel := newBoundTestClient(t, srv, Config{
+		Connections: 1, Export: "/",
+		Log:           func(msg string) { logMu.Lock(); logLines = append(logLines, msg); logMu.Unlock() },
+		ProbeWarnings: func(msg string) { warnMu.Lock(); probeWarnings = append(probeWarnings, msg); warnMu.Unlock() },
+	})
 	view := cl.WithContext(ctx)
 
-	type probeResult struct {
-		err error
-	}
-	done := make(chan probeResult, 1)
+	done := make(chan error, 1)
 	go func() {
 		_, _, cleanup, err := view.ProbeTarget(transport.Ref{})
 		if cleanup != nil {
 			t.Errorf("cleanup != nil despite a failed create")
 		}
-		done <- probeResult{err: err}
+		done <- err
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -273,83 +276,85 @@ func TestProbeCreateReplyLostThenCancelledRemovesProbe(t *testing.T) {
 	}
 	name := probeChildName(srv, "/")
 	if name == "" {
-		t.Fatal("the CREATE landed and was dropped, but the fake tree has no probe child to clean up")
+		t.Fatal("the CREATE landed and was dropped, but the fake tree has no probe child")
 	}
 
 	cancel()
 	select {
-	case res := <-done:
-		if !errors.Is(res.err, context.Canceled) {
-			t.Fatalf("ProbeTarget after a lost-reply cancel = %v, want it to wrap context.Canceled", res.err)
-		}
-		if strings.Contains(res.err.Error(), "WARNING") {
-			t.Errorf("the cleanup was expected to succeed, but the error warns: %v", res.err)
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ProbeTarget after a lost-reply cancel = %v, want it to wrap context.Canceled", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("ProbeTarget never returned after the cancel")
 	}
 
-	deadline = time.Now().Add(5 * time.Second)
-	for probeChildName(srv, "/") != "" {
-		if time.Now().After(deadline) {
-			t.Fatalf("probe %s still in the fake tree: the cleanup REMOVE never landed", name)
-		}
-		time.Sleep(2 * time.Millisecond)
+	if n := srv.CallCount(opREMOVE); n != 0 {
+		t.Errorf("REMOVE count = %d, want 0: an ambiguous create is never removed, not even lookup-then-remove", n)
 	}
-	if n := srv.CallCount(opREMOVE); n != 1 {
-		t.Errorf("REMOVE count = %d, want 1: exactly the cleanup removal", n)
+	if got := probeChildName(srv, "/"); got != name {
+		t.Errorf("tree probe = %q, want the leftover %q untouched (a removed entry would make the warning a lie)", got, name)
+	}
+	// The warning must reach BOTH channels the client offers: the log (which
+	// run routes to stderr, satisfying the CLI's WARNING line) and the typed
+	// probe-warning channel (which run collects into Result for the GUI).
+	want := "may have been left behind by an interrupted probe"
+	logMu.Lock()
+	var sawLog bool
+	for _, l := range logLines {
+		if strings.Contains(l, want) && strings.Contains(l, "/"+name) {
+			sawLog = true
+		}
+	}
+	logMu.Unlock()
+	if !sawLog {
+		t.Errorf("log = %v, want a warning naming /%s", logLines, name)
+	}
+	warnMu.Lock()
+	var sawTyped bool
+	for _, l := range probeWarnings {
+		if strings.Contains(l, want) && strings.Contains(l, "/"+name) {
+			sawTyped = true
+		}
+	}
+	warnMu.Unlock()
+	if !sawTyped {
+		t.Errorf("ProbeWarnings = %v, want the same warning naming /%s", probeWarnings, name)
 	}
 }
 
-// TestProbeCreateCleanupFailureWarnsAgainstFake is the same lost-reply
-// sequence with the REMOVE refused: the returned error must warn, name the
-// leftover probe, and the leftover must indeed still be in the tree — the
-// warning would be dishonest otherwise.
-func TestProbeCreateCleanupFailureWarnsAgainstFake(t *testing.T) {
-	srv := startFakeServer(t, withMaxFileSize(1<<46), withDropReplyAfter(opCREATE, 1))
+// TestProvenCreateCleanupFailureWarnsAgainstFake: the case removal IS licensed
+// for -- a CREATE whose reply was received -- with the cleanup's REMOVE
+// refused. The cleanup func's error must name the leftover probe for manual
+// deletion, and the leftover must indeed still be in the tree; the policy
+// still sends no other REMOVE.
+func TestProvenCreateCleanupFailureWarnsAgainstFake(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
 	defer srv.Close()
 	srv.InjectOnce(opREMOVE, NFS4ERR_ACCESS)
 
-	cl, ctx, cancel := newBoundTestClient(t, srv, Config{Connections: 1, Export: "/"})
-	view := cl.WithContext(ctx)
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/"})
 
-	done := make(chan error, 1)
-	go func() {
-		_, _, _, err := view.ProbeTarget(transport.Ref{})
-		done <- err
-	}()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for srv.ConsumedReplyDrops(opCREATE) < 1 {
-		if time.Now().After(deadline) {
-			t.Fatal("the fake never dropped a CREATE reply")
-		}
-		time.Sleep(2 * time.Millisecond)
+	target, _, cleanup, err := cl.ProbeTarget(transport.Ref{})
+	if err != nil {
+		t.Fatalf("ProbeTarget: %v", err)
 	}
 	name := probeChildName(srv, "/")
 	if name == "" {
-		t.Fatal("expected a probe child before the cancel")
+		t.Fatal("the fake tree has no probe child after a successful create")
 	}
-	cancel()
-
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("ProbeTarget never returned after the cancel")
+	cerr := cleanup()
+	if cerr == nil {
+		t.Fatal("cleanup() = nil, want the refused removal surfaced (PS-01: cleanup failures propagate)")
 	}
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
+	if !strings.Contains(cerr.Error(), target.Path) {
+		t.Errorf("cleanup error = %v, want it to name the leftover %s", cerr, target.Path)
 	}
-	msg := err.Error()
-	if !strings.Contains(msg, "WARNING") || !strings.Contains(msg, "/"+name) {
-		t.Fatalf("err = %q, want a WARNING naming %q", msg, "/"+name)
-	}
-	if n := srv.ConsumedInjections(opREMOVE); n != 1 {
-		t.Errorf("injected REMOVE consumed %d times, want 1: the cleanup never sent a REMOVE", n)
+	if n := srv.CallCount(opREMOVE); n != 1 {
+		t.Errorf("REMOVE count = %d, want 1: the refused cleanup removal, nothing else", n)
 	}
 	if got := probeChildName(srv, "/"); got != name {
-		t.Errorf("leftover probe = %q, want it to still be %q (the refused REMOVE must not have deleted it)", got, name)
+		t.Errorf("tree probe = %q, want the refused probe %q still there", got, name)
 	}
 }
 

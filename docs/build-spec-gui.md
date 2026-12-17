@@ -72,6 +72,13 @@ spec also writes the spec's own ACL to that probe; a `sacl:` spec is not scannab
 incomplete). POSIX specs create no probe. A scan where no spec rule compared any object reports the
 verdict `nothing-compared` with a warning — never a green "all match".
 
+If a reply to a probe create never arrives — a cancelled or interrupted scan can leave one behind —
+the scan cannot prove the directory at that name is its own, so it removes nothing, not even after
+a lookup. The report then carries a warning naming the possible leftover path, under every verdict
+including `cancelled` and `incomplete`, and `last-scan.json` persists it: delete that directory by
+hand if it is an empty directory with a probe name (`.permissionreset-probe-…`). Probe creates
+whose reply was received are still cleaned up automatically.
+
 ## Audit ACEs (SACL)
 
 When either exemplar carries audit (`U`) ACEs, the capture routes them to `sacl:`, exactly as the CLI

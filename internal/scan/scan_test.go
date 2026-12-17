@@ -556,3 +556,75 @@ func TestScanSpecParseFailureReturnsPopulatedReport(t *testing.T) {
 		t.Errorf("timestamps unset on a parse-failure report: %v/%v", rep.StartedAt, rep.FinishedAt)
 	}
 }
+
+// TestProbeWarningsRideEveryVerdictAndPersist pins the report half of the
+// ambiguous-probe contract: when the userspace transport warns that it left
+// a probe directory behind it could not prove was its own, that line must
+// appear in Report.Warnings for EVERY verdict -- the cancelled and incomplete
+// ones are precisely when a lost probe reply happens, and an operator who
+// cancelled or lost a scan still has to be told which path to delete by hand
+// -- and the line must survive the save/load round trip through
+// last-scan.json so the restart view says it too.
+func TestProbeWarningsRideEveryVerdictAndPersist(t *testing.T) {
+	now := time.Now()
+	warn := "WARNING: probe directory /root/.permissionreset-probe-00000000000000000000000000000000 " +
+		"may have been left behind by an interrupted probe; it was not removed because it could not be " +
+		"proven to be ours; delete it by hand if it is an empty directory with a probe name"
+
+	cases := []struct {
+		name      string
+		res       run.Result
+		runErr    error
+		cancelled bool
+		verdict   string
+	}{
+		{"cancelled (run recorded it)", run.Result{Interrupted: true, ProbeWarnings: []string{warn}}, nil, false, VerdictCancelled},
+		{"cancelled (context landed early)", run.Result{ProbeWarnings: []string{warn}}, context.Canceled, true, VerdictCancelled},
+		{"incomplete (unreadable dirs)", run.Result{ReaddirErrors: 1, ProbeWarnings: []string{warn}}, nil, false, VerdictIncomplete},
+		{"incomplete (refused run)", run.Result{ProbeWarnings: []string{warn}}, errors.New("preflight refused"), false, VerdictIncomplete},
+		{"all match", run.Result{MatchCount: 3, ProbeWarnings: []string{warn}}, nil, false, VerdictAllMatch},
+		{"nothing-compared", run.Result{ProbeWarnings: []string{warn}}, nil, false, VerdictNothingCompared},
+	}
+	for _, c := range cases {
+		res := c.res
+		res.ProbeWarnings = []string{warn}
+		r := buildReport(Request{Root: "/root"}, now, now, res, newLineSink(8), newLineSink(8), c.runErr, c.cancelled)
+		if r.Verdict != c.verdict {
+			t.Errorf("%s: verdict = %q, want %q", c.name, r.Verdict, c.verdict)
+		}
+		var saw bool
+		for _, w := range r.Warnings {
+			if w == warn {
+				saw = true
+			}
+		}
+		if !saw {
+			t.Errorf("%s: Warnings = %v, want the probe-leftover line", c.name, r.Warnings)
+		}
+	}
+
+	// The nothing-compared sentence still rides alongside, not instead: the
+	// two producers share one field without crowding each other out.
+	r := buildReport(Request{Root: "/root"}, now, now, run.Result{ProbeWarnings: []string{warn}}, newLineSink(8), newLineSink(8), nil, false)
+	if len(r.Warnings) != 2 || r.Warnings[0] != warn || !strings.Contains(r.Warnings[1], "No objects were compared") {
+		t.Errorf("Warnings = %v, want the probe line then the nothing-compared sentence", r.Warnings)
+	}
+
+	// Save/Load round trip: the persisted report carries the warning so the
+	// restart view renders it in warning style too.
+	dir := t.TempDir()
+	kept := buildReport(Request{Root: "/root"}, now, now, run.Result{Interrupted: true, ProbeWarnings: []string{warn}}, newLineSink(8), newLineSink(8), nil, false)
+	if err := Save(dir, kept); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	back, ok, err := Load(dir)
+	if !ok || err != nil {
+		t.Fatalf("Load: ok=%v err=%v", ok, err)
+	}
+	if len(back.Warnings) != 1 || back.Warnings[0] != warn {
+		t.Errorf("saved Warnings = %v, want [%q]", back.Warnings, warn)
+	}
+	if back.Verdict != VerdictCancelled {
+		t.Errorf("saved verdict = %q, want %q", back.Verdict, VerdictCancelled)
+	}
+}

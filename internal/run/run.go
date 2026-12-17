@@ -532,6 +532,17 @@ type Result struct {
 	HandedOff []string
 	// Evidence is the closed sink's manifest; nil when the run had no sink.
 	Evidence *evidence.Manifest
+	// ProbeWarnings carries the probe-leftover WARNING lines the userspace
+	// transport emitted during this run: one per disposable probe whose
+	// CREATE outcome was ambiguous, naming a path the client may have left
+	// in the tree and did not remove because no received reply proved it
+	// created it. The same lines go to the transport log (stderr); this is
+	// the typed channel for an embedding caller -- internal/scan copies it
+	// into Report.Warnings, so the GUI shows and persists the leftover for
+	// every verdict, the cancelled one a lost probe reply most often
+	// accompanies included. Empty on kernel runs and on userspace runs
+	// whose probes all answered cleanly.
+	ProbeWarnings []string
 }
 
 // maxMismatchSamples bounds the mismatches a validate run keeps to print.
@@ -868,6 +879,28 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		// nothing here can fail the way building one can.
 		tr = cfg.TransportInstance
 	} else {
+		// Probe-leftover warnings are operator-facing like the rest of the
+		// transport's messages -- stderr carries them -- but they also
+		// concern the caller that embedded this run: a scan whose probe
+		// reply was lost must surface the path in its own report, not just
+		// in a terminal the GUI user cannot see. This collector records the
+		// lines the transport hands to nfs41.Config.ProbeWarnings, and the
+		// defer copies them into the returned Result on every exit --
+		// including the returns that abandon a run mid-preflight, which is
+		// exactly when an ambiguous probe happens. Neither --log nor the
+		// evidence carries them; Result is a third channel (#47 holds).
+		var probeWarnMu sync.Mutex
+		var probeWarnings []string
+		recordProbeWarning := func(msg string) {
+			probeWarnMu.Lock()
+			probeWarnings = append(probeWarnings, msg)
+			probeWarnMu.Unlock()
+		}
+		defer func() {
+			probeWarnMu.Lock()
+			result.ProbeWarnings = probeWarnings
+			probeWarnMu.Unlock()
+		}()
 		switch cfg.Transport {
 		case "kernel":
 			tr, err = newKernelTransport(cfg.Root)
@@ -893,6 +926,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 				AllowNonPureServer: cfg.AllowNonPureServer,
 				Auth:               cfg.Auth,
 				Log:                transportLog,
+				ProbeWarnings:      recordProbeWarning,
 			})
 		default:
 			return result, fmt.Errorf("unknown transport %q (want kernel or userspace)", cfg.Transport)

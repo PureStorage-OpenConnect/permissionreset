@@ -137,39 +137,52 @@ cannot reconstruct SMB inheritance metadata lost in translation. The collision-r
 policy itself (`probeTargetWith`) takes injectable `resolveDir`/`mkdir`/`remove`/`newName` funcs so
 it is unit-tested (`probetarget_test.go`) without a live or fake RPC server.
 
-Cleanup is cancel-aware and verification-gated. The cleanup func's REMOVE runs
+Removal is licensed by exactly ONE proof: a CREATE reply the client actually
+received, which hands the caller the cleanup func. That cleanup's REMOVE runs
 on a fresh context bounded by `probeCleanupTimeout` (5s, var) — never the
-cancelled run ctx, never unbounded — and EVERY probe removal (the success-path
-cleanup, the timestamp-fallback path, and the indeterminate path) goes through
-`removeProbeVerified`: LOOKUP the exact name, GETATTR it, and send REMOVE only
-if the entry is `NF4DIR`. Not present → nothing to do (nil, no REMOVE). Present
-but not a directory (regular file, symlink) → remove nothing and WARNING the
-operator naming the path, because this probe's CREATE only ever produces
-directories. The verify-then-REMOVE pair is NOT atomic; that is accepted because
-the name carries 128 random bits from `crypto/rand` no other client can know,
-and a probe CREATE cannot recurse or overwrite — the only way anything else
-occupies that name is EXIST, which never removes.
+cancelled run ctx, never unbounded — and is a PLAIN REMOVE: the received
+reply already proves this client created that empty directory, the name
+carries 128 random bits from `crypto/rand` no third party can target, and
+REMOVE is never recursive. A NOENT answer means "already gone" — the desired
+postcondition, so cleanup reports nil.
+
+Everything else is AMBIGUOUS — a cancel landing after hand-off, a lost reply,
+a connection closed after send, a reply that failed to decode, a retry
+answered `NFS4ERR_EXIST` after an earlier ambiguous attempt — and an ambiguous
+outcome removes NOTHING, not even lookup-then-remove: with no reply in hand
+the client cannot prove whatever now answers to that name is its own, a LOOKUP
+proves occupancy never authorship, and deleting somebody else's directory
+outranks abandoning litter. Each may-have-landed ambiguous create emits
+`possibleLeftoverProbeWarning` through the warn seam — "may have been left
+behind by an interrupted probe; it was not removed because it could not be
+proven to be ours; delete it by hand if it is an empty directory with a probe
+name" — naming the full path. The name's shape (crypto/rand token or
+timestamp fallback) changes nothing here. The warning goes to `Config.Log`
+(stderr, like every transport message, #47) AND to `Config.ProbeWarnings`:
+`internal/run` collects those into `run.Result.ProbeWarnings`, and
+`internal/scan` copies them into `Report.Warnings` for EVERY verdict —
+cancelled and incomplete included, which is when a probe reply is most likely
+to be lost — so the GUI panel and the persisted `last-scan.json` name the
+path (`probecleanup_test.go`, `probenotsent_ambiguous_test.go`).
 
 Indeterminacy is a WHITELIST (`requestMayHaveExecuted`): only `ErrNotSent`,
 `ErrGarbageArgs`, or a decoded not-executed NFS status (`provedNotExecuted` —
 DELAY/GRACE and the other pre-execution refusals) means "definitely did not
 run"; everything else, including a reply that failed to decode or an
-unrecognized error, means MAY HAVE EXECUTED. An indeterminate create under a
-token name triggers the verified removal inside `probeTargetWith` before the
-fail-closed error returns; NOENT there means "already gone" (`isNoSuchEntry`),
-and any other removal failure surfaces as an error whose text names the
-leftover probe path with a WARNING for the operator (`probecleanup_test.go`). A
-definitive refusal (a non-collision not-executed NFS status) never triggers a
-remove — it would delete an object the probe did not create.
+unrecognized error, means MAY HAVE EXECUTED. A provably-never-sent create
+removes nothing AND warns about nothing — the server can hold nothing of
+ours. A definitive refusal (a non-collision not-executed status) likewise
+neither removes nor claims a leftover; an ordinary `EXIST` collision moves to
+a fresh name silently.
 
 `errEarlierAttemptMayHaveExecuted` is STICKY across retries: `retryCall`
 re-attaches it (`annotateAmbiguous`) to every returned error once any attempt
 was ambiguous — including an exit whose own failure is a truthful `ErrNotSent`
-about a later pre-send attempt — and `probeTargetWith` checks the marker BEFORE
-`ErrNotSent` so ambiguity wins. That is what makes "CREATE executed with a
-dropped reply, rebuild succeeded, then a cancel hit while the retry waited for
-a slot" still run the verified removal instead of silently skipping it
-(`probeverify_test.go`).
+about a later pre-send attempt — and `requestMayHaveExecuted` checks the marker
+BEFORE `ErrNotSent`, so ambiguity wins. That is what makes "CREATE executed
+with a dropped reply, rebuild succeeded, then a cancel hit while the retry
+waited for a slot" still emit the leftover warning instead of silently
+skipping it (`probeverify_test.go`). The marker never licenses a removal.
 
 ## GetACLBatch and the 4×GETATTR cap
 
@@ -222,9 +235,11 @@ overrides both. Platform recorded as `PlatformFlashBlade` or `PlatformFlashArray
   generated encoder/decoder. Byte-identical required.
 - `errors_test.go`: disposition classification table.
 - `ops_test.go`: EncodeAttrList/DecodeAttrList round-trip.
-- `probeverify_test.go`: verified probe removal (directory/non-directory/
-  absent), the non-execution whitelist, and the sticky-ambiguity chain from
-  `retryCall` to `probeTargetWith` (seam-level, no scheduler races).
+- `probeverify_test.go`: the proven-create cleanup as a plain REMOVE (no
+  LOOKUP round-trip, NOENT tolerated), the non-execution whitelist, and the
+  sticky-ambiguity chain from `retryCall` to `probeTargetWith` -- which now
+  yields the leftover WARNING and never a removal (seam-level, no scheduler
+  races).
 
 **Live tests** (`*_live_test.go`, gated by env vars):
 - `PERMISSIONRESET_TEST_SERVER`, `PERMISSIONRESET_TEST_EXPORT`, `PERMISSIONRESET_TRAVERSE_DIR`

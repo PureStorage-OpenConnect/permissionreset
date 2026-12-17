@@ -4,7 +4,6 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/bits"
@@ -238,6 +237,17 @@ type Config struct {
 	Auth *AuthSys
 
 	Log func(string)
+
+	// ProbeWarnings, when non-nil, receives the operator-facing WARNING lines
+	// the disposable-probe policy emits for a probe whose CREATE outcome was
+	// ambiguous: each line names a path this client may have left in the tree
+	// and did not remove because it could not prove it created it. The same
+	// lines always go to Log; this is the typed channel an embedding caller
+	// collects alongside the run instead of parsing the log -- internal/run
+	// fills run.Result.ProbeWarnings from it, and internal/scan copies those
+	// into the report the GUI shows and persists. A driver that only shows
+	// stderr leaves it nil.
+	ProbeWarnings func(string)
 }
 
 // poolEntry owns one connection, its own client registration, its session, and
@@ -1498,46 +1508,29 @@ var probeCleanupTimeout = 5 * time.Second
 // tests can supply their own deterministic sequence without touching
 // crypto/rand.
 //
-// The generated name is also the probe's ownership proof, which is why the
-// randomness is load-bearing and not just tidiness: the 16 bytes from
-// crypto/rand (128 bits, far above the 64 this client's cleanup rule requires)
-// make it a practical certainty that no other client could choose this name.
-// Wherever cleanup must act on an ambiguous outcome -- a CREATE whose reply
-// was lost, so the client cannot point to a successful reply -- removing by
-// name is safe because an entry found under a name only this process
-// generated, which the removal path verifies is a directory before sending
-// the REMOVE (see removeProbeVerified), and which no REMOVE can take
-// recursively (the server refuses to remove a non-empty directory), can only
-// be the entry this run created. nameHasProbeToken is how the cleanup path
-// checks for the name proof; the timestamp fallback below carries none, so an
-// ambiguous create under a fallback name is warned about, never removed.
+// The randomness is load-bearing and not just tidiness: the 16 bytes from
+// crypto/rand (128 bits) make it a practical certainty that no other client
+// could choose this name, so a collision -- with a live entry or with a
+// leftover an earlier ambiguous attempt abandoned -- just costs a retry with
+// a fresh name. The token is also what keeps the licensed removal honest:
+// the cleanup REMOVE of a create whose reply was received targets a name no
+// third party could have chosen and moved in under in the meantime. The name
+// licenses nothing on its own, though -- an ambiguous create is never
+// removed whatever its name (see probeTargetWith) -- and the token shape is
+// what lets an operator reading a leftover-probe warning recognize the
+// directory as a probe to delete by hand.
 func probeName() string {
 	var b [16]byte
 	if _, err := cryptorandRead(b[:]); err != nil {
 		// crypto/rand failing is effectively unrecoverable on any real host;
 		// fall back to a timestamp-based name rather than panicking -- a
-		// collision here just costs one extra retry in probeTargetWith. The
-		// fallback name is guessable, so it proves nothing: probeTargetWith
-		// reads that through nameHasProbeToken and will not remove anything
-		// that may have landed under it.
+		// collision here just costs one extra retry in probeTargetWith. A
+		// fallback name behaves exactly like a token name everywhere:
+		// removed on proof of creation, warned about and left alone on
+		// ambiguity.
 		return fmt.Sprintf("%s%d", probeDirPrefix, time.Now().UnixNano())
 	}
 	return fmt.Sprintf("%s%x", probeDirPrefix, b)
-}
-
-// nameHasProbeToken reports whether name carries probeName's full random
-// token: the prefix followed by exactly 32 lowercase hex digits. That shape is
-// probeName's crypto/rand output and nothing else it can produce (the fallback
-// is a decimal timestamp, far shorter than 32 characters), so a name with the
-// token is a name no other client could have chosen -- the proof that licenses
-// removing an entry whose creation is merely ambiguous.
-func nameHasProbeToken(name string) bool {
-	token, ok := strings.CutPrefix(name, probeDirPrefix)
-	if !ok || len(token) != 32 {
-		return false
-	}
-	_, err := hex.DecodeString(token)
-	return err == nil
 }
 
 // possibleLeftoverProbeWarning is the operator-facing line naming a probe path
@@ -1545,7 +1538,7 @@ func nameHasProbeToken(name string) bool {
 // unprovable entry is never deleted -- the alternative to warning is deleting
 // somebody else's directory -- so the decision is handed to the operator.
 func possibleLeftoverProbeWarning(dirPath, name string) string {
-	return fmt.Sprintf("WARNING: probe directory %s/%s may have been left by a lost reply; it was not removed because it could not be proven to be ours; delete it by hand if it is empty and named like a probe", dirPath, name)
+	return fmt.Sprintf("WARNING: probe directory %s/%s may have been left behind by an interrupted probe; it was not removed because it could not be proven to be ours; delete it by hand if it is an empty directory with a probe name", dirPath, name)
 }
 
 // probeTargetWith implements ProbeTarget's policy -- resolve the probe
@@ -1560,20 +1553,23 @@ func possibleLeftoverProbeWarning(dirPath, name string) string {
 //
 // warn, which may be nil, receives operator-facing lines the policy cannot
 // return in an error because the probe continues; the client passes its
-// configured log.
+// configured log plus the typed probe-warning channel (Config.ProbeWarnings).
 //
-// Removal is licensed only by proof of creation, never by suspicion: a
-// successful CREATE reply (the cleanup func), or an ambiguous outcome under a
-// name carrying probeName's random token, which no other client could have
-// chosen. Both paths remove through a seam that verifies before deleting --
-// the client's real seam confirms by LOOKUP+GETATTR that the entry is a
-// directory before sending REMOVE (see removeProbeVerified) -- so the cleanup
-// of a CREATE that was proved to succeed follows the same verified path as
-// the cleanup of one whose reply was lost, including under the timestamp
-// fallback name. An EXIST answers "occupied", not "occupied by us", so it
-// never removes -- the case that once justified removing on EXIST (an
-// ambiguous earlier attempt) is exactly the case where an unrelated client
-// could have claimed the name in between.
+// Removal is licensed by exactly one proof: a CREATE reply this client
+// actually received, which hands the caller the cleanup func. Every other
+// outcome is ambiguous -- a cancel landing after the request was handed to
+// the writer, a lost reply, a connection closed after send, a reply that
+// failed to decode, a retry answering EXIST after an earlier ambiguous
+// attempt -- and an ambiguous outcome removes NOTHING, not even by
+// lookup-then-remove: with no reply in hand the client cannot prove the
+// entry at that name is its own, and a LOOKUP proves occupancy, never
+// authorship. Each ambiguous create that may have landed emits
+// possibleLeftoverProbeWarning through warn, naming the path an operator may
+// have to delete by hand; the timestamp-fallback name is treated exactly
+// like a token name here. An EXIST answers "occupied", not "occupied by us",
+// so it likewise never removes -- the case that once justified removing on
+// EXIST (an ambiguous earlier attempt) is exactly the case where an
+// unrelated client could have claimed the name in between.
 func probeTargetWith(
 	resolveDir func() (transport.Ref, error),
 	mkdir func(dirRef transport.Ref, name string) (transport.Ref, error),
@@ -1593,7 +1589,12 @@ func probeTargetWith(
 		child, err := mkdir(dirRef, name)
 		if err == nil {
 			return child, true, func() error {
-				if err := remove(dirRef, name); err != nil {
+				// The CREATE reply was received: this probe created this
+				// directory, so this plain (never recursive) REMOVE is the
+				// one removal the policy licenses, and it needs no further
+				// proof. NOENT answers "already gone" -- the desired
+				// postcondition, not a failure to report.
+				if err := remove(dirRef, name); err != nil && !isNoSuchEntry(err) {
 					return fmt.Errorf("nfs41: remove disposable probe %s/%s: %w", dirRef.Path, name, err)
 				}
 				return nil
@@ -1623,46 +1624,32 @@ func probeTargetWith(
 		// SMB inheritance metadata lost in translation (PS-01), so a target
 		// this client cannot safely dispose of is not a target at all.
 		//
-		// A create whose outcome is unknown is different from a refusal: the
-		// server may have created the directory and merely lost the reply (the
-		// cancel landing after the CREATE executed is exactly this). Leaving
-		// that directory behind is litter in the tree with no cleanup func to
-		// ever delete it, so attempt a removal before returning — best effort,
-		// on the remove seam's own bounded fresh context, never the caller's,
-		// and only under two proofs at once: the name-token proof (the token
-		// makes an entry at that exact name unarguably ours) and verification
-		// (the client's real remove seam LOOKUPs the name and GETATTRs it and
-		// sends REMOVE only for a NF4DIR — see removeProbeVerified — because
-		// the only thing this probe's CREATE could have left under that name
-		// is a directory). The verify-then-REMOVE pair is not atomic; why that
-		// is acceptable is documented on removeProbeVerified. An error the RPC
-		// layer proved was never sent (ErrNotSent, wrapping the same cancel)
-		// is NOT this case at all, UNLESS an earlier attempt of the same call
-		// is marked ambiguous — see the check below: nothing reached the
-		// server on THIS attempt says nothing about the earlier one.
+		// A create whose outcome is unknown is reported the same way, with
+		// one addition: the server may have created the directory and merely
+		// lost the reply (the cancel landing after the CREATE executed is
+		// exactly this), so the tree may now hold a leftover no cleanup func
+		// will ever reach. That leftover is WARNED about, never removed: no
+		// reply was received, so nothing proves the entry at that name is
+		// this probe's, and lookup-then-remove would act on suspicion rather
+		// than proof -- deleting somebody else's directory is the failure
+		// that outranks abandoning litter. The warning names the path so an
+		// operator can delete it by hand, and it is emitted whatever shape
+		// the name has: a token name proves this run chose the name, not that
+		// the server created what now answers to it.
 		//
-		// The ambiguity marker is checked BEFORE ErrNotSent, and it wins:
-		// retryCall's sticky annotateAmbiguous keeps the marker on every
-		// return after a lost reply, including a later pre-send exit whose own
-		// error carries ErrNotSent (slot wait, backoff, lock wait, a failed
-		// rebuild). An error bearing both must be treated as ambiguous —
-		// honoring the ErrNotSent half here is how a may-have-landed CREATE
-		// used to be silently skipped for cleanup.
-		ambiguous := errors.Is(err, errEarlierAttemptMayHaveExecuted)
-		if landed := ambiguous || createMayHaveLanded(err); landed && nameHasProbeToken(name) {
-			if rmErr := remove(dirRef, name); rmErr != nil && !isNoSuchEntry(rmErr) {
-				return transport.Ref{}, false, nil, fmt.Errorf(
-					"nfs41: create disposable probe in %s: %w; WARNING: the disposable probe %s/%s may exist in the tree and could not be removed (%v): delete it manually. (disposable probing is required; refusing to fall back to a live object)",
-					dirRef.Path, err, dirRef.Path, name, rmErr)
+		// An error the RPC layer proved was never sent (ErrNotSent, wrapping
+		// the same cancel) is NOT this case: nothing reached the server, so
+		// nothing landed and no warning is owed. The one exception is the
+		// sticky ambiguity marker, which requestMayHaveExecuted checks BEFORE
+		// ErrNotSent and which wins: retryCall's annotateAmbiguous keeps the
+		// marker on every return after a lost reply, including a later
+		// pre-send exit whose own error carries ErrNotSent (slot wait,
+		// backoff, lock wait, a failed rebuild). Nothing reached the server
+		// on THIS attempt says nothing about the earlier one.
+		if createMayHaveLanded(err) {
+			if warn != nil {
+				warn(possibleLeftoverProbeWarning(dirRef.Path, name))
 			}
-		} else if landed {
-			// The create may have landed under a name this client cannot
-			// prove it chose -- only probeName's timestamp fallback reaches
-			// here -- so no removal is licensed. Fail closed and say what may
-			// be sitting in the tree.
-			return transport.Ref{}, false, nil, fmt.Errorf(
-				"nfs41: create disposable probe in %s: %w; %s (disposable probing is required; refusing to fall back to a live object)",
-				dirRef.Path, err, possibleLeftoverProbeWarning(dirRef.Path, name))
 		}
 		return transport.Ref{}, false, nil, fmt.Errorf(
 			"nfs41: create disposable probe in %s: %w (disposable probing is required; refusing to fall back to a live object)",
@@ -1680,7 +1667,8 @@ func probeTargetWith(
 // mislabels whatever the blacklist has not met yet -- a reply that failed to
 // decode, a server fault status, an error wrapped by a layer that has not
 // touched this function -- as innocent, and each mislabel is one probe
-// directory abandoned without cleanup, or one stale sequence read as current.
+// directory abandoned without the warning that names it, or one stale
+// sequence read as current.
 // The whitelist of non-execution proofs is short and each entry is a fact the
 // server itself supplied or the RPC layer can see directly:
 //
@@ -1701,8 +1689,10 @@ func probeTargetWith(
 // errEarlierAttemptMayHaveExecuted outranks every non-execution proof below
 // it: the marker says a request THIS call already sent may have executed on
 // the server, and a later attempt's "never sent" proves nothing about the
-// earlier one. probeTargetWith checks the marker before ErrNotSent for the
-// same reason.
+// earlier one. probeTargetWith classifies its create failures through this
+// function, so the marker-before-ErrNotSent ordering lives here: an error
+// bearing both still says ambiguous, which is what keeps the leftover
+// warning from being silently skipped.
 func requestMayHaveExecuted(err error) bool {
 	if errors.Is(err, errEarlierAttemptMayHaveExecuted) {
 		return true
@@ -1760,10 +1750,10 @@ func createMayHaveLanded(err error) bool { return requestMayHaveExecuted(err) }
 // abandoned probe name may hold this probe's own leftover, which is what the
 // operator needs to be told), and the ordering -- the marker is checked
 // BEFORE ErrNotSent, so it cannot be masked on a create failure that also
-// carries one. It does not by itself license a removal -- an EXIST after an
-// ambiguous attempt still only proves occupancy, and a removal that IS
-// licensed still needs probeName's token proof plus the verified
-// directory-check-before-REMOVE (removeProbeVerified).
+// carries one. It never licenses a removal: an ambiguous outcome -- a retry
+// answering EXIST after it, or any may-have-executed failure -- proves
+// occupancy at most, never authorship, and the only REMOVE this probe ever
+// sends is the cleanup of a CREATE whose reply was received.
 var errEarlierAttemptMayHaveExecuted = errors.New("nfs41: an earlier attempt of this request may have executed on the server")
 
 // annotateAmbiguous preserves the ambiguity of a lost reply in the error a
@@ -1781,15 +1771,15 @@ func annotateAmbiguous(err error, mayHaveExecuted bool) error {
 
 // notSentError labels an exit taken at a point where this attempt had written
 // nothing to the wire. Returned bare, the context error underneath reads to
-// requestMayHaveExecuted as "sent, outcome unknown", and a probe cleanup
-// acting on that reading sends a REMOVE for a CREATE the server never saw --
-// targeting, if anything happens to answer to the name, somebody else's
-// entry. So every pre-send exit on the retry path wraps BOTH ErrNotSent and
-// the context error (the same shape Conn.Call's own admission checks use),
-// UNLESS an earlier attempt of this same call already reached the server:
-// then "provably never sent" would be a lie about the call as a whole, and
-// the honest label is the ambiguity marker, which keeps the cleanup path
-// working for the doubt that genuinely exists.
+// requestMayHaveExecuted as "sent, outcome unknown", and a probe policy
+// acting on that reading would warn about a CREATE the server never saw --
+// and any removal decision built on the same reading could target somebody
+// else's entry. So every pre-send exit on the retry path wraps BOTH
+// ErrNotSent and the context error (the same shape Conn.Call's own admission
+// checks use), UNLESS an earlier attempt of this same call already reached
+// the server: then "provably never sent" would be a lie about the call as a
+// whole, and the honest label is the ambiguity marker, which keeps the
+// warning path working for the doubt that genuinely exists.
 //
 // What the label asserts is "no server-side effect on this call", and one
 // caller reaches it with bytes genuinely already on the wire: a backoff
@@ -1842,7 +1832,12 @@ var cryptorandRead = cryptoRandRead
 // any reason other than a name collision, including cancellation, denial, or
 // a path that does not resolve), ProbeTarget fails before any live-object ACL
 // mutation, with an actionable error. It never degrades to probing a real,
-// existing object.
+// existing object. A create whose outcome is ambiguous (a cancel after
+// hand-off, a lost reply, a decode failure) also fails closed, and because
+// no reply proves this client created whatever may now sit at that name, it
+// is never removed: the policy emits a warning naming the possible leftover
+// (Config.Log and, when set, Config.ProbeWarnings) for an operator to delete
+// by hand.
 func (c *Client) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func() error, error) {
 	return c.probeTarget(context.Background(), ref)
 }
@@ -1876,104 +1871,30 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 			return c.mkdir(ctx, dirRef, name, nil, 0o700)
 		},
 		func(dirRef transport.Ref, name string) error {
-			// Fresh and bounded, so a cleanup runs after cancellation still
-			// runs, and still finishes. Verified: no REMOVE leaves this seam
-			// for a probe name without a LOOKUP+GETATTR that proved the entry
-			// is a directory.
+			// Fresh and bounded, so a cleanup run after cancellation still
+			// runs, and still finishes. A plain REMOVE is the right
+			// strength here and simpler than verifying first: the policy
+			// only routes a create whose reply was received to this seam,
+			// so the entry's existence and directory-ness are already
+			// proved by that reply, the name carries 128 random bits no
+			// third party can target, and REMOVE is never recursive.
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), probeCleanupTimeout)
 			defer cancel()
-			return c.removeProbeVerified(cleanupCtx, dirRef, name)
+			return c.remove(cleanupCtx, dirRef, name)
 		},
 		probeName,
 		// The policy's leftovers are warnings the caller's error stream is
-		// too late to carry (the probe continues), so they go to the log.
-		c.cfg.Log,
+		// too late to carry (the probe continues), so they go to the log,
+		// and -- when the caller configured one -- to the typed channel
+		// that carries them into run.Result.ProbeWarnings and from there
+		// into the GUI's report.
+		func(msg string) {
+			c.cfg.Log(msg)
+			if c.cfg.ProbeWarnings != nil {
+				c.cfg.ProbeWarnings(msg)
+			}
+		},
 	)
-}
-
-// removeProbeVerified removes name under dirRef only after LOOKUP+GETATTR
-// proves the entry exists and is a directory. This is the one removal path a
-// probe name ever takes -- both the cleanup func of a CREATE whose reply was
-// received and the ambiguous-outcome cleanup inside probeTargetWith route
-// through it -- because the only thing a probe's CREATE can leave in the tree
-// is a directory: an entry under that exact name that is a regular file or a
-// symlink cannot have been created by this probe (a CREATE into an occupied
-// name answers EXIST and creates nothing).
-//
-// Outcomes: no entry (the desired postcondition, so nil); a directory (REMOVE
-// it -- never recursive, so a directory with children is refused by the
-// server and surfaces as an error the policy turns into a WARNING); a
-// non-directory (remove nothing, warn the operator naming the path, and
-// return an error so the caller says so in its own text).
-//
-// The verify-then-REMOVE pair is NOT atomic: a third party could replace the
-// directory between the LOOKUP and the REMOVE. That is accepted here because
-// of what the name is: probeName's token carries 128 random bits from
-// crypto/rand that no other client can know, so a replacement would have to
-// guess this run's exact throwaway name in the microseconds this window
-// leaves -- and REMOVE itself is never recursive, so the worst a race
-// reaching a replaced entry could still cause is one refused removal, never a
-// recursive delete.
-func (c *Client) removeProbeVerified(ctx context.Context, dirRef transport.Ref, name string) error {
-	fileType, err := c.probeEntryType(ctx, dirRef, name)
-	if err != nil {
-		if isNoSuchEntry(err) {
-			return nil
-		}
-		return fmt.Errorf("nfs41: verify probe entry %s/%s before removal: %w", dirRef.Path, name, err)
-	}
-	if fileType != xdr.NF4DIR {
-		c.cfg.Log(fmt.Sprintf("WARNING: probe path %s/%s exists and is not a directory (NFS type %d); a probe creates only directories, so this entry was not removed because it cannot have been created by this probe; delete it by hand if it is yours",
-			dirRef.Path, name, uint32(fileType)))
-		return fmt.Errorf("nfs41: probe entry %s/%s exists and is not a directory; it was not removed", dirRef.Path, name)
-	}
-	if err := c.remove(ctx, dirRef, name); err != nil {
-		if isNoSuchEntry(err) {
-			// Vanished between the verification and the REMOVE: the desired
-			// postcondition still holds.
-			return nil
-		}
-		return err
-	}
-	return nil
-}
-
-// probeEntryType LOOKUPs name under dirRef and GETATTRs its type in one
-// COMPOUND, returning what the server says the entry is. A LOOKUP answered
-// NFS4ERR_NOENT surfaces as a *StatusError the caller tests with
-// isNoSuchEntry. A reply that omits FATTR4_TYPE is an error, not a guess:
-// removal is licensed by a proved directory, and an attribute the client
-// cannot read proves nothing.
-func (c *Client) probeEntryType(ctx context.Context, dirRef transport.Ref, name string) (xdr.Nfs_ftype4, error) {
-	dirFH, err := c.filehandleForRef(ctx, dirRef)
-	if err != nil {
-		return 0, fmt.Errorf("nfs41: probe entry %s/%s: %w", dirRef.Path, name, err)
-	}
-	entry, err := c.pickEntry()
-	if err != nil {
-		return 0, err
-	}
-	ops := []xdr.Nfs_argop4{OpPutFH(dirFH), OpLookup(name), OpGetAttr(fattr4Type)}
-	label := "probe entry " + dirRef.Path + "/" + name
-	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
-		return c.sessionDo(callCtx, entry, ops)
-	}, nil)
-	if err != nil {
-		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
-	}
-	// results: [SEQUENCE, PUTFH, LOOKUP, GETATTR]
-	if len(results) != 4 {
-		return 0, fmt.Errorf("nfs41: %s returned an unexpected result sequence (%d ops)", label, len(results))
-	}
-	attrs, err := getAttrResult(results[3])
-	if err != nil {
-		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
-	}
-	fileType, err := decodeUint32Attribute(attrs, fattr4Type)
-	if err != nil {
-		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
-	}
-	return xdr.Nfs_ftype4(fileType), nil
 }
 
 // CreateFile creates a regular file in dirRef with its ACL and mode set in one

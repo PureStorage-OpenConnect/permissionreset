@@ -1443,3 +1443,74 @@ func TestStartScanRefusedWhenConnectionChangedBeforeClaim(t *testing.T) {
 		t.Fatal("a scan is active after a refused launch")
 	}
 }
+
+// TestCancelledScanKeepsProbeLeftoverWarning pins the GUI half of the
+// ambiguous-probe contract: a scan whose probe CREATE reply was lost carries
+// a leftover warning (the directory it did not remove because it could not
+// prove was its own). Such a scan is normally cancelled -- that is how the
+// reply gets lost -- and runScan's forced downgrade to "cancelled" must not
+// swallow the warning: both the emitted scan:done event and the saved
+// last-scan.json keep it, so the panel and the restart view name the path an
+// operator must delete by hand. The engine here races the cancel exactly
+// like TestCancelledScanNeverGreenEvenIfEngineRanClean, returning a green
+// verdict plus the warning after ctx is done.
+func TestCancelledScanKeepsProbeLeftoverWarning(t *testing.T) {
+	dir := withScanStateDir(t)
+	origFn := scanFn
+	engineDone := make(chan struct{})
+	const warn = "WARNING: probe directory /share/data/.permissionreset-probe-" +
+		"00000000000000000000000000000000 may have been left behind by an interrupted probe; " +
+		"it was not removed because it could not be proven to be ours; delete it by hand if it " +
+		"is an empty directory with a probe name"
+	scanFn = func(ctx context.Context, req scan.Request, progress func(run.Progress), now func() time.Time) (scan.Report, error) {
+		<-ctx.Done()
+		close(engineDone)
+		return scan.Report{
+			Root:     req.Root,
+			Complete: true,
+			Verdict:  scan.VerdictAllMatch,
+			Warnings: []string{warn},
+		}, nil
+	}
+	t.Cleanup(func() { scanFn = origFn })
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	if err := a.CancelScan(); err != nil {
+		t.Fatalf("CancelScan: %v", err)
+	}
+	<-engineDone
+
+	done := scanDonePayload(t, rt)
+	if done.Report.Verdict != scan.VerdictCancelled {
+		t.Fatalf("emitted verdict = %q, want cancelled", done.Report.Verdict)
+	}
+	var sawEmitted bool
+	for _, w := range done.Report.Warnings {
+		if w == warn {
+			sawEmitted = true
+		}
+	}
+	if !sawEmitted {
+		t.Errorf("emitted Warnings = %v, want the probe-leftover line", done.Report.Warnings)
+	}
+	saved, ok, err := scan.Load(dir)
+	if err != nil || !ok {
+		t.Fatalf("saved report missing: ok=%v err=%v", ok, err)
+	}
+	if saved.Verdict != scan.VerdictCancelled {
+		t.Errorf("saved verdict = %q, want cancelled", saved.Verdict)
+	}
+	var sawSaved bool
+	for _, w := range saved.Warnings {
+		if w == warn {
+			sawSaved = true
+		}
+	}
+	if !sawSaved {
+		t.Errorf("saved Warnings = %v, want the probe-leftover line", saved.Warnings)
+	}
+}

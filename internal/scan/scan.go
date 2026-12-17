@@ -231,10 +231,15 @@ type Report struct {
 	Incomplete []string `json:"incomplete,omitempty"`
 	// Verdict is one of the Verdict* constants.
 	Verdict string `json:"verdict"`
-	// Warnings holds advisory lines the GUI must show in warning style. Today
-	// the only producer is VerdictNothingCompared: a scan that compared
+	// Warnings holds advisory lines the GUI must show in warning style.
+	// Two producers: the probe-leftover warnings the run's userspace
+	// transport recorded (run.Result.ProbeWarnings), which ride with EVERY
+	// verdict -- a cancelled or incomplete scan is exactly when a probe
+	// whose CREATE reply was lost leaves a directory behind, and the
+	// operator must still be told the path -- and the VerdictNothingCompared
+	// sentence, which rides only with that verdict: a scan that compared
 	// nothing is neither green nor a mismatch, and the sentence says so.
-	// Empty for every other verdict.
+	// Empty when neither happened.
 	Warnings []string `json:"warnings,omitempty"`
 
 	// Problems carries up to the first maxProblemLines lines from the run's error
@@ -334,10 +339,16 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		reasons = append(reasons, "the scan stopped before checking the tree: "+runErr.Error())
 	}
 
-	// Warnings ride only with the verdict that produced them, after the
-	// downgrade above so a refused run's report carries its reasons in
-	// Incomplete, not a nothing-compared warning.
+	// The probe-leftover lines ride with EVERY verdict, including the
+	// cancelled and incomplete ones this warning exists for: the transport
+	// could not remove a may-have-landed probe because no reply proved it
+	// ours, so the report is the only place left to say which path an
+	// operator should delete by hand. The nothing-compared sentence, by
+	// contrast, still rides only with the verdict that produced it, attached
+	// after the downgrade above so a refused run's report carries its
+	// reasons in Incomplete instead.
 	var warnings []string
+	warnings = append(warnings, res.ProbeWarnings...)
 	if verdict == VerdictNothingCompared {
 		// The exit-code clause names the command line equivalent so a GUI
 		// operator and a script driver read the same outcome: the CLI's

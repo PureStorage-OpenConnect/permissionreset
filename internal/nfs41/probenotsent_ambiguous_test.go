@@ -33,7 +33,7 @@ import (
 // holds); a create refused before sending must leave that entry untouched.
 func TestProbeTargetWithNotSentCreateNeverRemoves(t *testing.T) {
 	notSent := fmt.Errorf("%w: %w", ErrNotSent, context.Canceled)
-	var removed []string
+	var removed, warnings []string
 	_, _, _, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, notSent },
@@ -42,13 +42,16 @@ func TestProbeTargetWithNotSentCreateNeverRemoves(t *testing.T) {
 			return nil
 		},
 		func() string { return ".permissionreset-probe-preexisting" },
-		nil,
+		func(msg string) { warnings = append(warnings, msg) },
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want it to still wrap the caller's cancellation", err)
 	}
 	if len(removed) != 0 {
 		t.Fatalf("removal attempts = %v, want none: a never-sent CREATE proves the server has nothing of ours under that name", removed)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("warnings = %v, want none: a provably-never-sent CREATE left nothing in the tree to warn about", warnings)
 	}
 }
 
@@ -223,7 +226,7 @@ func TestProbeCreateLostReplyRebuiltRetryAbandonsProbeAndWarns(t *testing.T) {
 	logMu.Lock()
 	var sawLeftoverWarn bool
 	for _, l := range logLines {
-		if strings.Contains(l, "may have been left by a lost reply") && strings.Contains(l, "/"+lost) {
+		if strings.Contains(l, "may have been left behind by an interrupted probe") && strings.Contains(l, "/"+lost) {
 			sawLeftoverWarn = true
 		}
 	}

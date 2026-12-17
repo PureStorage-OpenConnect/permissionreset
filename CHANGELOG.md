@@ -81,17 +81,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state the same tool version wrote before the rename, and the refusal message for a state from a
   different release now says the run must be restarted under a new `state_dir`.
 
-- The userspace transport's disposable probe no longer deletes what it did not create, and no longer
-  abandons what it did. A CREATE the RPC layer proved was never sent (cancel or a dead connection
-  before the record left the writer) can have created nothing, so the probe no longer sends a REMOVE
-  for that name -- which could otherwise delete a pre-existing entry that happened to share the
-  generated name. The opposite shape is fixed too: when a CREATE executes, its reply is lost, and a
-  session rebuild's retry answers `NFS4ERR_EXIST`, that EXIST is the probe's own half-tracked
-  leftover, and the probe now removes it instead of moving to a fresh name and leaving it in the
-  tree with no cleanup to ever reach it. A cancellation landing in the middle of construction also
-  bounds its session cleanup (a few seconds, then a hard connection close) instead of waiting the
-  full RPC timeout on a DESTROY handshake to a server that stopped answering -- which could outlast
-  the GUI's whole cancel drain.
+- The userspace transport's disposable probe reports ambiguous outcomes and never cleans them up
+  automatically. Only a CREATE reply the client actually received licenses the cleanup REMOVE; a
+  CREATE the RPC layer proved was never sent (cancel or a dead connection before the record left
+  the writer) neither removes nor warns. Everything in between -- a cancel landing after hand-off,
+  a lost reply, a connection closed after send, a reply that failed to decode, a retry answered
+  `NFS4ERR_EXIST` after an earlier ambiguous attempt -- now removes nothing, not even
+  lookup-then-remove, because a name this client generated proves nothing about what answers to it
+  now. Each such outcome instead prints a WARNING naming the possible leftover path, to be deleted
+  by hand if it is an empty directory with a probe name; a GUI scan carries the line in its report
+  under every verdict, cancelled and incomplete included, and the saved `last-scan.json` persists
+  it. A cancellation landing in the middle of construction also bounds its session cleanup (a few
+  seconds, then a hard connection close) instead of waiting the full RPC timeout on a DESTROY
+  handshake to a server that stopped answering -- which could outlast the GUI's whole cancel drain.
 
 - A pre-pass fix path keeps "No rule" apart from "Skipped (already correct)". A directory whose
   first listing fails, whose fix is a no-rule skip, and whose retried listing succeeds reached the
