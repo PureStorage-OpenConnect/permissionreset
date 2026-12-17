@@ -1006,7 +1006,14 @@ func (s *Session) do(ctx context.Context, ops []xdr.Nfs_argop4, wantFast bool) (
 	callSize := uint64(len(request)) + uint64(maxRPCCallOverhead)
 	if callSize > uint64(attrs.MaxRequestSize) {
 		table.reclaim(sl)
-		return 0, decodedReply{}, fmt.Errorf("nfs41: session COMPOUND call may be %d bytes; negotiated request maximum is %d", callSize, attrs.MaxRequestSize)
+		// ErrNotSent is load-bearing, not decoration: this refusal is decided
+		// locally, before Conn.Call ever handed bytes to the writer, so the
+		// server provably never saw the request. Without the label the error
+		// reads to requestMayHaveExecuted as "sent, outcome unknown", and the
+		// disposable-probe policy acting on that reading warns the operator
+		// about a probe directory that was never created -- a leftover warning
+		// for litter that cannot exist, on a request this client refused.
+		return 0, decodedReply{}, fmt.Errorf("nfs41: session COMPOUND call may be %d bytes; negotiated request maximum is %d: %w", callSize, attrs.MaxRequestSize, ErrNotSent)
 	}
 
 	reply, err := s.c.Call(ctx, nfsProgram, nfsProgramVersion, nfsProcCompound, request)

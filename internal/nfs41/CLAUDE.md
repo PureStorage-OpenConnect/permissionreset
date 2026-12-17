@@ -138,13 +138,22 @@ policy itself (`probeTargetWith`) takes injectable `resolveDir`/`mkdir`/`remove`
 it is unit-tested (`probetarget_test.go`) without a live or fake RPC server.
 
 Removal is licensed by exactly ONE proof: a CREATE reply the client actually
-received, which hands the caller the cleanup func. That cleanup's REMOVE runs
-on a fresh context bounded by `probeCleanupTimeout` (5s, var) — never the
-cancelled run ctx, never unbounded — and is a PLAIN REMOVE: the received
-reply already proves this client created that empty directory, the name
-carries 128 random bits from `crypto/rand` no third party can target, and
-REMOVE is never recursive. A NOENT answer means "already gone" — the desired
-postcondition, so cleanup reports nil.
+received, which hands the caller the cleanup func. That cleanup runs on a
+fresh context bounded by `probeCleanupTimeout` (5s, var) — never the cancelled
+run ctx, never unbounded — and is a VERIFIED REMOVE (`removeProbeVerified`):
+LOOKUP + GETATTR first, and the REMOVE is sent only when the name resolves to
+`NF4DIR`. The received reply proves what existed when the create was answered
+and nothing about what answers to the name now: another client can rename the
+probe away and plant a file or a symlink in the freed name, and REMOVE has no
+"only if this is still the object I created" form. A name that is gone means
+"already gone" — the desired postcondition, so cleanup reports nil; a name that
+is not a directory is left alone and reported through the warn channel
+(`probePathNotDirectoryWarning`) as well as in the error. The LOOKUP/GETATTR
+and the REMOVE are NOT atomic, which is accepted because the name carries 128
+random bits no third party can target and REMOVE is never recursive: the check
+kills the realistic case (an entry that was already something else) and
+narrows, but cannot close, the rest. Dropping this gate in favour of "the
+reply already proves it" is the regression `probeverify_test.go` pins.
 
 Everything else is AMBIGUOUS — a cancel landing after hand-off, a lost reply,
 a connection closed after send, a reply that failed to decode, a retry
@@ -183,6 +192,25 @@ BEFORE `ErrNotSent`, so ambiguity wins. That is what makes "CREATE executed
 with a dropped reply, rebuild succeeded, then a cancel hit while the retry
 waited for a slot" still emit the leftover warning instead of silently
 skipping it (`probeverify_test.go`). The marker never licenses a removal.
+
+The compound's STATUS is never the whole answer about a CREATE, in either
+direction. `mkdir` requires an `OP_CREATE` result answered `NFS4_OK`
+(`createResultProvesSuccess`) before it calls a create proven, so a reply that
+is complete, decodes and answers `NFS4_OK` overall while leaving that result
+out or answered with an error is reported as unproven — an ambiguous outcome to
+the policy, which warns and removes nothing. The mirror case is a FAILED
+compound that contains a successful CREATE: the trailing GETFH of a mkdir
+refused with `NFS4ERR_RESOURCE` or `NFS4ERR_REP_TOO_BIG` names the compound
+status while the directory is already made, and both of those statuses read as
+proof of non-execution. `retryCall` therefore consults the per-operation
+results (`compoundCreatesLanded`) and sets the sticky marker when a CREATE
+inside the failed compound succeeded, so the retry's `EXIST` warns about the
+path instead of looking like an ordinary collision
+(`probecreateproof_test.go`). A request refused against the negotiated
+`ca_maxrequestsize` is decided before the writer is handed anything, so
+`Session.do` labels it `ErrNotSent` like every other pre-send exit — without
+the label the probe policy calls it ambiguous and warns about a directory that
+was never sent (`sessionrequestsize_test.go`).
 
 ## GetACLBatch and the 4×GETATTR cap
 
@@ -229,17 +257,30 @@ overrides both. Platform recorded as `PlatformFlashBlade` or `PlatformFlashArray
   CREATE_SESSION, SEQUENCE, READDIR, SETATTR, CREATE (NF4DIR), REMOVE, PUTFH,
   LOOKUP, GETATTR, GETFH. Injects faults (DELAY, BADSESSION, TCP reset,
   TOOSMALL, stale FH; `withDropReplyAfter` executes an op then loses its
-  reply — `ConsumedReplyDrops` tells a test when that landed).
+  reply — `ConsumedReplyDrops` tells a test when that landed). Answers a
+  self-contradictory reply on request: `withOmittedResult` runs an op and
+  leaves its result out of an otherwise successful COMPOUND, and
+  `withContradictoryCreateResult` reports a failure inside the CREATE result
+  while the COMPOUND still ends `NFS4_OK`. `ReplaceChild` swaps an entry for
+  another object under the same name, which is how a test models the tree
+  changing under a client between its proven create and its cleanup.
 - `client_test.go` (37 tests): retry, recovery, ReadDir edge cases, Chmod, pool.
 - `fastencode_test.go`, `fastdecode_test.go`: differential tests against
   generated encoder/decoder. Byte-identical required.
 - `errors_test.go`: disposition classification table.
 - `ops_test.go`: EncodeAttrList/DecodeAttrList round-trip.
-- `probeverify_test.go`: the proven-create cleanup as a plain REMOVE (no
-  LOOKUP round-trip, NOENT tolerated), the non-execution whitelist, and the
-  sticky-ambiguity chain from `retryCall` to `probeTargetWith` -- which now
+- `probeverify_test.go`: the proven-create cleanup as LOOKUP+GETATTR then
+  REMOVE (a name that is gone is nil; a name that is no longer a directory is
+  left alone, warned about and removed by nothing), the non-execution whitelist,
+  and the sticky-ambiguity chain from `retryCall` to `probeTargetWith` -- which
   yields the leftover WARNING and never a removal (seam-level, no scheduler
   races).
+- `probecreateproof_test.go`: the create proved from the CREATE result and not
+  from the compound status -- a reply missing that result, a reply whose CREATE
+  contradicts the overall `NFS4_OK`, and a failed compound that really did
+  create the entry before a trailing op was refused.
+- `sessionrequestsize_test.go`: a request refused against the negotiated
+  `ca_maxrequestsize` carries `ErrNotSent`, so it neither warns nor cleans up.
 
 **Live tests** (`*_live_test.go`, gated by env vars):
 - `PERMISSIONRESET_TEST_SERVER`, `PERMISSIONRESET_TEST_EXPORT`, `PERMISSIONRESET_TRAVERSE_DIR`

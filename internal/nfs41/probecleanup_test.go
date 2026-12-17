@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
@@ -292,6 +293,13 @@ func TestProbeCreateReplyLostThenCancelledNeverRemovesAndWarns(t *testing.T) {
 	if n := srv.CallCount(opREMOVE); n != 0 {
 		t.Errorf("REMOVE count = %d, want 0: an ambiguous create is never removed, not even lookup-then-remove", n)
 	}
+	// The zero has to be a zero REMOVE reached without probing the name first:
+	// a LOOKUP here would mean the policy is back to resolving an entry it
+	// cannot prove before deciding what to delete, and only the removal path
+	// resolves names at all.
+	if n := srv.CallCount(uint32(xdr.OP_LOOKUP)); n != 0 {
+		t.Errorf("LOOKUP count = %d, want 0: an ambiguous outcome sends nothing for the name, not even a lookup", n)
+	}
 	if got := probeChildName(srv, "/"); got != name {
 		t.Errorf("tree probe = %q, want the leftover %q untouched (a removed entry would make the warning a lie)", got, name)
 	}
@@ -469,5 +477,55 @@ func TestCloseThroughCancelledViewBoundsDestroyHandshake(t *testing.T) {
 	}
 	if n := srv.ConnectionCount(); n != 1 {
 		t.Errorf("ConnectionCount = %d, want 1: a cancelled close must not dial again", n)
+	}
+}
+
+// TestPossibleLeftoverProbeWarningUnderRootIsOneSlash: the warning's path is the
+// one thing the operator acts on, and a probe whose parent IS the export root
+// has a parent path of "/". Joining the two like mkdir does reads
+// "/.permissionreset-probe-..."; concatenating them reads
+// "//.permissionreset-probe-...", which is not the path ls shows and not a path
+// that pastes into a shell. The root is not an edge case here: probing the
+// export root is what ProbeTarget(transport.Ref{}) does.
+func TestPossibleLeftoverProbeWarningUnderRootIsOneSlash(t *testing.T) {
+	name := tokenProbeName('e')
+	got := possibleLeftoverProbeWarning("/", name)
+	if !strings.Contains(got, "/"+name) {
+		t.Errorf("warning = %q, want it to name /%s", got, name)
+	}
+	if strings.Contains(got, "//"+name) {
+		t.Errorf("warning = %q, want no doubled slash for a probe directly under the export root", got)
+	}
+	// Joining must not cost a real parent its own path either.
+	if got := possibleLeftoverProbeWarning("/data", name); !strings.Contains(got, "/data/"+name) || strings.Contains(got, "//"+name) {
+		t.Errorf("warning = %q, want it to name /data/%s", got, name)
+	}
+}
+
+// TestProbeTargetWithAmbiguousCreateUnderRootWarnsTheJoinedPath is the same
+// line one level up, as the policy emits it: the path in the operator's warning
+// for a probe created in the export root carries one slash, not two.
+func TestProbeTargetWithAmbiguousCreateUnderRootWarnsTheJoinedPath(t *testing.T) {
+	name := tokenProbeName('f')
+	wrapped := fmt.Errorf("nfs41: mkdir %s in /: %w", name, context.Canceled)
+	var warnings []string
+	_, _, _, err := probeTargetWith(
+		func() (transport.Ref, error) { return transport.Ref{Path: "/"}, nil },
+		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
+		func(transport.Ref, string) error {
+			t.Error("the remove seam must not be reached for an ambiguous create")
+			return nil
+		},
+		func() string { return name },
+		func(msg string) { warnings = append(warnings, msg) },
+	)
+	if err == nil {
+		t.Fatal("probeTargetWith = nil, want the fail-closed create error")
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want exactly one", warnings)
+	}
+	if !strings.Contains(warnings[0], "/"+name) || strings.Contains(warnings[0], "//"+name) {
+		t.Errorf("warning = %q, want it to name /%s with no doubled slash", warnings[0], name)
 	}
 }

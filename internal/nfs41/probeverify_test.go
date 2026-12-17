@@ -15,31 +15,35 @@ import (
 // The probe's removal rules are decided by what the client can PROVE, and
 // the two halves of this file pin both sides of that line:
 //
-//   - The cleanup of a CREATE whose reply was received is a PLAIN REMOVE.
-//     An earlier round gated every probe removal (including this one) behind
-//     LOOKUP+GETATTR that re-proved the entry is a directory; that
-//     verification existed to serve the ambiguous-outcome path, and once
-//     ambiguous outcomes stopped removing anything, the gate had no job left:
-//     the received reply already proves this client created the directory,
-//     the name carries 128 random bits no third party can target, and REMOVE
-//     is never recursive. A NOENT answer means the probe is already gone --
-//     the desired postcondition, not a failure to report.
+//   - Removal is licensed by one proof: a CREATE reply this client received.
+//     That reply says this probe created a DIRECTORY, at the moment the create
+//     was answered, and the cleanup therefore still re-resolves the NAME before
+//     deleting: another client can rename the probe away and plant a file or a
+//     symlink at the freed name, and a REMOVE sent on the reply alone would
+//     delete that object -- which this probe never created -- instead. So the
+//     licensed removal is a LOOKUP+GETATTR followed by a REMOVE for a directory
+//     only; a name that resolves to anything else is left alone and reported.
+//     (Dropping that gate in favour of "the reply already proves it" was the
+//     regression this test exists to keep fixed.) A NOENT answer means the
+//     probe is already gone -- the desired postcondition, not a failure to
+//     report.
 //   - An ambiguity marked by retryCall is STICKY: it outranks a later
 //     ErrNotSent on the same call, both where retryCall builds its final
-//     error and where the policy classifies it. What it produces is now a
-//     WARNING naming the possible leftover, never a removal: a may-have-
-//     landed CREATE is exactly the case where the client cannot prove the
-//     entry at that name is its own.
+//     error and where the policy classifies it. What it produces is a
+//     WARNING naming the possible leftover, never a removal and not even a
+//     lookup: a may-have-landed CREATE is exactly the case where the client
+//     cannot prove the entry at that name is its own, so it sends nothing at
+//     all for it.
 //
 // requestMayHaveExecuted is a whitelist of non-execution proofs with a
 // may-have-executed default, so a reply decode failure or an unrecognized
 // error classifies as doubt, not innocence.
 
-// TestProvenCreateCleanupIsPlainRemove: the cleanup func of a create whose
-// reply was received sends exactly one REMOVE under the probe name and no
-// LOOKUP -- no verification round-trip, which the removed LOOKUP+GETATTR
-// gate used to spend on every removal.
-func TestProvenCreateCleanupIsPlainRemove(t *testing.T) {
+// TestProvenCreateCleanupResolvesTheNameThenRemovesTheDirectory: the cleanup of
+// a create whose reply was received is the one removal the policy licenses, and
+// it spends exactly one LOOKUP to make sure the name still answers to the
+// directory that reply created before sending the one REMOVE.
+func TestProvenCreateCleanupResolvesTheNameThenRemovesTheDirectory(t *testing.T) {
 	srv := startFakeServer(t, withMaxFileSize(1<<46))
 	defer srv.Close()
 	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/"})
@@ -58,14 +62,72 @@ func TestProvenCreateCleanupIsPlainRemove(t *testing.T) {
 		t.Fatalf("cleanup: %v", err)
 	}
 
-	if d := srv.CallCount(uint32(xdr.OP_LOOKUP)) - lookupsBefore; d != 0 {
-		t.Errorf("LOOKUP delta = %d, want 0: the proven-create cleanup is a plain REMOVE, not lookup-then-remove", d)
+	if d := srv.CallCount(uint32(xdr.OP_LOOKUP)) - lookupsBefore; d != 1 {
+		t.Errorf("LOOKUP delta = %d, want 1: the cleanup resolves the name once, to prove the entry is still a directory, before removing it", d)
 	}
 	if d := srv.CallCount(opREMOVE) - removesBefore; d != 1 {
 		t.Errorf("REMOVE delta = %d, want 1", d)
 	}
 	if got := probeChildName(srv, "/"); got != "" {
 		t.Errorf("tree still holds probe %q after cleanup", got)
+	}
+}
+
+// TestProvenCreateCleanupSendsNoRemoveForANameThatIsNoLongerADirectory is the
+// regression: between this client's proven CREATE and its cleanup, another
+// client renamed the probe directory away and planted a regular file at the
+// freed name. The CREATE reply proves what existed when the create was
+// answered and nothing about what answers to the name now, so the cleanup must
+// resolve the name, find a non-directory, send NO REMOVE, leave the file alone,
+// and tell the operator what it found -- in the warning channel the run shows,
+// not only in the error it returns.
+func TestProvenCreateCleanupSendsNoRemoveForANameThatIsNoLongerADirectory(t *testing.T) {
+	var logged, typed []string
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	defer srv.Close()
+	cl := newTestClient(t, srv, Config{
+		Connections:   1,
+		Export:        "/",
+		Log:           func(msg string) { logged = append(logged, msg) },
+		ProbeWarnings: func(msg string) { typed = append(typed, msg) },
+	})
+
+	_, _, cleanup, err := cl.ProbeTarget(transport.Ref{})
+	if err != nil {
+		t.Fatalf("ProbeTarget: %v", err)
+	}
+	name := probeChildName(srv, "/")
+	if name == "" {
+		t.Fatal("the fake tree has no probe child after a successful create")
+	}
+	if !srv.ReplaceChild("/", name, fakeEntry{IsDir: false, Size: 7}) {
+		t.Fatal("the fake could not replace the probe child")
+	}
+
+	removesBefore := srv.CallCount(opREMOVE)
+	cerr := cleanup()
+	if cerr == nil {
+		t.Fatal("cleanup = nil, want the refusal surfaced: the name is a file now, not this probe's directory")
+	}
+	if !strings.Contains(cerr.Error(), name) {
+		t.Errorf("cleanup error = %v, want it to name %s", cerr, name)
+	}
+	if d := srv.CallCount(opREMOVE) - removesBefore; d != 0 {
+		t.Errorf("REMOVE delta = %d, want 0: a name that resolves to a file licenses no removal, whatever the create reply proved about it", d)
+	}
+	if got := probeChildName(srv, "/"); got != name {
+		t.Errorf("tree entry at the probe name = %q, want the planted file left untouched at %q", got, name)
+	}
+	for _, got := range [][]string{logged, typed} {
+		var saw bool
+		for _, line := range got {
+			if strings.HasPrefix(line, "WARNING: probe path /"+name) && strings.Contains(line, "is not a directory") {
+				saw = true
+			}
+		}
+		if !saw {
+			t.Errorf("warnings = %v, want a WARNING naming /%s and saying the entry is not a directory", got, name)
+		}
 	}
 }
 

@@ -77,7 +77,11 @@ the scan cannot prove the directory at that name is its own, so it removes nothi
 a lookup. The report then carries a warning naming the possible leftover path, under every verdict
 including `cancelled` and `incomplete`, and `last-scan.json` persists it: delete that directory by
 hand if it is an empty directory with a probe name (`.permissionreset-probe-…`). Probe creates
-whose reply was received are still cleaned up automatically.
+whose reply was received are still cleaned up automatically, and that cleanup first confirms the
+name still resolves to a directory: a probe name that has come to belong to something else is left
+alone and reported the same way. The result banner shows these warnings in its warning style under
+every verdict, `all match` included, so a leftover directory is never read as part of a green
+result.
 
 ## Audit ACEs (SACL)
 

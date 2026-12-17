@@ -601,6 +601,11 @@ a:hover { text-decoration: underline; }
 .verifybanner.is-nothing { background: var(--ep-parchment); border-color: var(--ep-orange); }
 .verifybanner__title { font-size: 12px; font-weight: 700; }
 .verifybanner__body { font-size: 11px; line-height: 1.4; color: var(--ep-ink-2); }
+/* A report's own warning lines -- today a probe directory left in the tree --
+   carry nothing-compared's amber on the line itself, because the banner around
+   them is the verdict's colour and under an all-match verdict that is mint.
+   Plain body text there reads as part of the success. */
+.verifybanner__warn { font-size: 11px; line-height: 1.4; font-weight: 600; color: var(--ep-orange); overflow-wrap: anywhere; }
 
 .specblock {
   display: flex;

@@ -203,6 +203,40 @@ func withSilentSetAttr(attr uint32) fakeOpt {
 	return func(s *fakeServer) { s.silentSetAttrs = append(s.silentSetAttrs, attr) }
 }
 
+// withOmittedResult makes every COMPOUND that runs op successfully leave that
+// operation's result out of its reply array, while still answering the COMPOUND
+// itself NFS4_OK. The operation runs: the server really did it, and then the
+// summary fails to say so.
+//
+// This is a server contradicting itself, which RFC 8881 does not license and
+// real servers do not do, and it is here because that is exactly the reply a
+// client must not be able to misread. A caller that treats "COMPOUND status
+// NFS4_OK" as proof of the operation it asked about accepts a create nothing
+// proved. The probe's mkdir uses this to show that a success reply without the
+// CREATE result in it leaves the create unproven.
+func withOmittedResult(op uint32) fakeOpt {
+	return func(s *fakeServer) {
+		if s.omitResults == nil {
+			s.omitResults = make(map[uint32]bool)
+		}
+		s.omitResults[op] = true
+	}
+}
+
+// withContradictoryCreateResult makes every CREATE the fake performs answer NFS4_OK
+// internally -- the directory is made, the compound carries on, the COMPOUND
+// status ends NFS4_OK -- while the CREATE result itself reports status.
+//
+// This is the shape a client can only survive by reading the operation it asked
+// about rather than the summary: the reply is complete, it decodes, its overall
+// status is success, and the one result that would prove the create says
+// something else. A caller that treats "COMPOUND status NFS4_OK" as a proved
+// create hands out a cleanup licence for an entry no result in the reply claims
+// was created.
+func withContradictoryCreateResult(status uint32) fakeOpt {
+	return func(s *fakeServer) { s.contradictoryCreateStatus = status }
+}
+
 // withImplID makes the fake return an eir_server_impl_id in its EXCHANGE_ID
 // reply. Without it the array is empty, which is what a server that declines
 // to identify itself sends.
@@ -413,6 +447,14 @@ type fakeServer struct {
 	// before the per-entry fattr4 is built, so the reply describes each entry
 	// without them. See OmitReaddirAttrs.
 	omitReaddirAttrs map[uint32]bool
+	// omitResults are operation numbers whose result a COMPOUND leaves out of
+	// its reply array even though the operation ran and succeeded, with the
+	// COMPOUND status still NFS4_OK. See withOmittedResult.
+	omitResults map[uint32]bool
+	// contradictoryCreateStatus is a status written into a SUCCESSFUL CREATE's own
+	// result while the COMPOUND still ends NFS4_OK; zero leaves the reply honest.
+	// See withContradictoryCreateResult.
+	contradictoryCreateStatus uint32
 
 	held     bool
 	inFlight int
@@ -931,6 +973,14 @@ func (s *fakeServer) ConsumedInjections(op uint32) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.consumedInjections[op]
+}
+
+// omitsResult reports whether op's result must be left out of a successful
+// COMPOUND's reply array. See withOmittedResult.
+func (s *fakeServer) omitsResult(op uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.omitResults[op]
 }
 
 // takeReplyDrop reports whether this occurrence of op should have its COMPOUND
@@ -1532,6 +1582,16 @@ func (s *fakeServer) runCompound(body []byte) (res xdr.COMPOUND4res, drop bool, 
 		}
 
 		result, status := s.runOp(opnum, &d, &st)
+		if status == NFS4_OK && s.omitsResult(opnum) {
+			// The operation ran and the server did it; the reply simply does not
+			// say so. Everything after it still executes and the COMPOUND status
+			// still ends NFS4_OK, which is the contradiction the caller has to
+			// survive. See withOmittedResult.
+			if s.takeReplyDrop(opnum) {
+				drop = true
+			}
+			continue
+		}
 		res.Resarray = append(res.Resarray, result)
 		// The drop is taken only for an operation that succeeded, and only
 		// after it ran. That is the whole point of the knob: an injection
@@ -1696,7 +1756,14 @@ func (s *fakeServer) runOp(opnum uint32, d *wireDecoder, st *compoundState) (xdr
 		if !st.haveFH {
 			return errResult(opnum, errNoFilehandle), errNoFilehandle
 		}
-		return s.createDir(st, args)
+		result, status := s.createDir(st, args)
+		if contradict := s.contradictoryCreateStatus; contradict != 0 && status == NFS4_OK {
+			// The create ran, the compound carries on and ends NFS4_OK, and only
+			// the CREATE's own result says otherwise. See
+			// withContradictoryCreateResult.
+			result.Opcreate().Status = xdr.Nfsstat4(contradict)
+		}
+		return result, status
 
 	case uint32(xdr.OP_REMOVE):
 		var args xdr.REMOVE4args
@@ -2425,6 +2492,49 @@ func (s *fakeServer) removeChild(dirFH, name string) uint32 {
 		return NFS4_OK
 	}
 	return NFS4ERR_NOENT
+}
+
+// ReplaceChild swaps the entry named name under the directory dir for entry,
+// keeping the name, and reports whether there was such a child to replace. The
+// replacement's own Name is forced to name, so the caller only describes the new
+// object.
+//
+// This is how a test models the one thing a client cannot see coming and must
+// still survive: another client renaming an entry out from under this one and
+// planting something else at the freed name. The filehandle the first client
+// holds then names the moved object, while the NAME its caller acts on answers to
+// whatever was just planted -- a regular file where a directory was, say. The
+// bookkeeping follows mkdir and removeChild: the parent's child list, the entry's
+// byFH record, and the tree key that makes a directory a directory.
+func (s *fakeServer) ReplaceChild(dir, name string, entry fakeEntry) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, isDir := s.tree[dir]
+	if !isDir {
+		return false
+	}
+	childPath := path.Join(dir, name)
+	for i, e := range entries {
+		if e.Name != name {
+			continue
+		}
+		// Drop what the old entry owned before handing the name over.
+		delete(s.byFH, effectiveFH(childPath, e))
+		if e.IsDir {
+			delete(s.tree, childPath)
+		}
+		entry.Name = name
+		entries[i] = entry
+		s.tree[dir] = entries
+		s.byFH[effectiveFH(childPath, entry)] = fhTarget{path: childPath, entry: entry}
+		if entry.IsDir {
+			if _, ok := s.tree[childPath]; !ok {
+				s.tree[childPath] = nil
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // entryFor returns the tree entry describing fh, and whether fh is a directory.

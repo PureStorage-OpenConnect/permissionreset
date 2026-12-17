@@ -1533,12 +1533,36 @@ func probeName() string {
 	return fmt.Sprintf("%s%x", probeDirPrefix, b)
 }
 
+// probePathOf names a probe entry the way the operator sees it in the tree:
+// path.Join of the parent path and the entry name, which is what mkdir builds
+// the child's Ref.Path from. Concatenating instead is wrong for the parent that
+// matters most -- the export root, whose path is "/" -- because the warning then
+// reads "//.permissionreset-probe-...", which is not how any listing prints that
+// path. Most shells collapse the doubled slash, so the mistake survives contact
+// instead of announcing itself, and the one line the operator is told to act on
+// no longer matches what they find.
+func probePathOf(dirPath, name string) string {
+	return path.Join(dirPath, name)
+}
+
 // possibleLeftoverProbeWarning is the operator-facing line naming a probe path
 // that this client may have left in the tree but cannot prove it created. The
 // unprovable entry is never deleted -- the alternative to warning is deleting
 // somebody else's directory -- so the decision is handed to the operator.
 func possibleLeftoverProbeWarning(dirPath, name string) string {
-	return fmt.Sprintf("WARNING: probe directory %s/%s may have been left behind by an interrupted probe; it was not removed because it could not be proven to be ours; delete it by hand if it is an empty directory with a probe name", dirPath, name)
+	return fmt.Sprintf("WARNING: probe directory %s may have been left behind by an interrupted probe; it was not removed because it could not be proven to be ours; delete it by hand if it is an empty directory with a probe name", probePathOf(dirPath, name))
+}
+
+// probePathNotDirectoryWarning is the operator-facing line for a probe name the
+// cleanup resolved to something that is not a directory. The shape of the
+// warning matches possibleLeftoverProbeWarning's -- name the path, say nothing
+// was deleted, tell the operator to decide -- because both hand an untouched
+// entry back to whoever can tell what it is for. The wording differs on
+// purpose: here the entry is demonstrably NOT this probe's leftover (a probe
+// creates only directories), so the line must not tell the operator to delete
+// what may be another client's live file.
+func probePathNotDirectoryWarning(dirPath, name string, fileType xdr.Nfs_ftype4) string {
+	return fmt.Sprintf("WARNING: probe path %s exists and is not a directory (NFS type %d); this probe creates only directories, so the entry was left alone and is not ours to delete; check what owns it before removing it by hand", probePathOf(dirPath, name), uint32(fileType))
 }
 
 // probeTargetWith implements ProbeTarget's policy -- resolve the probe
@@ -1563,7 +1587,16 @@ func possibleLeftoverProbeWarning(dirPath, name string) string {
 // attempt -- and an ambiguous outcome removes NOTHING, not even by
 // lookup-then-remove: with no reply in hand the client cannot prove the
 // entry at that name is its own, and a LOOKUP proves occupancy, never
-// authorship. Each ambiguous create that may have landed emits
+// authorship.
+//
+// The licensed removal is the cleanup func's call to remove, and it is still a
+// check on the NAME, not a claim about the object: a received CREATE reply
+// proves this client created a directory under that name once, and between
+// then and cleanup another client can rename it away and plant a file or a
+// symlink at the freed name. So the client's real remove seam re-resolves the
+// name and sends REMOVE only for a directory (see removeProbeVerified), which
+// is what keeps the one licensed removal from deleting an object this probe
+// never created. Each ambiguous create that may have landed emits
 // possibleLeftoverProbeWarning through warn, naming the path an operator may
 // have to delete by hand; the timestamp-fallback name is treated exactly
 // like a token name here. An EXIST answers "occupied", not "occupied by us",
@@ -1590,12 +1623,16 @@ func probeTargetWith(
 		if err == nil {
 			return child, true, func() error {
 				// The CREATE reply was received: this probe created this
-				// directory, so this plain (never recursive) REMOVE is the
-				// one removal the policy licenses, and it needs no further
-				// proof. NOENT answers "already gone" -- the desired
-				// postcondition, not a failure to report.
+				// directory, so this is the one removal the policy licenses --
+				// and the only one it ever licenses. The reply proves the
+				// directory existed at the moment the CREATE was answered, not
+				// that it still does at cleanup time, so the remove seam
+				// re-resolves the name and sends its (never recursive) REMOVE
+				// only for a directory; see removeProbeVerified. NOENT answers
+				// "already gone" -- the desired postcondition, not a failure to
+				// report.
 				if err := remove(dirRef, name); err != nil && !isNoSuchEntry(err) {
-					return fmt.Errorf("nfs41: remove disposable probe %s/%s: %w", dirRef.Path, name, err)
+					return fmt.Errorf("nfs41: remove disposable probe %s: %w", probePathOf(dirRef.Path, name), err)
 				}
 				return nil
 			}, nil
@@ -1736,6 +1773,41 @@ func provedNotExecuted(err error) bool {
 // call site, where the effect in doubt is one CREATE.
 func createMayHaveLanded(err error) bool { return requestMayHaveExecuted(err) }
 
+// createResultProvesSuccess reports whether a COMPOUND's per-operation results
+// contain an OP_CREATE the server answered NFS4_OK -- the only answer in the
+// reply that says this request created an entry. A CREATE that is missing
+// entirely, answered with an error, or present as an empty slot proves nothing,
+// and callers must act on the absence rather than on the overall status: a
+// server can answer a whole COMPOUND NFS4_OK while omitting the result that made
+// it worth sending.
+func createResultProvesSuccess(results []xdr.Nfs_resop4) bool {
+	for i := range results {
+		if results[i].Resop != xdr.OP_CREATE {
+			continue
+		}
+		if res := results[i].Opcreate(); res != nil && uint32(res.Status) == NFS4_OK {
+			return true
+		}
+	}
+	return false
+}
+
+// compoundCreatesLanded asks a FAILED COMPOUND's own per-operation results
+// whether a CREATE inside them succeeded. retryCall needs the question because a
+// COMPOUND's overall status is the status of its FIRST failing operation, which
+// says nothing about the operations that ran and succeeded before it. It takes
+// any because retryCall is shared by every result shape this client decodes; a
+// shape that is not a generated result sequence has no operation results to read
+// and answers no, which is the conservative answer -- no results read, no
+// ambiguity claimed.
+func compoundCreatesLanded(results any) bool {
+	gen, ok := results.([]xdr.Nfs_resop4)
+	if !ok {
+		return false
+	}
+	return createResultProvesSuccess(gen)
+}
+
 // errEarlierAttemptMayHaveExecuted marks a retried call whose final answer
 // arrived after an earlier attempt of the same request reached the server and
 // may have executed there before its reply was lost. The final answer --
@@ -1856,6 +1928,19 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 	if err := c.checkOpen(); err != nil {
 		return transport.Ref{}, false, nil, err
 	}
+	// Probe warnings -- both the policy's possible leftovers and the cleanup
+	// seam's refusals -- go to the log, and when the caller configured one, to
+	// the typed channel that carries them into run.Result.ProbeWarnings and
+	// from there into the GUI's report. They cannot all travel in ProbeTarget's
+	// error: a collision that may hold this probe's own leftover moves on to a
+	// fresh name and the probe succeeds, so that warning has no error return to
+	// ride out on.
+	warn := func(msg string) {
+		c.cfg.Log(msg)
+		if c.cfg.ProbeWarnings != nil {
+			c.cfg.ProbeWarnings(msg)
+		}
+	}
 	return probeTargetWith(
 		func() (transport.Ref, error) {
 			if ref.Path == "" {
@@ -1872,29 +1957,109 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 		},
 		func(dirRef transport.Ref, name string) error {
 			// Fresh and bounded, so a cleanup run after cancellation still
-			// runs, and still finishes. A plain REMOVE is the right
-			// strength here and simpler than verifying first: the policy
-			// only routes a create whose reply was received to this seam,
-			// so the entry's existence and directory-ness are already
-			// proved by that reply, the name carries 128 random bits no
-			// third party can target, and REMOVE is never recursive.
+			// runs, and still finishes. Verified: no REMOVE leaves this seam
+			// without a LOOKUP+GETATTR that resolved the name to a directory,
+			// because the CREATE reply the policy used to license this call
+			// proves what existed when the create was answered, not what
+			// answers to the name now (see removeProbeVerified).
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), probeCleanupTimeout)
 			defer cancel()
-			return c.remove(cleanupCtx, dirRef, name)
+			return c.removeProbeVerified(cleanupCtx, dirRef, name, warn)
 		},
 		probeName,
-		// The policy's leftovers are warnings the caller's error stream is
-		// too late to carry (the probe continues), so they go to the log,
-		// and -- when the caller configured one -- to the typed channel
-		// that carries them into run.Result.ProbeWarnings and from there
-		// into the GUI's report.
-		func(msg string) {
-			c.cfg.Log(msg)
-			if c.cfg.ProbeWarnings != nil {
-				c.cfg.ProbeWarnings(msg)
-			}
-		},
+		warn,
 	)
+}
+
+// removeProbeVerified removes name under dirRef, and only after LOOKUP+GETATTR
+// resolves the name to a directory. This is the one removal path a probe name
+// ever takes, and it exists for the gap a received CREATE reply leaves open: the
+// reply proves this client created a directory under that name at the moment it
+// was answered, and nothing more. Between that reply and the cleanup, another
+// client can rename the directory away and plant a file or a symlink at the
+// freed name -- names are not owned, and NFS offers no "remove only if this is
+// still the object I created" -- so a REMOVE sent on the reply alone could
+// delete an object this probe never created. Re-resolving the name first is what
+// keeps the licensed removal to its license.
+//
+// Outcomes: no entry (the desired postcondition, so nil); a directory (REMOVE it
+// -- never recursive, so a directory that has been refilled is refused by the
+// server and surfaces as an error the caller reports); a non-directory (send
+// nothing, warn the operator naming the path through warn, and return an error
+// so the caller says so in its own text too).
+//
+// The verify-then-REMOVE pair is NOT atomic: a third party could replace the
+// directory between the LOOKUP+GETATTR and the REMOVE, and nothing here prevents
+// that. It is accepted because of what the name is and what REMOVE is. The name
+// carries 128 random bits from crypto/rand that no other client can know, so a
+// replacement inside that window has to guess this run's exact throwaway name;
+// and REMOVE is never recursive, so even a race this client loses costs one
+// entry rather than a subtree. The check removes the realistic case -- an entry
+// that was already something else by the time cleanup ran, which is what the
+// rename-away-and-replant leaves behind -- and narrows, but does not close, the
+// rest. warn may be nil, which drops the operator-facing line and keeps the
+// error.
+func (c *Client) removeProbeVerified(ctx context.Context, dirRef transport.Ref, name string, warn func(string)) error {
+	fileType, err := c.probeEntryType(ctx, dirRef, name)
+	if err != nil {
+		if isNoSuchEntry(err) {
+			return nil
+		}
+		return fmt.Errorf("nfs41: verify probe entry %s before removal: %w", probePathOf(dirRef.Path, name), err)
+	}
+	if fileType != xdr.NF4DIR {
+		if warn != nil {
+			warn(probePathNotDirectoryWarning(dirRef.Path, name, fileType))
+		}
+		return fmt.Errorf("nfs41: probe entry %s exists and is not a directory (NFS type %d), so it was not removed", probePathOf(dirRef.Path, name), uint32(fileType))
+	}
+	if err := c.remove(ctx, dirRef, name); err != nil {
+		if isNoSuchEntry(err) {
+			// Vanished between the verification and the REMOVE: the desired
+			// postcondition still holds.
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// probeEntryType LOOKUPs name under dirRef and GETATTRs its type in one
+// COMPOUND, returning what the server says the entry is. A LOOKUP answered
+// NFS4ERR_NOENT surfaces as a *StatusError the caller tests with
+// isNoSuchEntry. A reply that omits FATTR4_TYPE is an error, not a guess:
+// removal is licensed by a proved directory, and an attribute the client
+// cannot read proves nothing.
+func (c *Client) probeEntryType(ctx context.Context, dirRef transport.Ref, name string) (xdr.Nfs_ftype4, error) {
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
+	if err != nil {
+		return 0, fmt.Errorf("nfs41: probe entry %s: %w", probePathOf(dirRef.Path, name), err)
+	}
+	entry, err := c.pickEntry()
+	if err != nil {
+		return 0, err
+	}
+	ops := []xdr.Nfs_argop4{OpPutFH(dirFH), OpLookup(name), OpGetAttr(fattr4Type)}
+	label := "probe entry " + probePathOf(dirRef.Path, name)
+	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		return c.sessionDo(callCtx, entry, ops)
+	}, nil)
+	if err != nil {
+		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	// results: [SEQUENCE, PUTFH, LOOKUP, GETATTR]
+	if len(results) != 4 {
+		return 0, fmt.Errorf("nfs41: %s returned an unexpected result sequence (%d ops)", label, len(results))
+	}
+	attrs, err := getAttrResult(results[3])
+	if err != nil {
+		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	fileType, err := decodeUint32Attribute(attrs, fattr4Type)
+	if err != nil {
+		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	return xdr.Nfs_ftype4(fileType), nil
 }
 
 // CreateFile creates a regular file in dirRef with its ACL and mode set in one
@@ -2001,6 +2166,18 @@ func (c *Client) mkdir(ctx context.Context, dirRef transport.Ref, name string, a
 	// results: [SEQUENCE, PUTFH, CREATE, GETFH]
 	if len(results) < 4 {
 		return transport.Ref{}, fmt.Errorf("nfs41: %s in %s: short result (%d ops)", label, dirRef.Path, len(results))
+	}
+	// The CREATE result is the only thing in this reply that says a directory
+	// was created. A reply that decodes cleanly, answers NFS4_OK overall and
+	// still hands back a usable filehandle without one is a server that did not
+	// answer the question asked, and treating it as a proven create would hand a
+	// caller a cleanup license for an entry nothing proved exists. So the create
+	// is reported as what it is: an outcome the client cannot account for. The
+	// error carries no proof of non-execution, which is exactly how
+	// requestMayHaveExecuted comes to call it ambiguous -- the name may already
+	// be occupied in the tree -- so the probe policy warns and removes nothing.
+	if !createResultProvesSuccess(results) {
+		return transport.Ref{}, fmt.Errorf("nfs41: %s in %s: the reply carries no successful CREATE result, so the create is unproven: it may or may not have happened on the server", label, dirRef.Path)
 	}
 	fh := append([]byte(nil), results[3].Opgetfh().Resok4().Object...)
 	childPath := path.Join(dirRef.Path, name)
@@ -2585,6 +2762,21 @@ func retryCall[T any](
 			}
 		} else {
 			lastErr = &StatusError{Op: label, Status: status}
+			// A compound that failed overall may still hold a CREATE the server
+			// executed: the trailing GETFH of a mkdir can be refused with
+			// NFS4ERR_RESOURCE or NFS4ERR_REP_TOO_BIG after the directory was
+			// already made, and the compound status names the operation that
+			// failed, not the create that succeeded in front of it. Both of
+			// those statuses
+			// are refusals, so the status alone reads as "definitely not
+			// executed": a later attempt answering EXIST would then look like an
+			// ordinary name collision and the entry this call really did create
+			// would be abandoned without a word. The per-operation results
+			// settle it, and the doubt they show is sticky for the rest of this
+			// call exactly like a lost reply is.
+			if compoundCreatesLanded(results) {
+				mayHaveExecuted = true
+			}
 		}
 
 		// A transport error on a context the CALLER has cancelled is that

@@ -1,5 +1,6 @@
 import { api, isMock, onSessionLost, onBusy, onScanProgress, onScanDone } from './api.js';
 import { scanEventIsCurrent, cancelReplyIsCurrent, launchReplyIsCurrent } from './scanid.mjs';
+import { reportBannerLines } from './reportlines.mjs';
 
 // ---------------------------------------------------------------------
 // State
@@ -1318,11 +1319,12 @@ function renderScanDone(d, fromRestart) {
   if (rep.finishedAt && String(rep.finishedAt).indexOf('0001-01-01') !== 0) {
     bannerBody.push('finished ' + new Date(rep.finishedAt).toLocaleString());
   }
+  // The header line stays plain; everything the report itself adds carries the
+  // style reportBannerLines decided, so a warning is a warning under a green
+  // verdict too.
   const lines = [];
-  if (bannerBody.length) lines.push(bannerBody.join(' · '));
-  (rep.warnings || []).forEach((r) => lines.push(r));
-  (rep.incomplete || []).forEach((r) => lines.push(r));
-  if (d.error) lines.push(String(d.error));
+  if (bannerBody.length) lines.push({ text: bannerBody.join(' · '), warn: false });
+  reportBannerLines(rep, d.error).forEach((l) => lines.push(l));
 
   // A report from a different connection is shown in the neutral banner even
   // when its verdict passed: success styling would vouch for a tree the
@@ -1339,7 +1341,7 @@ function renderScanDone(d, fromRestart) {
       icon(v.iconName, 16),
       el('span', { style: 'display:flex;flex-direction:column;gap:2px' }, [
         el('span', { class: 'verifybanner__title' }, [v.title]),
-      ].concat(lines.map((t) => el('span', { class: 'verifybanner__body' }, [t])))),
+      ].concat(lines.map((l) => el('span', { class: l.warn ? 'verifybanner__warn' : 'verifybanner__body' }, [l.text])))),
     ])
   );
   if (otherConn) {

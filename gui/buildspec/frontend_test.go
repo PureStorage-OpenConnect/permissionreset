@@ -29,7 +29,7 @@ func TestFrontendScanIDGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"app.js", "api.js", "scanid.mjs"} {
+	for _, f := range []string{"app.js", "api.js", "scanid.mjs", "reportlines.mjs"} {
 		out, err := exec.Command(node, "--check", filepath.Join(frontend, f)).CombinedOutput()
 		if err != nil {
 			t.Fatalf("node --check %s: %v\n%s", f, err, out)
