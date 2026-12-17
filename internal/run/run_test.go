@@ -1766,6 +1766,18 @@ func validateTreeWithUnreadable(t *testing.T, breakSub bool) (Result, error, str
 	if err := os.WriteFile(filepath.Join(root, "top.txt"), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// The creation modes above are masked by the process umask; set the modes
+	// explicitly so every readable object matches the spec under any umask.
+	for _, d := range []string{root, sub, nested} {
+		if err := os.Chmod(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(nested, "hidden.txt"), filepath.Join(root, "top.txt")} {
+		if err := os.Chmod(f, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if breakSub {
 		if err := os.Chmod(sub, 0000); err != nil {
 			t.Fatal(err)

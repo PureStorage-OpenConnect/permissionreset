@@ -306,7 +306,7 @@ func recordAttempt(a *Attempt, job Job, res run.Result, code int, err error) {
 	}
 	a.Interrupted = res.Interrupted
 	a.EnumerationComplete = res.WalkErrors == 0 && res.ReaddirErrors == 0 && !res.Interrupted &&
-		res.DuplicateCompletions == 0 && !res.EvidenceStopped
+		res.DuplicateCompletions == 0 && !res.EvidenceStopped && !(res.IsValidate && res.DirFixErrors > 0)
 	a.HandedOff = res.HandedOff
 	if !a.EnumerationComplete {
 		a.Reasons = append(a.Reasons, "enumeration incomplete")
