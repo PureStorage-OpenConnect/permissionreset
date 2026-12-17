@@ -1,4 +1,5 @@
 import { api, isMock, onSessionLost, onBusy, onScanProgress, onScanDone } from './api.js';
+import { scanEventIsCurrent, cancelReplyIsCurrent } from './scanid.mjs';
 
 // ---------------------------------------------------------------------
 // State
@@ -40,6 +41,11 @@ const state = {
   scan: {
     running: false,
     cancelling: false,
+    // id: the scan the backend launched (StartScan's return), null while none
+    // is tracked. Scan events and settled CancelScan replies are compared
+    // against it so a late reply for an old scan cannot move a new scan's
+    // state (see scanid.mjs).
+    id: null,
     live: null, // {enumerated, excluded, symlinks, errors, elapsedMs} while walking
     done: null, // {report, error, saveError} from scan:done or LastScan
     fromRestart: false, // done came from the persisted report, not this session
@@ -243,6 +249,10 @@ async function doDisconnect() {
   // (verdict "cancelled") will land and fill in the report.
   state.scan.running = false;
   state.scan.cancelling = false;
+  // Drop the tracked id: the backend cancels a running scan on Disconnect,
+  // and with no scan tracked its scan:done event (verdict "cancelled") is
+  // still accepted and fills in the report.
+  state.scan.id = null;
   state.scan.live = null;
   render(state);
 }
@@ -404,14 +414,16 @@ async function doStartScan() {
       .filter((x) => !!x),
   };
   state.scan.running = true;
-  state.scan.cancelling = false;
+  state.scan.cancelling = false; // a new scan always gets a live Cancel button
+  state.scan.id = null;          // the launch reply fills this in
   state.scan.error = '';
   state.scan.live = null;
   state.scan.done = null;
   state.scan.fromRestart = false;
   render(state);
   try {
-    await api.startScan(req);
+    const res = await api.startScan(req);
+    state.scan.id = res && res.id !== undefined && res.id !== null ? res.id : null;
     // Launched: this scan's events now own the panel, and a startup LastScan
     // fetch still in flight is stale from here on.
     scanGeneration++;
@@ -426,11 +438,22 @@ async function doStartScan() {
 }
 
 async function doCancelScan() {
+  // Flip to cancelling on the click, not on the reply: CancelScan drains the
+  // scan on the backend (up to its full 30s timeout) before it resolves, and
+  // a button that stayed live meanwhile only invites second clicks. The
+  // settled reply may move the state only while the UI still tracks the scan
+  // id captured here -- never a scan started since.
+  const idAtClick = state.scan.id;
+  state.scan.cancelling = true;
+  render(state);
   try {
     await api.cancelScan();
-    state.scan.cancelling = true;
+    // Drained: the cancelled scan:done event is emitted before (or delivered
+    // beside) this reply, and it clears cancelling for its own id.
   } catch (e) {
-    // A cancel racing the scan's own finish is not an error worth surfacing.
+    // A cancel racing the scan's own finish is not an error worth surfacing;
+    // re-enable the button, but only for the scan this click belonged to.
+    if (cancelReplyIsCurrent(idAtClick, state.scan.id)) state.scan.cancelling = false;
   }
   render(state);
 }
@@ -526,17 +549,20 @@ onBusy((phase) => {
 });
 
 onScanProgress((p) => {
+  if (!scanEventIsCurrent(state.scan.id, p && p.id)) return; // an older scan's tick
   state.scan.live = p;
   if (!state.scan.running) state.scan.running = true;
   render(state);
 });
 
 onScanDone((d) => {
+  if (!scanEventIsCurrent(state.scan.id, d && d.id)) return; // an older scan's verdict
   // A finished scan ends any pending startup LastScan's claim on the panel,
   // including one whose response races this event from behind.
   scanGeneration++;
   state.scan.running = false;
   state.scan.cancelling = false;
+  state.scan.id = null; // this scan is over; a late reply for it changes nothing
   state.scan.live = null;
   state.scan.done = d || null;
   state.scan.fromRestart = false;

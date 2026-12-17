@@ -80,16 +80,26 @@ type ScanRequest struct {
 	Excludes []string `json:"excludes"`
 }
 
+// ScanStartResult is StartScan's success payload: the id of the scan just
+// launched. The same id rides every scan:progress / scan:done event this scan
+// emits, so the frontend can ignore a late CancelScan reply or event that
+// belongs to a scan it no longer tracks.
+type ScanStartResult struct {
+	ID uint64 `json:"id"`
+}
+
 // ScanProgress mirrors what the engine's run.Progress reports while it walks.
 // stats.Snapshot counts only what a validate pass actually accrues: match and
 // mismatch totals live in the Report, so they arrive with the Report, not here.
-// Labels on the frontend must not claim more than these fields carry.
+// Labels on the frontend must not claim more than these fields carry. ID is
+// the launching scan's id (see ScanStartResult).
 type ScanProgress struct {
-	Enumerated int64 `json:"enumerated"`
-	Excluded   int64 `json:"excluded"`
-	Symlinks   int64 `json:"symlinks"`
-	Errors     int64 `json:"errors"`
-	ElapsedMs  int64 `json:"elapsedMs"`
+	ID         uint64 `json:"id"`
+	Enumerated int64  `json:"enumerated"`
+	Excluded   int64  `json:"excluded"`
+	Symlinks   int64  `json:"symlinks"`
+	Errors     int64  `json:"errors"`
+	ElapsedMs  int64  `json:"elapsedMs"`
 }
 
 // ScanDone is the scan:done event payload. Report is always present. Error
@@ -97,8 +107,9 @@ type ScanProgress struct {
 // failed to parse, a preflight refusal); "" when the Report itself is the
 // whole story (clean, mismatches, incomplete, cancelled). SaveError records a
 // failure to persist the Report -- the scan still completed, only the restart
-// view is lost.
+// view is lost. ID is the launching scan's id (see ScanStartResult).
 type ScanDone struct {
+	ID        uint64       `json:"id"`
 	Report    *scan.Report `json:"report"`
 	Error     string       `json:"error,omitempty"`
 	SaveError string       `json:"saveError,omitempty"`
@@ -147,39 +158,41 @@ var errScanFinishing = errors.New("scan is already finishing")
 const cancelDowngradeReason = "the scan was cancelled before its result was reported"
 
 // StartScan launches one read-only Scan in the background and returns
-// immediately; results arrive as scan:progress / scan:done events and are
-// persisted for the next launch via LastScan. It requires a connected
-// userspace session (the kernel transport has no server endpoint to hand the
-// engine) and a spec. The session's server/export/auth identify the endpoint
-// the scan reads with; a fresh transport is built for this scan and closed by
-// the engine when it returns. a.mu is never held across the scan.
-func (a *App) StartScan(req ScanRequest) error {
+// immediately with the new scan's id; results arrive as scan:progress /
+// scan:done events carrying that id and are persisted for the next launch via
+// LastScan. It requires a connected userspace session (the kernel transport
+// has no server endpoint to hand the engine) and a spec. The session's
+// server/export/auth identify the endpoint the scan reads with; a fresh
+// transport is built for this scan and closed by the engine when it returns.
+// a.mu is never held across the scan, nor across any call into the session.
+func (a *App) StartScan(req ScanRequest) (ScanStartResult, error) {
 	a.mu.Lock()
 	s := a.sess
 	ctx := a.ctx
 	gen := a.connGen.Load()
-	var sessionRoot string
-	if s != nil {
-		sessionRoot = s.Root()
-		server, export, auth := a.connServer, a.connExport, a.connAuth
-		a.mu.Unlock()
-		if s.Transport() != session.Userspace {
-			return errors.New("scan needs the userspace transport: the kernel transport has no server endpoint for a background scan")
-		}
-		return a.launchScan(ctx, gen, req, sessionRoot, server, export, auth)
-	}
+	server, export, auth := a.connServer, a.connExport, a.connAuth
 	a.mu.Unlock()
-	return errNoSession
+	if s == nil {
+		return ScanStartResult{}, errNoSession
+	}
+	// Root() and Transport() take the session's own lock, so they run with no
+	// App lock held; a session parked on RPC retries must not block this
+	// binding behind it. If the connection moves while we are unlocked,
+	// launchScan's generation re-check under scanMu refuses the launch.
+	if s.Transport() != session.Userspace {
+		return ScanStartResult{}, errors.New("scan needs the userspace transport: the kernel transport has no server endpoint for a background scan")
+	}
+	return a.launchScan(ctx, gen, req, s.Root(), server, export, auth)
 }
 
 // launchScan is StartScan's second half: argument checks and the claim. The
 // claim goes into the scan state machine under scanMu; once scanCancel is set,
 // CancelScan can pull the brake, so the goroutine starts with the bookkeeping
-// already consistent.
-func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessionRoot, server, export string, auth *nfs41.AuthSys) error {
+// already consistent. A successful claim assigns the scan its id.
+func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessionRoot, server, export string, auth *nfs41.AuthSys) (ScanStartResult, error) {
 	yamlText := strings.TrimSpace(req.SpecYAML)
 	if yamlText == "" {
-		return errors.New("scan needs a spec: capture one in this window or load a spec file")
+		return ScanStartResult{}, errors.New("scan needs a spec: capture one in this window or load a spec file")
 	}
 	root := strings.TrimSpace(req.Root)
 	if root == "" {
@@ -208,31 +221,34 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessi
 	if a.scanPhase != scanIdle {
 		a.scanMu.Unlock()
 		cancel()
-		return errScanRunning
+		return ScanStartResult{}, errScanRunning
 	}
 	if a.connGen.Load() != gen {
 		a.scanMu.Unlock()
 		cancel()
-		return errors.New("the connection changed while the scan was starting; connect again and retry")
+		return ScanStartResult{}, errors.New("the connection changed while the scan was starting; connect again and retry")
 	}
+	a.scanSeq++
+	id := a.scanSeq
 	a.scanCancelRequested = false
 	a.scanPhase = scanRunning
 	a.scanCancel = cancel
 	a.scanDone = make(chan struct{})
 	a.scanMu.Unlock()
 
-	go a.runScan(scanCtx, cancel, sreq)
-	return nil
+	go a.runScan(scanCtx, cancel, sreq, id)
+	return ScanStartResult{ID: id}, nil
 }
 
 // runScan drives the engine to completion, persists the Report, and emits
 // scan:done. It runs on its own goroutine and takes no App lock across any
 // work: scanMu only for phase transitions, and emits need only emitMu.
-func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request) {
+func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request, id uint64) {
 	defer cancel()
 
 	progress := func(p run.Progress) {
 		payload := ScanProgress{
+			ID:         id,
 			Enumerated: p.Stats.Enumerated,
 			Excluded:   p.Stats.Excluded,
 			Symlinks:   p.Stats.Symlinks,
@@ -271,7 +287,7 @@ func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.
 		saveErr = err.Error()
 	}
 
-	a.emit("scan:done", ScanDone{Report: &report, Error: errText, SaveError: saveErr})
+	a.emit("scan:done", ScanDone{ID: id, Report: &report, Error: errText, SaveError: saveErr})
 
 	// Release the one-scan-at-a-time claim only now, after the report is
 	// saved and emitted: CancelScan/Disconnect drain on scanDone and a second

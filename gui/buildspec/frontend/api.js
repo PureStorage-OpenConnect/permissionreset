@@ -226,8 +226,11 @@ function mockApi() {
 
   // --- scan mock: a fake walk with timed progress ticks, cancellable, and a
   // last-report store so lastScan() has something to return after a "restart".
-  let mockScan = null; // {root, n, total, timer, startedAt, running}
+  // Ids mirror the backend: StartScan resolves with {id}, and every progress
+  // and done payload carries the launching scan's id.
+  let mockScan = null; // {id, root, n, total, timer, startedAt, running}
   let lastScanReport = null;
+  let mockScanSeq = 0;
 
   function mockFinish(verdict) {
     const sc = mockScan;
@@ -270,7 +273,7 @@ function mockApi() {
       };
     }
     lastScanReport = report;
-    fireScanDone({ report, error: '', saveError: '' });
+    fireScanDone({ id: sc.id, report, error: '', saveError: '' });
   }
 
   function mockScanTick() {
@@ -282,6 +285,7 @@ function mockApi() {
       return;
     }
     fireScanProgress({
+      id: sc.id,
       enumerated: sc.n,
       excluded: Math.floor(sc.n / 42),
       symlinks: Math.floor(sc.n / 140),
@@ -374,9 +378,9 @@ function mockApi() {
       if (!session) return Promise.reject(new Error('no active session; connect first'));
       if (mockScan && mockScan.running) return Promise.reject(new Error('a scan is already running; wait for it or cancel it'));
       if (!req || !String(req.specYaml || '').trim()) return Promise.reject(new Error('scan needs a spec: capture one in this window or load a spec file'));
-      mockScan = { root: req.root || '/data', n: 0, total: 840, timer: null, startedAt: new Date().toISOString(), running: true };
+      mockScan = { id: ++mockScanSeq, root: req.root || '/data', n: 0, total: 840, timer: null, startedAt: new Date().toISOString(), running: true };
       mockScan.timer = setTimeout(mockScanTick, 450);
-      return Promise.resolve();
+      return Promise.resolve({ id: mockScan.id });
     },
     cancelScan: () => {
       if (!mockScan || !mockScan.running) return Promise.reject(new Error('no scan is running'));

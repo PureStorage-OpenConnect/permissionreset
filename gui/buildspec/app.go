@@ -128,6 +128,11 @@ type App struct {
 	scanPhase           scanPhase
 	scanCancel          context.CancelFunc
 	scanDone            chan struct{}
+	// scanSeq numbers launched scans under scanMu. StartScan returns the id of
+	// the scan it launched and every scan:progress / scan:done event carries
+	// it, so the frontend can tell a late reply for an old scan from state
+	// that belongs to the current one.
+	scanSeq uint64
 
 	// emitMu guards emitCtx, the Wails context delivered by startup. Kept
 	// separate from mu so event emission never waits behind session traffic.
@@ -203,19 +208,29 @@ func (a *App) tick() {
 	if a.scanActive() {
 		return
 	}
-	// Detach the expired session under a.mu, then Close it with no lock held:
-	// Close is a network call (DESTROY_SESSION) and must not serialize the App
-	// behind a slow or retrying server.
+	// Expired() waits on the session's own lock, so it runs with no App lock
+	// held (same reason as Close below: a busy session must never park Cancel,
+	// Progress or Disconnect behind the idle tick). Snapshot the pointer and
+	// the connection generation, ask the session off-lock, then re-take a.mu
+	// and act only if nothing moved in the meantime.
 	a.mu.Lock()
-	var s sess
-	if a.sess != nil && a.sess.Expired() {
-		s = a.sess
-		a.sess = nil
-	}
+	s := a.sess
+	gen := a.connGen.Load()
 	a.mu.Unlock()
-	if s == nil {
+	if s == nil || !s.Expired() {
 		return
 	}
+	a.mu.Lock()
+	// Either the generation moved (a Connect claimed, a Disconnect or shutdown
+	// tore the connection down) or the pointer itself changed (handleSessionErr
+	// or a replacement detached it). In every such case whoever moved it owns
+	// closing it, so this tick closes nothing.
+	if a.connGen.Load() != gen || a.sess != s {
+		a.mu.Unlock()
+		return
+	}
+	a.sess = nil
+	a.mu.Unlock()
 	_ = s.Close()
 	a.emit("session:lost", "idle timeout")
 }
@@ -312,10 +327,18 @@ type ConnectResult struct {
 	Warnings []string `json:"warnings"`
 }
 
-// Connect opens a new session, closing any existing one first. The dial and
+// Connect opens a new session, replacing any existing one first. The dial and
 // the old session's Close run with no App lock held: a connect against an
 // unreachable array burns the full RPC timeout/retry budget, and holding a.mu
 // across it would freeze CancelScan, progress and every other binding for it.
+//
+// Overlapping Connects are settled by generation, not by holding a lock across
+// the dial: each attempt claims a connection generation before dialling, and
+// the install only goes through while that claim is still current. A claim
+// invalidated by a newer Connect, a Disconnect or shutdown closes its own
+// freshly built session and returns errConnectSuperseded, so at most one
+// session ends up installed and every other built session is closed exactly
+// once.
 func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 	a.emit("busy", "connecting")
 	defer a.emit("busy", "")
@@ -394,11 +417,26 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 		Log:            a.addLog,
 	}
 
-	// Close any existing session first, off-lock. If the replacement dial
-	// fails, the app is left session-less exactly as before: Connect never had
-	// a keep-the-old-session-on-failure contract, and a half-live session under
+	// Claim this attempt before dialling: the generation bump makes every
+	// older in-flight Connect lose its install race, and doing it in the same
+	// critical section as the detach means no StartScan can snapshot the
+	// session between the two. The old session is replaced the way Disconnect
+	// replaces: interrupt and drain a running scan first (with no lock held),
+	// then Close off-lock, so a cancelled scan's report can never land after
+	// the reconnection has announced itself. If the replacement dial fails,
+	// the app is left session-less exactly as before: Connect never had a
+	// keep-the-old-session-on-failure contract, and a half-live session under
 	// a UI that just announced "connecting" would be worse than none.
-	if old := a.detachSession(); old != nil {
+	a.mu.Lock()
+	claim := a.connGen.Add(1)
+	old := a.sess
+	a.sess = nil
+	a.mu.Unlock()
+
+	if err := a.stopScanAndDrain(); err != nil {
+		a.addLog("connect: " + err.Error())
+	}
+	if old != nil {
 		_ = old.Close()
 	}
 
@@ -413,7 +451,16 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 	if err != nil {
 		return ConnectResult{}, err
 	}
+
 	a.mu.Lock()
+	if a.connGen.Load() != claim {
+		// A newer Connect claimed, or Disconnect/shutdown tore the connection
+		// down while this one was dialling. This attempt is stale: close the
+		// session it built (nothing else has a reference to it) and say so.
+		a.mu.Unlock()
+		_ = s.Close()
+		return ConnectResult{}, errConnectSuperseded
+	}
 	a.sess = s
 	a.connServer = req.Server
 	a.connExport = req.Export
@@ -422,6 +469,12 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 
 	return ConnectResult{Root: s.Root(), Warnings: warnings}, nil
 }
+
+// errConnectSuperseded reports a Connect whose freshly built session lost the
+// install race: a newer Connect, a Disconnect or shutdown moved the connection
+// generation while this one was dialling, so the built session was closed
+// instead of installed.
+var errConnectSuperseded = errors.New("connection attempt superseded")
 
 // handleSessionErr classifies err: if it is ErrSessionLost or ErrExpired, the
 // session is closed, nilled, and a "session:lost" event is emitted. Callers

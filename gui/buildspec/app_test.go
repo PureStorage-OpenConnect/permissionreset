@@ -112,9 +112,11 @@ type fakeSess struct {
 	verifyErr  error
 	gotOpts    speccapture.Options
 	expired    bool
-	closed     bool
+	closeCalls atomic.Int32  // counted atomically: Close can land from any goroutine
 	listGate   chan struct{} // when non-nil, ListDir blocks until it is closed
 }
+
+func (f *fakeSess) wasClosed() bool { return f.closeCalls.Load() > 0 }
 
 func (f *fakeSess) Root() string                 { return f.root }
 func (f *fakeSess) Transport() session.Transport { return f.transport }
@@ -134,7 +136,7 @@ func (f *fakeSess) Verify(scratch, dir, file string, opts speccapture.Options) (
 	return f.verifyRes, f.verifyErr
 }
 func (f *fakeSess) Expired() bool { return f.expired }
-func (f *fakeSess) Close() error  { f.closed = true; return nil }
+func (f *fakeSess) Close() error  { f.closeCalls.Add(1); return nil }
 
 func newTestApp(rt *fakeRuntime) *App {
 	return &App{rt: rt, ctx: context.Background(), emitCtx: context.Background()}
@@ -232,8 +234,14 @@ func TestConnectClosesPreviousSession(t *testing.T) {
 	if _, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1}); err != nil {
 		t.Fatalf("second connect: %v", err)
 	}
-	if !prev.closed {
+	if !prev.wasClosed() {
 		t.Fatal("expected previous session to be closed")
+	}
+	if n := prev.closeCalls.Load(); n != 1 {
+		t.Fatalf("previous session closed %d times, want exactly 1", n)
+	}
+	if next.wasClosed() {
+		t.Fatal("the newly installed session must not be closed")
 	}
 }
 
@@ -403,7 +411,7 @@ func TestIdleTickerEmitsSessionLost(t *testing.T) {
 	if a.sess != nil {
 		t.Fatal("expected session to be nilled after idle tick")
 	}
-	if !fake.closed {
+	if !fake.wasClosed() {
 		t.Fatal("expected session to be closed")
 	}
 	found := false
@@ -739,7 +747,7 @@ func TestStartScanEmitsProgressDoneAndSavedReportIsReloadable(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -779,7 +787,7 @@ func TestStartScanCountsMatchDirectEngineRun(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -810,7 +818,7 @@ func TestStartScanIsReadOnly(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	_ = scanDonePayload(t, rt)
@@ -828,7 +836,7 @@ func TestStartScanUnreadableSubtreeIsIncomplete(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -867,7 +875,7 @@ func TestCancelScanStopsRunningScanAndSavesCancelled(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-started
@@ -925,7 +933,7 @@ func TestCancelScanReturnsOnlyAfterSaveAndEmit(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-started
@@ -970,7 +978,7 @@ func TestCancelScanWhileFinishingErrors(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-scanReturned // engine returned; phase is now scanFinishing, save is parked
@@ -1008,7 +1016,7 @@ func TestCancelledScanNeverGreenEvenIfEngineRanClean(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	if err := a.CancelScan(); err != nil {
@@ -1060,12 +1068,12 @@ func TestStartScanSecondWhileRunningErrors(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-started
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err == nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err == nil {
 		t.Fatal("second StartScan while one runs should error")
 	}
 
@@ -1084,14 +1092,14 @@ func TestStartScanSecondWhileRunningErrors(t *testing.T) {
 func TestStartScanRefusedWithoutSessionOrOnKernel(t *testing.T) {
 	withScanStateDir(t)
 	a := newTestApp(&fakeRuntime{})
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err == nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err == nil {
 		t.Fatal("StartScan with no session should error")
 	}
 
 	rt := &fakeRuntime{}
 	a = newTestApp(rt)
 	a.sess = &fakeSess{root: "/mnt/fb", transport: session.Kernel}
-	err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+	_, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
 	if err == nil {
 		t.Fatal("StartScan on the kernel transport should error")
 	}
@@ -1101,7 +1109,7 @@ func TestStartScanRefusedWithoutSessionOrOnKernel(t *testing.T) {
 
 	// Connected, but no spec: refused with a clear message.
 	a = connectedScanApp(rt)
-	if err := a.StartScan(ScanRequest{}); err == nil {
+	if _, err := a.StartScan(ScanRequest{}); err == nil {
 		t.Fatal("StartScan with an empty spec should error")
 	}
 }
@@ -1112,7 +1120,7 @@ func TestLastScanSurvivesNewApp(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -1149,7 +1157,7 @@ func TestStartScanInvalidSpecSavesAndEmitsIncompleteReport(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: "protocol: posix\n\tthis is not valid yaml\n"}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: "protocol: posix\n\tthis is not valid yaml\n"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -1195,7 +1203,7 @@ func TestStartScanRefusedExcludeSurfacesReason(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Excludes: []string{"/abs/pattern"}}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Excludes: []string{"/abs/pattern"}}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -1246,7 +1254,7 @@ func TestIdleTickSkippedWhileScanRuns(t *testing.T) {
 	if a.sess == nil {
 		t.Fatal("idle tick closed the session while a scan ran")
 	}
-	if fake.closed {
+	if fake.wasClosed() {
 		t.Fatal("idle tick closed the session backend while a scan ran")
 	}
 }
@@ -1283,7 +1291,7 @@ func TestStartScanNothingComparedWarnsAndSaves(t *testing.T) {
 
 	const noConstraintSpec = "protocol: posix\ndefault: {}\nrules:\n" +
 		"  - match:\n      type: file\n      pattern: \"nomatch-zqx*\"\n    mode: \"0600\"\n"
-	if err := a.StartScan(ScanRequest{SpecYAML: noConstraintSpec}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: noConstraintSpec}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -1347,7 +1355,7 @@ func TestBlockedListDirDoesNotBlockCancelOrProgress(t *testing.T) {
 	}
 	fs.listGate = gate
 
-	if err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-started
@@ -1409,7 +1417,7 @@ func TestStaleSessionLossDoesNotTouchNewSession(t *testing.T) {
 	if cur != sess(fresh) {
 		t.Fatal("the stale failure detached the new session")
 	}
-	if fresh.closed {
+	if fresh.wasClosed() {
 		t.Fatal("the stale failure closed the new session")
 	}
 	if rt.countEvents("session:lost") != 0 {
@@ -1427,7 +1435,7 @@ func TestStartScanRefusedWhenConnectionChangedBeforeClaim(t *testing.T) {
 	if err := a.Disconnect(); err != nil {
 		t.Fatalf("Disconnect: %v", err)
 	}
-	err := a.launchScan(context.Background(), gen, ScanRequest{SpecYAML: scanSpecYAML}, "/root", "array.example.com", "/data", nil)
+	_, err := a.launchScan(context.Background(), gen, ScanRequest{SpecYAML: scanSpecYAML}, "/root", "array.example.com", "/data", nil)
 	if err == nil {
 		t.Fatal("launchScan claimed the slot against a connection that was torn down")
 	}
