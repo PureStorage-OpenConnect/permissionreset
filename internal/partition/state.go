@@ -12,18 +12,30 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/fsync"
 )
 
-// StateName is the state file inside the manifest's state_dir.
-const StateName = "state.json"
+// StateName is the state file inside the manifest's state_dir. The state
+// file, the report and the lock file all carry a leading dot: partition names
+// must start with a letter or a digit (nameRE in manifest.go), so no
+// partition's directory under state_dir can ever equal one of them -- on any
+// volume, including the case-folding ones the manifest may travel through.
+// That is why manifest validation no longer reserves these names.
+const StateName = ".permissionreset-state.json"
+
+// legacyStateName is where releases before the dot-prefixed names wrote the
+// state file. --resume still reads it (see loadState) so a run interrupted by
+// the upgrade continues; the next save writes StateName and the legacy file
+// is left alone. A DIRECTORY of this name is a partition's own directory --
+// "state.json" is an ordinary partition name now -- and is never state.
+const legacyStateName = "state.json"
 
 // ReportName is the aggregate report a partitioned run writes into the
 // manifest's state_dir after every invocation. The writer lives in the
-// command (cmd/permissionreset runPartitioned); the name lives here because
-// manifest validation must reserve it (see checkReservedName in manifest.go).
-const ReportName = "report.json"
+// command (cmd/permissionreset runPartitioned); the name lives here beside
+// the other tool file names so the three cannot drift.
+const ReportName = ".permissionreset-report.json"
 
 // lockName is the lock file the state directory holds for the life of a
-// run (lockDir). Reserved in manifests for the same reason as ReportName.
-const lockName = "lock"
+// run (lockDir).
+const lockName = ".permissionreset-lock"
 
 const stateVersion = 1
 
@@ -93,9 +105,13 @@ type Attempt struct {
 // Counts is one attempt's object counts, the same fields the run summary
 // reports, so an aggregate is a plain sum.
 type Counts struct {
-	Enumerated   int64 `json:"enumerated"`
-	Applied      int64 `json:"applied"`
-	Skipped      int64 `json:"skipped"`
+	Enumerated int64 `json:"enumerated"`
+	Applied    int64 `json:"applied"`
+	Skipped    int64 `json:"skipped"`
+	// NoRule is objects the effective spec rule said nothing about, kept apart
+	// from Skipped exactly as the single-run summary and JSON summary keep
+	// them. A state file from before this field existed decodes it as zero.
+	NoRule       int64 `json:"no_rule,omitempty"`
 	Symlinks     int64 `json:"symlinks"`
 	Excluded     int64 `json:"excluded"`
 	Failed       int64 `json:"failed"`
@@ -110,6 +126,7 @@ func (c *Counts) add(o Counts) {
 	c.Enumerated += o.Enumerated
 	c.Applied += o.Applied
 	c.Skipped += o.Skipped
+	c.NoRule += o.NoRule
 	c.Symlinks += o.Symlinks
 	c.Excluded += o.Excluded
 	c.Failed += o.Failed
@@ -141,23 +158,39 @@ func newState(p *Plan, mode string, oneFilesystem bool, toolVersion string, ids 
 	return s
 }
 
-// loadState reads the state file, or returns nil when there is none.
-func loadState(dir string) (*State, error) {
-	data, err := os.ReadFile(filepath.Join(dir, StateName))
+// loadState reads the state file, or returns nil when there is none; the
+// second result is the file it read (empty when there was none), so operator
+// messages name the file that actually holds the record. A state dir whose
+// only record is the legacy regular file (legacyStateName) is read from it:
+// --resume continues a run started by an older release, and the next save
+// writes StateName. A directory of the legacy name is a partition's own
+// directory, not state, and reads as no state file.
+func loadState(dir string) (*State, string, error) {
+	path := filepath.Join(dir, StateName)
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
+		legacy := filepath.Join(dir, legacyStateName)
+		if fi, statErr := os.Stat(legacy); statErr != nil || !fi.Mode().IsRegular() {
+			return nil, "", nil
+		}
+		if data, err = os.ReadFile(legacy); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, "", nil
+			}
+			return nil, "", err
+		}
+		path = legacy
+	} else if err != nil {
+		return nil, "", err
 	}
 	var s State
 	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, StateName), err)
+		return nil, "", fmt.Errorf("%s: %w", path, err)
 	}
 	if s.Version != stateVersion {
-		return nil, fmt.Errorf("%s: unsupported state version %d", filepath.Join(dir, StateName), s.Version)
+		return nil, "", fmt.Errorf("%s: unsupported state version %d", path, s.Version)
 	}
-	return &s, nil
+	return &s, path, nil
 }
 
 // save writes the state atomically.

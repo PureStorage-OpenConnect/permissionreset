@@ -211,14 +211,13 @@ func jobNames(p *Plan) string {
 }
 
 func openState(p *Plan, o Options) (*State, error) {
-	prev, err := loadState(p.StateDir)
+	prev, statePath, err := loadState(p.StateDir)
 	if err != nil {
 		return nil, err
 	}
-	statePath := filepath.Join(p.StateDir, StateName)
 	if prev == nil {
 		if o.Resume {
-			return nil, fmt.Errorf("--resume: no %s; nothing to resume", statePath)
+			return nil, fmt.Errorf("--resume: no %s; nothing to resume", filepath.Join(p.StateDir, StateName))
 		}
 		return newState(p, o.Mode, o.OneFilesystem, o.ToolVersion, o.Identities), nil
 	}
@@ -307,7 +306,7 @@ func recordAttempt(a *Attempt, job Job, res run.Result, code int, err error) {
 	}
 	st := res.Stats
 	a.Counts = Counts{
-		Enumerated: st.Enumerated, Applied: st.Applied, Skipped: st.Skipped, Symlinks: st.Symlinks,
+		Enumerated: st.Enumerated, Applied: st.Applied, Skipped: st.Skipped, NoRule: st.NoRule, Symlinks: st.Symlinks,
 		Excluded: st.Excluded, Failed: st.Errors, Match: res.MatchCount, Mismatch: res.MismatchCount,
 		Unreadable: res.UnreadableCount, NotAttempted: res.NotAttempted, TotalErrors: res.TotalErrors,
 	}

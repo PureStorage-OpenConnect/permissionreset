@@ -50,7 +50,7 @@ func TestLockDirReleaseWindows(t *testing.T) {
 	}
 	defer release2()
 
-	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
-		t.Errorf("lock file: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, lockName)); err != nil {
+		t.Errorf("lock file %s: %v", lockName, err)
 	}
 }

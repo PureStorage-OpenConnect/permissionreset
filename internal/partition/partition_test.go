@@ -55,6 +55,25 @@ func TestLoadBuildsResidualFirst(t *testing.T) {
 	}
 }
 
+// TestCountsCarryNoRule: the run's separate no-rule tally -- objects the
+// effective spec rule said nothing about, kept out of "already correct" --
+// must land in the attempt's Counts beside Skipped and add cleanly into the
+// report totals.
+func TestCountsCarryNoRule(t *testing.T) {
+	a := &Attempt{}
+	res := run.Result{Stats: stats.Snapshot{Enumerated: 3, Applied: 1, Skipped: 1, NoRule: 1}}
+	recordAttempt(a, Job{}, res, 0, nil)
+	if a.Counts.Skipped != 1 || a.Counts.NoRule != 1 {
+		t.Errorf("attempt Counts = %+v, want Skipped 1 and NoRule 1", a.Counts)
+	}
+	var total Counts
+	total.add(a.Counts)
+	total.add(a.Counts)
+	if total.NoRule != 2 || total.Skipped != 2 {
+		t.Errorf("aggregated Counts = %+v, want NoRule 2 and Skipped 2", total)
+	}
+}
+
 func TestLoadRefusesOverlapAndBadPaths(t *testing.T) {
 	for name, tc := range map[string]struct{ parts, want string }{
 		"duplicate path": {"  - {name: a, path: x}\n  - {name: b, path: x}\n", "both name x"},

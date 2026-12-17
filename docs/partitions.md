@@ -41,8 +41,12 @@ A manifest is refused if:
   doubled slashes), strictly under `root`, and free of glob characters
   (`*?[]\`).
 - **A name is not unique.** Names are compared case-insensitively. They are
-  1–64 characters of letters, digits, `.`, `_` and `-`, and `residual` is
-  reserved.
+  1–64 characters of letters, digits, `.`, `_` and `-`, starting with a letter
+  or a digit, and `residual` is reserved. Starting with a letter or a digit is
+  also what keeps a partition's directory out of the way of the run's own
+  files in `state_dir`: every one of those starts with a dot, so a partition
+  can never be named like one -- not even `lock` or `state.json`, and not on a
+  case-folding volume either.
 - **A partition is excluded.** That means its path, or an ancestor of it,
   matches the spec's or the manifest's exclude list. The operator asked for
   that subtree to be left alone, so no partition can repair it.
@@ -79,8 +83,9 @@ The residual runs first, so it fixes any non-traversable ancestor before a
 partition has to cross it. Then the listed partitions run in manifest order.
 Each run is the same repair a single `TARGET` gets, and no two
 runs ever write the same directory. A second `permissionreset --partitions` on the
-same state directory is refused (an exclusive `flock` on `state_dir/lock`), so
-two drivers can never run the same partition at once.
+same state directory is refused (an exclusive `flock` on
+`state_dir/.permissionreset-lock`), so two drivers can never run the same
+partition at once.
 
 Slash exclude patterns are anchored at the manifest `root` in every partition.
 `logs/*.gz` names the same objects whichever partition reaches them. Base-name
@@ -107,9 +112,9 @@ report) and the rest. Flags the manifest replaces are refused, not ignored:
 
 ```
 state_dir/
-  lock
-  state.json                 # status and every attempt, rewritten atomically after each change
-  report.json                # the aggregate, after every invocation
+  .permissionreset-lock            # held for the life of the run
+  .permissionreset-state.json      # status and every attempt, rewritten atomically after each change
+  .permissionreset-report.json     # the aggregate, after every invocation
   residual/
     checkpoint               # shared by the partition's attempts (apply only)
     attempt-1/{errors.log, summary.json, evidence/}
@@ -121,9 +126,14 @@ state_dir/
 
 ### Restart semantics
 
-- **Without `--resume`, an existing `state.json` is refused.** It is never
-  overwritten. Use `--resume` to continue it, or give the manifest a new
-  `state_dir`.
+- **Without `--resume`, an existing `.permissionreset-state.json` is
+  refused.** It is never overwritten. Use `--resume` to continue it, or give
+  the manifest a new `state_dir`. A state directory left by a release that
+  named the file `state.json` still resumes: that file is read when the new
+  name is absent, the run writes the new name from its first save on, and the
+  old file is left alone. Only a regular `state.json` file counts as legacy
+  state: a directory of that name is a partition's own directory, and `lock`
+  and `report.json` are ordinary partition names now.
 - **With `--resume`, completed partitions are skipped**, not replayed. Every
   other partition runs again. In apply mode a partition resumes its own
   checkpoint, so directories it finished are skipped. A partition's unfinished
@@ -155,7 +165,7 @@ failed condition is recorded in the attempt's `reasons`.
 The report's `complete` is true when every partition is complete and every
 partition root was reached by the residual. `totals` is the sum of every
 attempt's counts, so it reconciles exactly with the per-attempt figures in
-`state.json`. An object that a resumed attempt examined again appears in two
+`.permissionreset-state.json`. An object that a resumed attempt examined again appears in two
 attempts' counts, because it was in two runs. `evidence_complete` needs every
 partition's final attempt to have closed its evidence `complete`.
 `incomplete_evidence_attempts` counts every attempt whose evidence did not.

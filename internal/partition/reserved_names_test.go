@@ -5,29 +5,48 @@ import (
 	"testing"
 )
 
-// TestLoadRefusesStateFileNames: every partition owns a directory at
-// state_dir/<name>, and the run itself keeps fixed files directly in
-// state_dir (lock, state.json and its ".tmp" sibling, report.json). A name
-// equal to one of those -- any case, because the volumes a manifest travels
-// through fold case -- collides with the run's own files and must be refused
-// in manifest validation, on every platform.
-func TestLoadRefusesStateFileNames(t *testing.T) {
-	for _, tc := range []struct{ name, want string }{
-		{"LOCK", "collides"},
-		{"lock", "collides"},
-		{"Lock", "collides"},
-		{"state.json", "collides"},
-		{"STATE.JSON", "collides"},
-		{"state.json.tmp", "collides"},
-		{"report.json", "collides"},
-		{"Report.JSON", "collides"},
+// TestLoadAcceptsFormerStateFileNames: the run's own files in state_dir (the
+// lock file, the state file and its ".tmp" sibling, the aggregate report) all
+// carry a leading dot now, and a partition name must start with a letter or a
+// digit, so these names can never collide with a tool file -- not on a
+// case-sensitive export and not on a case-folding one. Every name an earlier
+// release refused for this reason must load.
+func TestLoadAcceptsFormerStateFileNames(t *testing.T) {
+	for _, name := range []string{
+		"LOCK", "lock", "Lock",
+		"state.json", "STATE.JSON", "state.json.tmp",
+		"report.json", "Report.JSON",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := Load(writeManifest(t, "/data", "  - {name: "+tc.name+", path: x}\n"))
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("name %q: err = %v, want a refusal mentioning %q", tc.name, err, tc.want)
+		t.Run(name, func(t *testing.T) {
+			// Quoted in the YAML and one manifest per name: an unquoted
+			// "STATE.JSON" is still fine but a manifest cannot hold two names
+			// that differ only by case (the duplicate check is
+			// case-insensitive, on purpose, for portability).
+			p, err := Load(writeManifest(t, "/data", "  - {name: \""+name+"\", path: x}\n"))
+			if err != nil {
+				t.Errorf("name %q refused: %v", name, err)
+				return
+			}
+			if p.Jobs[1].Name != name {
+				t.Errorf("loaded job name = %q, want %q", p.Jobs[1].Name, name)
 			}
 		})
+	}
+}
+
+// TestToolFilesDotPrefixed: the load-bearing invariant behind the acceptance
+// above -- every fixed entry the run keeps directly in state_dir starts with
+// a dot, which nameRE admits no partition name to do. If a tool file name
+// loses its dot, this fails and the manifest acceptance above becomes a
+// collision.
+func TestToolFilesDotPrefixed(t *testing.T) {
+	for _, name := range []string{lockName, StateName, StateName + ".tmp", ReportName} {
+		if !strings.HasPrefix(name, ".") {
+			t.Errorf("tool file name %q does not start with a dot; a partition could own that name", name)
+		}
+		if nameRE.MatchString(name) {
+			t.Errorf("nameRE admits tool file name %q, so a partition could collide with it", name)
+		}
 	}
 }
 
