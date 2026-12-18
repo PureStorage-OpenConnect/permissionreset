@@ -544,18 +544,7 @@ func Prepass(root string, ch chan<- Entry, errs *WalkErrors, o PrepassOptions) P
 				} else {
 					fixErrors.Add(1)
 				}
-				// A successful fix already ran the real spec apply on this
-				// directory (FixResult.Done): its write happened and the
-				// consumer owes it a count. Returning here dropped the entry
-				// and the tally with it -- a repaired directory that never
-				// appears in Applied is a wrong write count on an apply. Fall
-				// through so the entry still goes out (empty listing,
-				// listingIncomplete keeps it out of the checkpoint); a fix
-				// that never applied anything still returns, as it always did.
-				if !fixResult.Done {
-					return
-				}
-				listingIncomplete = true
+				return
 			}
 		}
 
@@ -600,11 +589,7 @@ func Prepass(root string, ch chan<- Entry, errs *WalkErrors, o PrepassOptions) P
 				dirMode, modeKnown = a.Mode, true
 			}
 		}
-		// fixResult.Done forces the emission even when the mode never resolved:
-		// the fix's real apply already wrote this directory and its count is
-		// owed to the consumer (see the fix-failure branch above); the Fix.Done
-		// consumer path counts the Fix fields and needs no Mode.
-		if modeKnown || fixResult.Done {
+		if modeKnown {
 			ch <- Entry{Path: ref.Path, DirPath: ref.Path, IsDir: true, Mode: dirMode, FH: ref.FH, ACLApplied: aclApplied, Fix: fixResult}
 		}
 
