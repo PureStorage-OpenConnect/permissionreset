@@ -157,6 +157,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A real `--apply` without `--compare` prints one extra line in its summary, directly under the
+  unchanged `Applied: N` line: `(no --compare: every object is rewritten, including ones already
+  correct)`. Without the compare every object a rule covers is written whatever it holds, so
+  `Applied: N` on an already-correct tree does not mean N changes. The `Applied:` line itself is
+  byte-identical (scripts read it), `--compare` runs print nothing extra, and dry runs and
+  `--validate` are unaffected.
+
 - `--validate` that compared no object at all exits 4, a code of its own between success and
   failure. Nothing matched and nothing mismatched -- no rule constrained anything checked, or the
   tree held nothing checkable -- means the tree was never tested, and exit 0 let a script read that

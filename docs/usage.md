@@ -92,6 +92,8 @@ and `No rule: N (no rule covered these)` counts objects the effective rule says 
 examined, but never compared. The second line prints only when it is nonzero, as
 `--validate`'s `No constraint` line does; the JSON summary carries the same figure as
 `objects.no_rule`, and a partitioned run's report carries it per partition and in its totals.
+A real apply without `--compare` adds one line under `Applied: N`: because nothing was compared,
+every object a rule covers was rewritten, including ones that were already correct.
 
 ## Checkpoints
 

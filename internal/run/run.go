@@ -1672,6 +1672,12 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	fmt.Fprintln(out, "\n"+summaryHeading("Complete", "Incomplete", result.Interrupted, result.EvidenceStopped))
 	fmt.Fprintf(out, "  Enumerated: %d\n", result.Stats.Enumerated)
 	fmt.Fprintf(out, "  Applied:    %d\n", result.Stats.Applied)
+	if !cfg.DryRun && !cfg.Compare {
+		// Without --compare a real apply writes every object a rule covers,
+		// so "Applied" counts ones that were already correct too. Say so,
+		// rather than let the line imply a change behind every count.
+		fmt.Fprintln(out, "  (no --compare: every object is rewritten, including ones already correct)")
+	}
 	fmt.Fprintf(out, "  Skipped:    %d (already correct)\n", result.Stats.Skipped)
 	if result.Stats.NoRule > 0 {
 		// Printed apart, and only when nonzero, exactly as --validate prints
