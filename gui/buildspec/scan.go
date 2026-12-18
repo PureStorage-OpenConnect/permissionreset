@@ -76,6 +76,21 @@ var scanCancelDrainTimeout = 30 * time.Second
 // detach: the launch has the old generation in hand and has not claimed yet.
 var scanLaunchHook func()
 
+// slotFinishGrace bounds how long a launch that finds the slot FINISHING waits
+// (off-lock, on the operation's done channel) for that operation to release the
+// slot and re-validate its own claim. The window it closes: completion events
+// fire before the slot is released, so a frontend that reacts to a valid
+// preview id or an apply:done event by immediately launching the next operation
+// used to meet a busy refusal from the run that just authorized it. A var so
+// tests shrink it.
+var slotFinishGrace = 3 * time.Second
+
+// errAppClosing refuses new operations once the window close has been accepted:
+// the app is going away, and a scan/preview/apply claimed after that point
+// would have nowhere to report to (and for an apply, the writer would outlive
+// the close the operator already approved).
+var errAppClosing = errors.New("the app is closing; no new operations start")
+
 // maxSpecFileBytes bounds what ChooseSpec reads; a permissionreset spec is a
 // few KB, and anything at megabyte scale is not a spec.
 const maxSpecFileBytes = 4 << 20
@@ -234,7 +249,14 @@ func checkScanRoot(root, export string, wholeExport bool) (string, error) {
 			return "", err
 		}
 	}
-	if export != "" && path.Clean(clean) == path.Clean(export) && !wholeExport {
+	// An empty export counts as "/" for the whole-export comparison too: the
+	// transport (nfs41.normalizeConfig) defaults it there, and the shared guard
+	// above now refuses "/" against "" as the server root. Both root guards
+	// must read the export the same way or the second one never fires.
+	if export == "" {
+		export = "/"
+	}
+	if path.Clean(clean) == path.Clean(export) && !wholeExport {
 		return "", errors.New("repairing the whole export needs its own confirmation")
 	}
 	return clean, nil
@@ -276,25 +298,45 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, serve
 		scanLaunchHook()
 	}
 	a.scanMu.Lock()
-	if a.scanPhase != scanIdle {
-		busy := a.busyErrLocked()
-		a.scanMu.Unlock()
-		cancel()
-		return ScanStartResult{}, busy
-	}
-	if a.connGen.Load() != gen {
-		// The connection moved since StartScan's snapshot: a Connect replaced it,
-		// a Disconnect or shutdown tore it down, or the idle tick detached the
-		// expired session. The tick bumps the generation under scanMu, exactly
-		// here, so a launch either sees the idle slot it snapshotted or is
-		// refused; it can never start against a session that is being closed.
-		a.scanMu.Unlock()
-		cancel()
-		return ScanStartResult{}, errors.New("the connection changed while the scan was starting; connect again and retry")
+	var rev uint64
+	for {
+		if a.closing {
+			a.scanMu.Unlock()
+			cancel()
+			return ScanStartResult{}, errAppClosing
+		}
+		if a.connGen.Load() != gen {
+			// The connection moved since StartScan's snapshot: a Connect replaced
+			// it, a Disconnect or shutdown tore it down, the idle tick detached
+			// the expired session, or a session error detached it. Every
+			// detacher bumps the generation under scanMu, exactly here, so a
+			// launch either sees the idle slot it snapshotted or is refused; it
+			// can never start against a session that is being closed.
+			a.scanMu.Unlock()
+			cancel()
+			return ScanStartResult{}, errors.New("the connection changed while the scan was starting; connect again and retry")
+		}
+		if a.scanPhase == scanIdle {
+			break
+		}
+		// The slot is busy. If the holder is FINISHING -- its completion event
+		// fires before it releases, and that event is often exactly what
+		// launched this call -- give it the bounded grace to release and then
+		// re-validate every condition above, instead of refusing an operation
+		// the finished one just authorized.
+		if !a.waitForSlotIdleLocked() {
+			busy := a.busyErrLocked()
+			a.scanMu.Unlock()
+			cancel()
+			return ScanStartResult{}, busy
+		}
 	}
 	// A new scan invalidates the apply handshake: the gate it would unlock and
 	// any preview issued against the old tree both describe a run this scan
-	// supersedes (design section 4's invalidation rules).
+	// supersedes (design section 4's invalidation rules). The revision bump is
+	// that invalidation made countable: an operation that captured an earlier
+	// revision may no longer publish a gate or an id.
+	rev = a.bumpInputRevisionLocked()
 	a.applyGate = nil
 	a.applyPreview = nil
 	a.scanSeq++
@@ -306,8 +348,32 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, serve
 	a.scanDone = make(chan struct{})
 	a.scanMu.Unlock()
 
-	go a.runScan(scanCtx, cancel, sreq, id, req.WholeExport)
+	go a.runScan(scanCtx, cancel, sreq, id, req.WholeExport, gen, rev)
 	return ScanStartResult{ID: id}, nil
+}
+
+// waitForSlotIdleLocked implements the slotFinishGrace wait: the caller holds
+// scanMu and has found the slot not idle. If the holder is finishing, release
+// the lock, wait for its done channel (the same one CancelScan drains on),
+// retake the lock and report true so the caller re-validates every condition of
+// its claim; a busy-running holder or a timeout returns false without waiting,
+// and the caller refuses as it always did.
+func (a *App) waitForSlotIdleLocked() bool {
+	if a.scanPhase != scanFinishing {
+		return false
+	}
+	done := a.scanDone
+	a.scanMu.Unlock()
+	idle := done == nil
+	if !idle {
+		select {
+		case <-done:
+			idle = true
+		case <-time.After(slotFinishGrace):
+		}
+	}
+	a.scanMu.Lock()
+	return idle
 }
 
 // runScan drives the engine to completion, persists the Report, and emits
@@ -315,7 +381,11 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, serve
 // work: scanMu only for phase transitions, and emits need only emitMu.
 // wholeExport is the scan's whole-export confirmation, recorded into the apply
 // gate (if this scan sets one) so the preview/apply that follow inherit it.
-func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request, id uint64, wholeExport bool) {
+// gen and rev are the connection generation and input revision captured at
+// this scan's claim: the gate may be published only while BOTH still stand, so
+// a scan superseded by a Connect/Disconnect/detach or invalidated by an input
+// change cannot unlock Apply against a tree its result no longer describes.
+func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request, id uint64, wholeExport bool, gen, rev uint64) {
 	defer cancel()
 
 	progress := func(p run.Progress) {
@@ -367,8 +437,21 @@ func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.
 	// A loaded last-scan.json never runs through here, so a stored report can
 	// never unlock Apply (LastScan is read-only history). Set while the slot is
 	// still held (finishing): a preview cannot claim it until this scan releases.
+	// Publish only on this scan's own terms: its generation is still live (no
+	// Connect/Disconnect/detach happened while the engine returned -- a swap
+	// clears the gate under scanMu, and republishing here would hand the NEW
+	// connection an unlock this scan earned), no cancel was pulled (a drained
+	// CancelScan must not leave an unlock behind), and the input revision is
+	// unchanged since the claim (an InvalidatePreview or newer scan means the
+	// operator moved on). The scan's own slot can never have been taken: it is
+	// released only after this point.
 	a.scanMu.Lock()
-	a.applyGate = gateFromScan(id, &report, &sreq, wholeExport, a.connGen.Load())
+	if a.connGen.Load() == gen && !a.scanCancelRequested && a.inputRevision == rev {
+		a.applyGate = gateFromScan(id, &report, &sreq, wholeExport, gen)
+		if a.applyGate != nil {
+			a.bumpInputRevisionLocked()
+		}
+	}
 	a.scanMu.Unlock()
 
 	a.emit("scan:done", ScanDone{ID: id, Report: &report, Error: errText, SaveError: saveErr})
@@ -475,10 +558,10 @@ func (a *App) stopScanAndDrain() error {
 		return nil
 	}
 	// An apply cannot be cancelled in this version, and its owner (Disconnect)
-	// refuses earlier, so this path only sees an apply during shutdown. Wait
-	// forever on it would hang the window close, so do NOT drain an apply: the
-	// apply owns its own transport, not the session, and must be allowed to
-	// finish on its own after the window is gone. Return promptly instead.
+	// refuses earlier, so this path only sees an apply during shutdown. This
+	// helper returns promptly for it (its own contract: never park a caller on
+	// a writer); shutdown's wait for the active writer is separate, bounded,
+	// and lives in app.go's shutdown (activeApplyDone + shutdownWriterGrace).
 	if a.scanOp == opApply {
 		a.scanMu.Unlock()
 		return nil
@@ -492,6 +575,19 @@ func (a *App) stopScanAndDrain() error {
 		cancel()
 	}
 	return drainScan(done)
+}
+
+// activeApplyDone returns the drain channel of an apply that currently owns
+// the slot, or nil when no apply is running. shutdown waits on it (bounded,
+// off-lock): an apply mid-write must finish before the process goes away if
+// waiting is possible at all.
+func (a *App) activeApplyDone() chan struct{} {
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	if a.scanPhase != scanIdle && a.scanOp == opApply {
+		return a.scanDone
+	}
+	return nil
 }
 
 // capturedScan is the scan slot's identity at one point in time: the id of the

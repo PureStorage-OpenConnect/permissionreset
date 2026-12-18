@@ -28,6 +28,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/filelock"
@@ -62,24 +63,95 @@ var saveApplyReport = repair.SaveReport
 // a standing permission.
 var previewTTL = 15 * time.Minute
 
-// applyLockFile is the cross-process writer lock's name inside the state dir,
-// reused alongside last-scan.json / last-apply.json (same scanStateDir).
+// applyLockFile is the cross-process writer lock's name. It lives in the
+// MACHINE-wide lock directory (see applyMachineLockDir) so every GUI user on
+// the box contends on one file, and -- only if that is impossible -- in the
+// per-user state dir as a fallback.
 const applyLockFile = ".permissionreset-apply.lock"
 
-// acquireApplyLock is the seam over the cross-process writer lock. It returns a
-// release func (nil-safe) or an error; an error wrapping filelock.ErrLocked is
-// mapped to errApplyLockBusy so the GUI says the machine is busy, not the errno.
-// A test replaces it to force contention and to observe acquire/release.
+// machineLockWarning accompanies an apply whose machine-wide writer lock could
+// not be taken (into Report.Warnings): the per-user fallback still excludes
+// this user's other windows, but says nothing about anyone else's.
+const machineLockWarning = "machine-wide lock unavailable; only applies by this user are excluded"
+
+// applyMachineLockDir names the machine-wide lock directory: Windows
+// %ProgramData%\permissionreset, unix /var/tmp (world-writable-with-sticky on
+// every unix; the lock file itself is created 0666 so all users can open and
+// contend on it). An error -- or a directory that cannot be created -- sends
+// defaultAcquireApplyLock to the per-user fallback with a warning. A package
+// var so tests can redirect or refuse it.
+var applyMachineLockDir = defaultApplyMachineLockDir
+
+func defaultApplyMachineLockDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		pd := os.Getenv("ProgramData")
+		if pd == "" {
+			return "", errors.New("the ProgramData environment variable is not set")
+		}
+		return filepath.Join(pd, "permissionreset"), nil
+	}
+	return "/var/tmp", nil
+}
+
+// acquireApplyLock is the seam over the cross-process writer lock. It returns
+// a release func (nil-safe), a warning to carry into the apply report when the
+// lock fell back to per-user scope ("" when the machine-wide lock was taken),
+// and an error; an error wrapping filelock.ErrLocked is mapped to
+// errApplyLockBusy so the GUI says the machine is busy, not the errno. A test
+// replaces it to force contention and to observe acquire/release.
 var acquireApplyLock = defaultAcquireApplyLock
 
-func defaultAcquireApplyLock(dir string) (func() error, error) {
-	if dir == "" {
-		return nil, errors.New("no user configuration directory is available to hold the apply lock")
+func defaultAcquireApplyLock(userDir string) (func() error, string, error) {
+	if dir, err := applyMachineLockDir(); err == nil {
+		release, lerr := lockInDir(dir, 0o777)
+		if lerr == nil {
+			return release, "", nil
+		}
+		if errors.Is(lerr, errApplyLockBusy) {
+			// Genuine machine-wide contention: another user's apply is
+			// writing. That is a refusal, never a reason to fall back.
+			return nil, "", lerr
+		}
+		// The machine path is unusable (permissions, a read-only volume, a
+		// platform whose lock primitive refuses): a per-user lock is better
+		// than none -- but the operator must see its narrower scope.
+		release, ferr := lockInDir(userDir, 0o700)
+		if ferr != nil {
+			return nil, "", ferr
+		}
+		return release, machineLockWarning, nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	release, ferr := lockInDir(userDir, 0o700)
+	if ferr != nil {
+		return nil, "", ferr
+	}
+	return release, machineLockWarning, nil
+}
+
+// lockInDir ensures dir, ensures the lock file exists with mode 0666 -- the
+// creation mode below is umask-filtered, so the chmod is explicit: the file's
+// whole purpose is that EVERY user on the machine can open and contend on this
+// one path -- and takes the non-blocking lock.
+func lockInDir(dir string, dirMode os.FileMode) (func() error, error) {
+	if dir == "" {
+		return nil, errors.New("no directory is available to hold the apply lock")
+	}
+	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return nil, err
 	}
-	l, err := filelock.TryLock(filepath.Join(dir, applyLockFile))
+	path := filepath.Join(dir, applyLockFile)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	// A chmod by a non-owner fails (EPERM) and changes nothing that matters:
+	// a file this user cannot chmod is either already openable by everyone or
+	// not openable by this user at all -- the open below decides.
+	_ = f.Chmod(0o666)
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	l, err := filelock.TryLock(path)
 	if err != nil {
 		if errors.Is(err, filelock.ErrLocked) {
 			return nil, errApplyLockBusy
@@ -316,19 +388,39 @@ func (a *App) PreviewApply(req PreviewRequest) (PreviewStartResult, error) {
 
 	scanCtx, cancel := context.WithCancel(ctx)
 	a.scanMu.Lock()
-	gate, gerr := a.gateLocked(gen)
-	if gerr != nil {
-		a.scanMu.Unlock()
-		cancel()
-		return PreviewStartResult{}, gerr
+	var g applyGate
+	var rev uint64
+	for {
+		if a.closing {
+			a.scanMu.Unlock()
+			cancel()
+			return PreviewStartResult{}, errAppClosing
+		}
+		gate, gerr := a.gateLocked(gen)
+		if gerr != nil {
+			a.scanMu.Unlock()
+			cancel()
+			return PreviewStartResult{}, gerr
+		}
+		if a.scanPhase == scanIdle {
+			g = *gate // snapshot the frozen fields for the goroutine; the gate stays
+			break
+		}
+		// A finishing scan emits scan:done before it releases the slot, and
+		// that event is often what clicked Preview: give it the bounded grace
+		// and re-validate rather than refuse an authorized preview.
+		if !a.waitForSlotIdleLocked() {
+			busy := a.busyErrLocked()
+			a.scanMu.Unlock()
+			cancel()
+			return PreviewStartResult{}, busy
+		}
 	}
-	if a.scanPhase != scanIdle {
-		busy := a.busyErrLocked()
-		a.scanMu.Unlock()
-		cancel()
-		return PreviewStartResult{}, busy
-	}
-	g := *gate // snapshot the frozen fields for the goroutine; the gate stays
+	// The preview captures (does not bump) the input revision: a new scan
+	// claim or an InvalidatePreview while this dry run walks raises the counter,
+	// and runPreview's store re-check refuses to mint an id into a handshake the
+	// operator has already moved past.
+	rev = a.inputRevision
 	a.scanSeq++
 	id := a.scanSeq
 	a.scanOp = opPreview
@@ -338,14 +430,16 @@ func (a *App) PreviewApply(req PreviewRequest) (PreviewStartResult, error) {
 	a.scanDone = make(chan struct{})
 	a.scanMu.Unlock()
 
-	go a.runPreview(scanCtx, cancel, g, id, server, export, auth, req.WholeExport)
+	go a.runPreview(scanCtx, cancel, g, id, server, export, auth, req.WholeExport, rev)
 	return PreviewStartResult{ID: id}, nil
 }
 
 // runPreview drives the dry run, mints the one-time id on a usable result,
 // emits apply:preview-progress / apply:preview-done, and releases the slot. It
 // takes no App lock across repairFn (scanMu only for phase transitions).
-func (a *App) runPreview(ctx context.Context, cancel context.CancelFunc, g applyGate, id uint64, server, export string, auth *nfs41.AuthSys, wholeExport bool) {
+// rev is the input revision captured at this preview's claim; an id may be
+// minted and stored only while it still stands (see PreviewApply).
+func (a *App) runPreview(ctx context.Context, cancel context.CancelFunc, g applyGate, id uint64, server, export string, auth *nfs41.AuthSys, wholeExport bool, rev uint64) {
 	defer cancel()
 
 	progress := func(p run.Progress) {
@@ -371,22 +465,33 @@ func (a *App) runPreview(ctx context.Context, cancel context.CancelFunc, g apply
 	}
 	report, runErr := repairFn(ctx, rep, progress, time.Now)
 
+	// The finishing transition is the last honest moment to ask whether this
+	// preview may still authorize anything. A CancelScan can land AFTER the
+	// engine returned a clean report and BEFORE this line -- the operator
+	// stopped this run, and no minted id may outlive that fact -- so re-check,
+	// under scanMu, the cancel flag, the context, the connection generation
+	// and the input revision. All must be clean for an id.
 	a.scanMu.Lock()
 	a.scanPhase = scanFinishing
+	cancelRequested := a.scanCancelRequested
+	ctxClean := ctx.Err() == nil
+	genClean := a.connGen.Load() == g.connGen
+	revClean := a.inputRevision == rev
 	a.scanMu.Unlock()
 
 	// A preview authorizes an apply only when it ran clean and saw the whole
-	// tree, on the exact spec the gate froze. Anything less -- a run error, an
-	// incomplete read, or spec bytes that no longer hash to the gate's digest --
+	// tree, on the exact spec the gate froze, on the connection and handshake
+	// it was launched against. Anything less -- a run error, an incomplete
+	// read, spec bytes that no longer hash to the gate's digest, or a
+	// cancel/disconnect/invalidate that landed while the engine returned --
 	// yields no id, so StartApply cannot be reached against an unproven tree.
 	errText := surfaceRepairError(&report, runErr)
 	var previewID string
 	var differed *DifferedAtScan
-	if runErr == nil && report.Complete && report.SpecSHA256 == g.specDigest {
-		previewID = newPreviewID()
-		differed = &DifferedAtScan{Mismatched: g.mismatched, At: g.scannedAt}
+	if runErr == nil && report.Complete && report.SpecSHA256 == g.specDigest && !cancelRequested && ctxClean && genClean && revClean {
+		newID := newPreviewID()
 		pend := &pendingPreview{
-			id:          previewID,
+			id:          newID,
 			scanID:      g.scanID,
 			specDigest:  g.specDigest,
 			specYAML:    append([]byte(nil), g.specYAML...),
@@ -402,13 +507,24 @@ func (a *App) runPreview(ctx context.Context, cancel context.CancelFunc, g apply
 			scannedAt:   g.scannedAt,
 		}
 		a.scanMu.Lock()
-		// Store only while THIS preview still owns the slot and the connection
-		// has not moved: a preview superseded by a new scan or a reconnect must
-		// not leave a live id behind.
-		if a.scanOp == opPreview && a.scanPhase == scanFinishing && a.connGen.Load() == g.connGen {
+		// Store only while THIS preview still owns the slot and every
+		// condition still holds at the storing instant; the emitted event
+		// carries the id only when it is genuinely stored, never a minted-
+		// then-rejected one.
+		stored := a.scanOp == opPreview && a.scanPhase == scanFinishing &&
+			a.connGen.Load() == g.connGen && !a.scanCancelRequested &&
+			ctx.Err() == nil && a.inputRevision == rev
+		if stored {
 			a.applyPreview = pend
 		}
 		a.scanMu.Unlock()
+		if stored {
+			previewID = newID
+			differed = &DifferedAtScan{Mismatched: g.mismatched, At: g.scannedAt}
+		}
+	}
+	if previewID == "" && errText == "" && (cancelRequested || !ctxClean) {
+		errText = "the preview was cancelled before its apply id was issued"
 	}
 
 	a.emit("apply:preview-done", PreviewDone{ID: id, PreviewID: previewID, Report: &report, DifferedAtLastScan: differed, Error: errText})
@@ -451,37 +567,65 @@ func (a *App) StartApply(req ApplyRequest) (ApplyStartResult, error) {
 	}
 
 	// Acquire the cross-process writer lock BEFORE touching App state, so a
-	// contended lock never burns the single-use id.
-	release, lerr := acquireApplyLock(scanStateDir())
+	// contended lock never burns the single-use id. lockWarn carries the
+	// machine-lock-unavailable warning into the apply report.
+	release, lockWarn, lerr := acquireApplyLock(scanStateDir())
 	if lerr != nil {
 		return ApplyStartResult{}, lerr
 	}
 
 	scanCtx, cancel := context.WithCancel(ctx)
 	a.scanMu.Lock()
-	pend, perr := a.peekPreviewLocked(req.PreviewID, gen)
-	if perr != nil {
-		a.scanMu.Unlock()
-		cancel()
-		_ = release()
-		return ApplyStartResult{}, perr
-	}
-	if pend.wholeExport && !req.AckWholeExport {
-		a.scanMu.Unlock()
-		cancel()
-		_ = release()
-		return ApplyStartResult{}, errWholeExportAck
-	}
-	if a.scanPhase != scanIdle {
-		busy := a.busyErrLocked()
-		a.scanMu.Unlock()
-		cancel()
-		_ = release()
-		return ApplyStartResult{}, busy
+	var p pendingPreview
+	for {
+		if a.closing {
+			a.scanMu.Unlock()
+			cancel()
+			_ = release()
+			return ApplyStartResult{}, errAppClosing
+		}
+		pend, perr := a.peekPreviewLocked(req.PreviewID, gen)
+		if perr != nil {
+			a.scanMu.Unlock()
+			cancel()
+			_ = release()
+			return ApplyStartResult{}, perr
+		}
+		if pend.wholeExport && !req.AckWholeExport {
+			a.scanMu.Unlock()
+			cancel()
+			_ = release()
+			return ApplyStartResult{}, errWholeExportAck
+		}
+		// Re-check the connection generation here, in the same critical
+		// section as the claim and right after the peek: the session may have
+		// detached (generation bumped, handshake cleared) while this call was
+		// acquiring the writer lock, and a write must never launch on a
+		// connection that is already gone.
+		if a.connGen.Load() != gen {
+			a.scanMu.Unlock()
+			cancel()
+			_ = release()
+			return ApplyStartResult{}, errPreviewInvalid
+		}
+		if a.scanPhase == scanIdle {
+			p = *pend
+			break
+		}
+		// The slot holder is finishing -- possibly the very preview whose done
+		// event launched this apply. Wait the bounded grace and re-run every
+		// check above (the finishing preview may have stored the id this call
+		// is about to use) instead of refusing on a stale view.
+		if !a.waitForSlotIdleLocked() {
+			busy := a.busyErrLocked()
+			a.scanMu.Unlock()
+			cancel()
+			_ = release()
+			return ApplyStartResult{}, busy
+		}
 	}
 	// All checks passed: consume the id (delete it -- single use) and claim the
 	// slot. Copy the preview's bound data before clearing the pointer.
-	p := *pend
 	a.applyPreview = nil
 	a.scanSeq++
 	id := a.scanSeq
@@ -492,7 +636,7 @@ func (a *App) StartApply(req ApplyRequest) (ApplyStartResult, error) {
 	a.scanDone = make(chan struct{})
 	a.scanMu.Unlock()
 
-	go a.runApply(scanCtx, cancel, p, id, server, export, auth, release)
+	go a.runApply(scanCtx, cancel, p, id, server, export, auth, release, lockWarn)
 	return ApplyStartResult{ID: id}, nil
 }
 
@@ -524,7 +668,11 @@ func (a *App) peekPreviewLocked(id string, gen uint64) (*pendingPreview, error) 
 // apply:progress / apply:done, releases the slot and the writer lock, and clears
 // the gate so a second Apply needs a fresh scan and preview. It takes no App
 // lock across repairFn.
-func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pendingPreview, id uint64, server, export string, auth *nfs41.AuthSys, releaseLock func() error) {
+// lockWarn, when non-empty (machineLockWarning), is appended to the report's
+// Warnings before it is saved and emitted: the operator must see, on the very
+// screen that reports the write, that this apply's cross-process exclusion was
+// only per-user.
+func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pendingPreview, id uint64, server, export string, auth *nfs41.AuthSys, releaseLock func() error, lockWarn string) {
 	defer cancel()
 	// The writer lock is released exactly when the apply goroutine ends -- defer
 	// ordering puts it last, after the slot is closed and the report saved.
@@ -552,6 +700,9 @@ func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pending
 		WholeExport: p.wholeExport,
 	}
 	report, runErr := repairFn(ctx, rep, progress, time.Now)
+	if lockWarn != "" {
+		report.Warnings = append(report.Warnings, lockWarn)
+	}
 
 	a.scanMu.Lock()
 	a.scanPhase = scanFinishing
@@ -569,7 +720,10 @@ func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pending
 
 	// Release the slot and clear the gate: an apply consumes the authorization
 	// it was built on, so a second Apply cannot reuse the old scan+preview.
+	// The clear is a gate change: bump the revision so an in-flight operation
+	// that captured the old handshake cannot publish into it.
 	a.scanMu.Lock()
+	a.bumpInputRevisionLocked()
 	a.scanCancel = nil
 	a.scanPhase = scanIdle
 	a.scanOp = opNone
@@ -614,11 +768,52 @@ func (a *App) LastApply() (ApplyReportResult, error) {
 	return ApplyReportResult{Found: true, Historical: true, Report: &r}, nil
 }
 
+// bumpInputRevisionLocked raises the invalidation counter and returns the new
+// value. Caller holds scanMu. It fires on every event that makes an in-flight
+// operation's result stale: a new scan claim, a gate change, a connection
+// teardown/detach, and the frontend's InvalidatePreview.
+func (a *App) bumpInputRevisionLocked() uint64 {
+	a.inputRevision++
+	return a.inputRevision
+}
+
+// InvalidatePreview drops the outstanding preview id, so a later StartApply
+// with it is refused and the operator must preview again (design section 4's
+// invalidation rules: "back from confirm" and input edits throw the downstream
+// result away). Safe to call at any time, with or without a session, a gate or
+// a preview; it never waits on an operation. It also bumps the input revision,
+// which additionally forbids an IN-FLIGHT preview (one between its claim and
+// its id mint) from storing an id the operator has already invalidated. The
+// scan's gate is left alone: the authorization to preview survives; only the
+// issued answer does not.
+func (a *App) InvalidatePreview() {
+	a.scanMu.Lock()
+	a.bumpInputRevisionLocked()
+	a.applyPreview = nil
+	a.scanMu.Unlock()
+}
+
 // closeBlocked reports whether an apply owns the slot, in which case the window
 // must not close (the write is not interruptible in this version). Reads, scans
 // and previews never block the close. Used by main.go's OnBeforeClose.
 func (a *App) closeBlocked() bool {
 	a.scanMu.Lock()
 	defer a.scanMu.Unlock()
+	return a.scanPhase != scanIdle && a.scanOp == opApply
+}
+
+// beginClose is the OnBeforeClose decision: mark the app closing and report
+// whether the close must be prevented, in ONE scanMu critical section. The mark
+// makes every later scan/preview/apply claim refuse, which closes the window
+// where OnBeforeClose passed on an idle slot while a StartApply was still
+// between its checks and its claim: that claim now refuses instead of
+// launching a write the operator has already closed the window on. When an
+// apply already holds the slot the close is refused (the check and the mark
+// stay atomic either way); the writer finishes, and the next close attempt --
+// nothing new can have started behind it -- succeeds.
+func (a *App) beginClose() bool {
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	a.closing = true
 	return a.scanPhase != scanIdle && a.scanOp == opApply
 }

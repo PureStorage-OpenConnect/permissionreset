@@ -574,7 +574,7 @@ globalThis.window = {};
 {
   const m = await import(%q + '?nostub');
   eq('isMock true without bindings', m.isMock, true);
-  const calls = ['capabilities','connect','exports','listDir','capture','verify','buildSpec','saveSpec','saclPlan','savePlan','chooseScratch','chooseSpec','startScan','cancelScan','lastScan','previewApply','startApply','lastApply','disconnect'];
+  const calls = ['capabilities','connect','exports','listDir','capture','verify','buildSpec','saveSpec','saclPlan','savePlan','chooseScratch','chooseSpec','startScan','cancelScan','lastScan','previewApply','invalidatePreview','startApply','lastApply','disconnect'];
   for (const fn of calls) {
     ok('api.' + fn + ' exists', typeof m.api[fn] === 'function');
     let msg = 'NO-REJECT';
@@ -620,14 +620,24 @@ globalThis.location = { search: '?mock=1' };
   msg = '';
   try { await m.api.startApply({ previewId: pd.previewId, ackRecovery: true, ackCanary: false }); } catch (e) { msg = e.message; }
   ok('mock enforces both acks', msg.indexOf('confirm both acknowledgements') === 0);
+  // invalidatePreview ("back from confirm" / input edit) drops the issued id,
+  // and a fresh preview reissues one (mirrors apply.go's InvalidatePreview).
+  await m.api.invalidatePreview();
+  msg = '';
+  try { await m.api.startApply({ previewId: pd.previewId, ackRecovery: true, ackCanary: true }); } catch (e) { msg = e.message; }
+  ok('mock invalidatePreview drops the outstanding id', msg.indexOf('this preview is no longer valid') === 0);
+  const prevDone2 = new Promise((res) => m.onApplyPreviewDone(res));
+  await m.api.previewApply({ wholeExport: false });
+  const pd2 = await prevDone2;
+  ok('mock re-preview mints a fresh id', typeof pd2.previewId === 'string' && pd2.previewId.length === 32);
   const applyDone = new Promise((res) => m.onApplyDone(res));
   m.onApplyProgress(() => {});
-  const ar = await m.api.startApply({ previewId: pd.previewId, ackRecovery: true, ackCanary: true });
+  const ar = await m.api.startApply({ previewId: pd2.previewId, ackRecovery: true, ackCanary: true });
   const ad = await applyDone;
   eq('mock apply echoes its id', ad.id, ar.id);
   ok('mock apply report', ad.report.verdict === 'applied' && ad.report.counts.written > 0);
   msg = '';
-  try { await m.api.startApply({ previewId: pd.previewId, ackRecovery: true, ackCanary: true }); } catch (e) { msg = e.message; }
+  try { await m.api.startApply({ previewId: pd2.previewId, ackRecovery: true, ackCanary: true }); } catch (e) { msg = e.message; }
   ok('mock preview id is single use', msg.indexOf('this preview is no longer valid') === 0);
   msg = '';
   try { await m.api.previewApply({}); } catch (e) { msg = e.message; }
@@ -647,7 +657,7 @@ globalThis.location = { search: '' };
   const calls = [];
   const events = [];
   const App = {};
-  for (const go of ['BuildSpec','PreviewApply','StartApply','LastApply','StartScan']) {
+  for (const go of ['BuildSpec','PreviewApply','InvalidatePreview','StartApply','LastApply','StartScan']) {
     App[go] = (req) => { calls.push([go, req]); return Promise.resolve({ id: 42 }); };
   }
   globalThis.window = { go: { main: { App } }, runtime: { EventsOn: (name) => events.push(name) } };
@@ -660,6 +670,8 @@ globalThis.location = { search: '' };
   ok('App.BuildSpec called with the form', calls.some((c) => c[0] === 'BuildSpec' && c[1].probeDir === '/p'));
   await m.api.previewApply({ wholeExport: true });
   ok('App.PreviewApply called', calls.some((c) => c[0] === 'PreviewApply' && c[1].wholeExport === true));
+  await m.api.invalidatePreview();
+  ok('App.InvalidatePreview called', calls.some((c) => c[0] === 'InvalidatePreview'));
   await m.api.startApply({ previewId: 'p', ackRecovery: true, ackCanary: true, ackWholeExport: true });
   ok('App.StartApply called', calls.some((c) => c[0] === 'StartApply' && c[1].previewId === 'p' && c[1].ackRecovery === true && c[1].ackCanary === true && c[1].ackWholeExport === true));
   await m.api.lastApply();

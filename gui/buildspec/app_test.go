@@ -38,9 +38,38 @@ type fakeRuntime struct {
 	dirErr   error
 	filePath string
 	fileErr  error
+
+	// emitGate, when set (parkEmit), makes the next emit of that event name
+	// pause BEFORE recording: it signals emitParked and waits for emitGo. That
+	// reproduces the window between "the operation announced its completion"
+	// and "the operation released the slot" -- exactly where a frontend
+	// reacting to the event used to meet a busy refusal. The channels are set
+	// at construction; the gate itself is guarded by mu.
+	emitGate   string
+	emitParked chan string
+	emitGo     chan struct{}
+}
+
+func (f *fakeRuntime) parkEmit(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.emitGate = name
+}
+
+func (f *fakeRuntime) gateFor(name string) (chan string, chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.emitGate != name || f.emitParked == nil {
+		return nil, nil
+	}
+	return f.emitParked, f.emitGo
 }
 
 func (f *fakeRuntime) EventsEmit(ctx context.Context, name string, data ...interface{}) {
+	if parked, goCh := f.gateFor(name); parked != nil {
+		parked <- name
+		<-goCh
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.events = append(f.events, name)

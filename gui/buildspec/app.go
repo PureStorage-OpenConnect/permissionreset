@@ -158,6 +158,19 @@ type App struct {
 	// concurrent scan claim or a generation change.
 	applyGate    *applyGate
 	applyPreview *pendingPreview
+	// inputRevision counts apply-handshake invalidations (see apply.go's
+	// InvalidatePreview): the frontend's "back from confirm" and input edits,
+	// every new scan claim and every gate change bump it. In-flight scans and
+	// previews capture it at their claim and may not publish a gate or mint a
+	// preview id once it moved -- the tree they are reporting on is no longer
+	// the one the operator is looking at. Guarded by scanMu with the rest of
+	// the handshake.
+	inputRevision uint64
+	// closing marks an accepted window close (main.go's OnBeforeClose marks it
+	// atomically with the apply check). New scans/previews/applies refuse once
+	// it is set, so nothing can claim the slot between the operator's close and
+	// the app's exit. Guarded by scanMu.
+	closing bool
 
 	// emitMu guards emitCtx, the Wails context delivered by startup. Kept
 	// separate from mu so event emission never waits behind session traffic.
@@ -269,6 +282,7 @@ func (a *App) tick() {
 		// The connection is gone: the apply handshake that was bound to it dies
 		// with it (a preview id must never survive a reconnect -- design
 		// section 4). scanPhase is idle here, so no operation can be running.
+		a.bumpInputRevisionLocked()
 		a.applyGate = nil
 		a.applyPreview = nil
 	}
@@ -281,6 +295,14 @@ func (a *App) tick() {
 	a.emit("session:lost", "idle timeout")
 }
 
+// shutdownWriterGrace bounds how long shutdown waits, OFF-lock, for an apply
+// that owns the slot to finish writing before the app goes away anyway. The
+// close path normally refuses the close while an apply runs (beginClose), so
+// shutdown only meets one if the window was torn down another way; waiting the
+// writer out is the honest answer, skipping it would let the process exit
+// mid-write. A package var so tests shrink it.
+var shutdownWriterGrace = 30 * time.Second
+
 func (a *App) shutdown(ctx context.Context) {
 	a.connGen.Add(1)
 	// Interrupt AND drain a running scan first, without holding a.mu: a scan
@@ -289,6 +311,17 @@ func (a *App) shutdown(ctx context.Context) {
 	// If the drain times out, proceed anyway — the window is closing.
 	if err := a.stopScanAndDrain(); err != nil {
 		a.addLog("shutdown: " + err.Error())
+	}
+	// stopScanAndDrain never drains an apply (its Disconnect/shutdown caller
+	// contract is to answer promptly), but shutdown IS the last line: an apply
+	// that owns the slot now is mid-write, and exiting around it would orphan
+	// the write with no window left to report to. Wait, off-lock, bounded.
+	if done := a.activeApplyDone(); done != nil {
+		select {
+		case <-done:
+		case <-time.After(shutdownWriterGrace):
+			a.addLog("shutdown: apply did not finish within " + shutdownWriterGrace.String())
+		}
 	}
 	a.mu.Lock()
 	if a.stopTicker != nil {
@@ -567,6 +600,7 @@ func (a *App) swapConnectionLocked() (claim uint64, old sess, replaced *captured
 		return 0, nil, nil, true
 	}
 	claim = a.connGen.Add(1)
+	a.bumpInputRevisionLocked()
 	a.applyGate = nil
 	a.applyPreview = nil
 	old = a.sess
@@ -592,10 +626,24 @@ func (a *App) handleSessionErr(origin sess, err error) error {
 		// Detach under a.mu; Close (a network call) off-lock. The lost/expired
 		// verdict is the session's own, so clearing the current pointer matches
 		// the old in-lock behavior — and Connect serializes any swap anyway.
+		// Detach under a.mu, and -- taking scanMu inside it, the stated lock
+		// order -- bump the connection generation and clear the apply
+		// handshake in that same critical section. Without the bump, a
+		// StartApply that had already snapshotted this session would find the
+		// generation unmoved, pass its preview re-checks and consume the id to
+		// WRITE with a session that just died; the bump makes every in-flight
+		// claim and every outstanding gate/preview refuse, exactly as the idle
+		// tick's detach does.
 		a.mu.Lock()
 		current := a.sess == origin
 		if current {
 			a.sess = nil
+			a.scanMu.Lock()
+			a.connGen.Add(1)
+			a.bumpInputRevisionLocked()
+			a.applyGate = nil
+			a.applyPreview = nil
+			a.scanMu.Unlock()
 		}
 		a.mu.Unlock()
 		if current {

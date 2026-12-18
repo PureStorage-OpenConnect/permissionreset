@@ -37,8 +37,11 @@ func main() {
 		// Closing the window while an apply is mid-write would orphan a run
 		// the operator did not ask to abandon, so the close is refused and the
 		// frontend is told why. Every other time the window closes normally.
+		// beginClose marks the app closing in the same decision, so no new
+		// scan/preview/apply can claim the slot between an accepted close and
+		// the process exit.
 		OnBeforeClose: func(ctx context.Context) (prevent bool) {
-			if app.closeBlocked() {
+			if app.beginClose() {
 				app.emit("app:close-blocked", "an apply is running; the window stays open until it finishes")
 				return true
 			}

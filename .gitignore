@@ -33,3 +33,6 @@ CLAUDE.local.md
 
 # Private public-scan denylist (a symlink to the lab checkout); never publish.
 /tools/public-scan/denylist.txt
+
+# loose cross-build output of the GUI
+gui/buildspec/buildspec.exe

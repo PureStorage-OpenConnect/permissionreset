@@ -191,7 +191,9 @@ func waitForApplyDone(t *testing.T, rt *fakeRuntime) ApplyDone {
 func useAlwaysFreeLock(t *testing.T) {
 	t.Helper()
 	orig := acquireApplyLock
-	acquireApplyLock = func(string) (func() error, error) { return func() error { return nil }, nil }
+	acquireApplyLock = func(string) (func() error, string, error) {
+		return func() error { return nil }, "", nil
+	}
 	t.Cleanup(func() { acquireApplyLock = orig })
 }
 
@@ -726,10 +728,32 @@ func TestSlotExclusiveWhileApplying(t *testing.T) {
 	if _, err := a.PreviewApply(PreviewRequest{}); err == nil {
 		t.Error("PreviewApply while applying = nil, want the slot refused")
 	}
-	// A second apply reaches the slot check (always-free lock) and is refused
-	// for a busy slot, naming the apply.
-	if _, err := a.StartApply(ApplyRequest{PreviewID: strings.Repeat("f", 32), AckRecovery: true, AckCanary: true}); err == nil {
+	// A second apply must fail on the SLOT, not on preview validation: an
+	// unknown id would refuse before the slot was ever consulted and prove
+	// nothing. Plant a fresh preview bound to the live gate and generation
+	// (the parked apply consumed the real id), so validation passes and the
+	// busy-slot refusal is the only answer the claim can give.
+	a.scanMu.Lock()
+	gate := a.applyGate
+	if gate == nil {
+		a.scanMu.Unlock()
+		t.Fatal("setup: the apply consumed its gate before finishing")
+	}
+	validID := strings.Repeat("a", 32)
+	a.applyPreview = &pendingPreview{
+		id:         validID,
+		scanID:     gate.scanID,
+		specDigest: gate.specDigest,
+		connGen:    gate.connGen,
+		expiresAt:  time.Now().Add(time.Minute),
+	}
+	a.scanMu.Unlock()
+	if _, err := a.StartApply(ApplyRequest{PreviewID: validID, AckRecovery: true, AckCanary: true}); err == nil {
 		t.Error("second StartApply while applying = nil, want a refusal")
+	} else if errors.Is(err, errPreviewInvalid) {
+		t.Errorf("second StartApply failed preview validation (%v), want the busy-slot refusal it hides", err)
+	} else if !strings.Contains(err.Error(), "apply is already running") {
+		t.Errorf("second StartApply = %v, want the busy-slot refusal naming the apply", err)
 	}
 }
 
@@ -938,14 +962,14 @@ func TestApplyWriterLockBusyRefusedAndReleasedAfterDone(t *testing.T) {
 	var acquires, releases int32
 	released := make(chan struct{})
 	orig := acquireApplyLock
-	acquireApplyLock = func(string) (func() error, error) {
+	acquireApplyLock = func(string) (func() error, string, error) {
 		atomic.AddInt32(&acquires, 1)
 		return func() error {
 			if atomic.AddInt32(&releases, 1) == 1 {
 				close(released)
 			}
 			return nil
-		}, nil
+		}, "", nil
 	}
 	t.Cleanup(func() { acquireApplyLock = orig })
 
@@ -980,9 +1004,9 @@ func TestApplyRefusedWhenWriterLockBusy(t *testing.T) {
 
 	orig := acquireApplyLock
 	var acquires int32
-	acquireApplyLock = func(string) (func() error, error) {
+	acquireApplyLock = func(string) (func() error, string, error) {
 		atomic.AddInt32(&acquires, 1)
-		return nil, errApplyLockBusy
+		return nil, "", errApplyLockBusy
 	}
 	t.Cleanup(func() { acquireApplyLock = orig })
 

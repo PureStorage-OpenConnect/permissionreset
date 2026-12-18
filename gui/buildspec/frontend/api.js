@@ -15,7 +15,8 @@
 // BuildResult{yaml,...,daclOnly,refusal}; StartScan(ScanRequest{specYaml,root,
 // excludes,wholeExport}) -> {id}; PreviewApply(PreviewRequest{wholeExport}) ->
 // {id}; StartApply(ApplyRequest{previewId,ackRecovery,ackCanary,ackWholeExport})
-// -> {id}; LastApply() -> {found,historical,report}. Events: scan:progress /
+// -> {id}; InvalidatePreview() -> null (drops the outstanding preview id);
+// LastApply() -> {found,historical,report}. Events: scan:progress /
 // scan:done, apply:preview-progress / apply:preview-done (PreviewDone:
 // {id,previewId,report,differedAtLastScan,error}), apply:progress / apply:done
 // (ApplyDone: {id,report,error,saveError}), app:close-blocked, session:lost,
@@ -97,6 +98,10 @@ function realApi() {
     cancelScan: () => App.CancelScan(),
     lastScan: () => App.LastScan(),
     previewApply: (req) => App.PreviewApply(req), // PreviewRequest{wholeExport} -> {id}
+    // invalidatePreview drops the outstanding one-time preview id ("back from
+    // confirm", input edits): a later StartApply with it is refused and the
+    // operator must preview again. Safe to call at any time.
+    invalidatePreview: () => App.InvalidatePreview(),
     startApply: (req) => App.StartApply(req), // ApplyRequest{previewId,ack*} -> {id}
     lastApply: () => App.LastApply(),
     disconnect: () => App.Disconnect(),
@@ -135,6 +140,7 @@ function unavailableApi() {
     cancelScan: fail,
     lastScan: fail,
     previewApply: fail,
+    invalidatePreview: fail,
     startApply: fail,
     lastApply: fail,
     disconnect: fail,
@@ -336,6 +342,12 @@ function mockApi() {
   // the pending one-time preview id, and the last persisted apply report.
   let mockGate = null; // {mismatched, scannedAt} while a scan authorizes a preview
   let mockPendingPreview = null; // {id} consumed by startApply
+  // Mirrors the backend's inputRevision (apply.go's InvalidatePreview): raised
+  // by invalidatePreview, a new scan, a reconnect and a disconnect. A preview
+  // in flight at claim time carries its own number and mints NO id once the
+  // counter has moved -- the operator invalidated the handshake it was
+  // reporting into.
+  let mockPreviewRev = 0;
   let mockPreviewOp = null; // preview in flight {id, root, timer}
   let mockApplyOp = null; // apply in flight {id, root, timer}
   let lastApplyReport = null;
@@ -502,6 +514,7 @@ function mockApi() {
         // backend binds both to the connection generation.
         mockGate = null;
         mockPendingPreview = null;
+        mockPreviewRev++;
         return { root: '/data', warnings: [] };
       });
     },
@@ -560,6 +573,7 @@ function mockApi() {
       // scan.go clear both in the claim).
       mockGate = null;
       mockPendingPreview = null;
+      mockPreviewRev++;
       // req.total is a mock-only knob (the real backend ignores unknown JSON
       // fields) so a scripted drive can finish a scan fast.
       const total = typeof req.total === 'number' && req.total > 0 ? req.total : 840;
@@ -592,6 +606,7 @@ function mockApi() {
       const root = wholeExport ? '/data' : g.root;
       const candidates = g.mismatched + 4; // dry run counts already-correct objects too
       mockPreviewOp = { id, root };
+      const revAtLaunch = mockPreviewRev; // like runPreview's captured revision
       delay(200).then(() => {
         if (!mockPreviewOp || mockPreviewOp.id !== id) return;
         fireApplyPreviewProgress({ id, enumerated: Math.floor(candidates / 2), excluded: 5, symlinks: 1, errors: 0, elapsedMs: 200 });
@@ -600,19 +615,30 @@ function mockApi() {
         const op = mockPreviewOp;
         if (!op || op.id !== id) return;
         mockPreviewOp = null;
-        const previewId = mockHex32();
-        // The id lives until consumed, invalidated by a new scan/reconnect, or
-        // expired — like pendingPreview in apply.go.
-        mockPendingPreview = { id: previewId };
+        const stale = revAtLaunch !== mockPreviewRev; // invalidated mid-flight
+        let previewId = '';
+        if (!stale) {
+          previewId = mockHex32();
+          // The id lives until consumed, invalidated by a new scan/reconnect,
+          // or expired — like pendingPreview in apply.go.
+          mockPendingPreview = { id: previewId };
+        }
         fireApplyPreviewDone({
           id,
-          previewId,
+          previewId: previewId || undefined,
           report: mockRepairReport('preview', root, candidates, 0),
-          differedAtLastScan: { mismatched: g.mismatched, at: g.scannedAt },
+          differedAtLastScan: stale ? undefined : { mismatched: g.mismatched, at: g.scannedAt },
           error: '',
         });
       });
       return Promise.resolve({ id });
+    },
+    // Drop the outstanding preview id and forbid an in-flight preview from
+    // issuing one (the backend's InvalidatePreview; safe any time).
+    invalidatePreview: () => {
+      mockPreviewRev++;
+      mockPendingPreview = null;
+      return Promise.resolve();
     },
     // StartApply: both recovery acks first, then the one-time id (consumed on
     // success), then the write, reported through apply:progress / apply:done.
@@ -657,6 +683,7 @@ function mockApi() {
       if (mockScan && mockScan.running) mockFinish('cancelled');
       mockGate = null;
       mockPendingPreview = null;
+      mockPreviewRev++;
       session = null;
       return delay(80).then(() => ({}));
     },
