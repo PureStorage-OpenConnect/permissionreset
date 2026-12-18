@@ -2,6 +2,8 @@ package repair
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -752,5 +754,56 @@ func TestSaveLoadRoundTripCorruptAndMode(t *testing.T) {
 		t.Errorf("LoadReport of corrupt file = (ok=%v, err=nil, report=%+v), want a non-nil error", ok, r)
 	} else if ok {
 		t.Errorf("LoadReport of corrupt file reported ok=true with err=%v", err)
+	}
+}
+
+// TestReportCarriesSpecSHA256: Run stamps the report with the SHA-256 of the
+// exact spec bytes it ran, so the GUI's apply gate can prove a preview and the
+// apply that consumed its id ran the same frozen spec. The digest must be the
+// plain hash of SpecYAML (no trim -- the GUI trims before it hands bytes here),
+// present for a clean run and preserved across the durable save/load round trip.
+func TestReportCarriesSpecSHA256(t *testing.T) {
+	sum := sha256.Sum256([]byte(aclSpec))
+	want := hex.EncodeToString(sum[:])
+
+	tr := buildTree(treeOpts{dirs: 2, files: 3})
+	rep, err := Run(context.Background(), Request{
+		Root: "/root", SpecYAML: []byte(aclSpec), Mode: ModePreview, Transport: tr, Workers: 2,
+	}, nil, fixedClock(t))
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	if rep.SpecSHA256 != want {
+		t.Errorf("SpecSHA256 = %q, want %q (sha256 of the exact bytes)", rep.SpecSHA256, want)
+	}
+
+	dir := t.TempDir()
+	if err := SaveReport(dir, rep); err != nil {
+		t.Fatalf("SaveReport: %v", err)
+	}
+	loaded, ok, err := LoadReport(dir)
+	if err != nil || !ok {
+		t.Fatalf("LoadReport: ok=%v err=%v", ok, err)
+	}
+	if loaded.SpecSHA256 != want {
+		t.Errorf("reloaded SpecSHA256 = %q, want %q", loaded.SpecSHA256, want)
+	}
+
+	// A guard refusal still carries the digest (the bytes were known before the
+	// refusal), but a run handed only a *Spec -- no bytes -- leaves it empty.
+	refused, _ := Run(context.Background(), Request{
+		Root: "", SpecYAML: []byte(aclSpec), Mode: ModePreview, Transport: tr,
+	}, nil, fixedClock(t))
+	if refused.SpecSHA256 != want {
+		t.Errorf("guard-refused report SpecSHA256 = %q, want %q", refused.SpecSHA256, want)
+	}
+	noBytes, err := Run(context.Background(), Request{
+		Root: "/root", Spec: mustSpec(t), Mode: ModePreview, Transport: tr, Workers: 2,
+	}, nil, fixedClock(t))
+	if err != nil {
+		t.Fatalf("preview via *Spec: %v", err)
+	}
+	if noBytes.SpecSHA256 != "" {
+		t.Errorf("a *Spec run (no bytes) reported SpecSHA256 = %q, want empty", noBytes.SpecSHA256)
 	}
 }

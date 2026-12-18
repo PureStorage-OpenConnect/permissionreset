@@ -19,6 +19,8 @@ package repair
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -205,6 +207,13 @@ type Report struct {
 	Server string `json:"server,omitempty"`
 	Export string `json:"export,omitempty"`
 
+	// SpecSHA256 is the hex SHA-256 of the spec bytes this run used, so a
+	// caller (the GUI's apply gate) can prove a preview and the apply that
+	// consumes it ran the SAME frozen spec bytes. It is "" when the run was
+	// handed a *Spec without bytes to hash (only the byte form is hashable);
+	// the GUI always supplies SpecYAML, so a GUI report always carries it.
+	SpecSHA256 string `json:"specSHA256,omitempty"`
+
 	Counts Counts `json:"counts"`
 
 	// Complete is true only when the run reached the whole tree without being
@@ -256,6 +265,15 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 	if now == nil {
 		now = time.Now
 	}
+	// specDigest is the hash the GUI's apply gate binds a preview to: the exact
+	// bytes this run applied, so the preview and the apply that consumes its id
+	// provably ran the same spec. Only the byte form is hashable; a run handed a
+	// *Spec with no bytes leaves it empty.
+	var specDigest string
+	if len(req.SpecYAML) > 0 {
+		sum := sha256.Sum256(req.SpecYAML)
+		specDigest = hex.EncodeToString(sum[:])
+	}
 	sp := req.Spec
 	if sp == nil {
 		if len(req.SpecYAML) == 0 {
@@ -274,6 +292,7 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 				Root:       req.Root,
 				Server:     req.Server,
 				Export:     req.Export,
+				SpecSHA256: specDigest,
 				Complete:   false,
 				Incomplete: []string{"refused before any server contact: the spec did not parse: " + err.Error()},
 			}, fmt.Errorf("repair: parse spec: %w", err)
@@ -296,6 +315,7 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 			Root:       req.Root,
 			Server:     req.Server,
 			Export:     req.Export,
+			SpecSHA256: specDigest,
 			Complete:   false,
 			Incomplete: []string{"refused before any server contact: " + guardPlain(gErr)},
 		}, gErr
@@ -410,6 +430,7 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 	cancelled := ctx.Err() != nil || errors.Is(runErr, context.Canceled)
 
 	rep := buildReport(req, started, finished, res, logSink, errSink, runErr, cancelled)
+	rep.SpecSHA256 = specDigest
 	rep.Sample = sample
 	if sampleWarning != "" {
 		rep.Warnings = append(rep.Warnings, sampleWarning)
