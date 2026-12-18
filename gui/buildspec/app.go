@@ -137,8 +137,27 @@ type App struct {
 	// scanSeq numbers launched scans under scanMu. StartScan returns the id of
 	// the scan it launched and every scan:progress / scan:done event carries
 	// it, so the frontend can tell a late reply for an old scan from state
-	// that belongs to the current one.
+	// that belongs to the current one. The SAME counter numbers previews and
+	// applies (they share this one slot), so those events carry ids from the
+	// same sequence and a stale event is still recognizably stale.
 	scanSeq uint64
+	// scanOp names which operation currently holds the single slot --
+	// opScan, opPreview or opApply -- or opNone when the slot is idle. It sits
+	// beside scanPhase (which stays the running/finishing granularity CancelScan
+	// races depend on) and answers the question Phase cannot: WHICH operation is
+	// running, so Cancel refuses during an apply, Connect/Disconnect refuse
+	// during an apply, and the window close is blocked during an apply. Guarded
+	// by scanMu, set on claim and cleared to opNone on release.
+	scanOp opKind
+	// applyGate and applyPreview are the apply handshake (see apply.go): the
+	// complete-mismatch scan that unlocked Apply, and the one outstanding
+	// preview its id authorizes. Both live under scanMu -- the same lock as the
+	// slot and scanOp -- because their whole contract is to be valid only while
+	// this exact connection generation and slot hold: claiming the slot,
+	// clearing the gate and consuming a preview must all be atomic against a
+	// concurrent scan claim or a generation change.
+	applyGate    *applyGate
+	applyPreview *pendingPreview
 
 	// emitMu guards emitCtx, the Wails context delivered by startup. Kept
 	// separate from mu so event emission never waits behind session traffic.
@@ -159,17 +178,6 @@ func (a *App) session() sess {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.sess
-}
-
-// detachSession removes and returns the live session (nil if none). Closing
-// the returned session must happen with no App lock held.
-func (a *App) detachSession() sess {
-	a.connGen.Add(1)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	s := a.sess
-	a.sess = nil
-	return s
 }
 
 // claimCurrent reports whether a Connect's generation claim is still the live
@@ -258,6 +266,11 @@ func (a *App) tick() {
 	if detach {
 		a.connGen.Add(1)
 		a.sess = nil
+		// The connection is gone: the apply handshake that was bound to it dies
+		// with it (a preview id must never survive a reconnect -- design
+		// section 4). scanPhase is idle here, so no operation can be running.
+		a.applyGate = nil
+		a.applyPreview = nil
 	}
 	a.scanMu.Unlock()
 	a.mu.Unlock()
@@ -470,14 +483,14 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 	// keep-the-old-session-on-failure contract, and a half-live session under
 	// a UI that just announced "connecting" would be worse than none.
 	a.mu.Lock()
-	claim := a.connGen.Add(1)
-	old := a.sess
-	a.sess = nil
-	// In the same critical section: which scan, if any, belongs to the session
-	// being replaced. Lock order is a.mu -> scanMu (see scan.go); no path takes
-	// them the other way, so this nesting is safe.
-	replaced := a.captureScan()
+	claim, old, replaced, applyBusy := a.swapConnectionLocked()
 	a.mu.Unlock()
+	if applyBusy {
+		// An apply owns the slot: refuse the reconnect BEFORE the generation
+		// moved (swapConnectionLocked refuses to bump the generation in that
+		// case), so the running write keeps its connection untouched.
+		return ConnectResult{}, errApplyRunning
+	}
 
 	if connectClaimedHook != nil {
 		connectClaimedHook()
@@ -532,6 +545,37 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 // generation while this one was dialling, so the built session was closed
 // instead of installed.
 var errConnectSuperseded = errors.New("connection attempt superseded")
+
+// swapConnectionLocked performs the atomic half of a Connect's teardown-and-
+// replace, and must be called with a.mu held. It takes scanMu (lock order
+// a.mu -> scanMu; see scan.go) to make the apply refusal, the generation bump,
+// the handshake clear and the capture of the running operation ONE decision.
+//
+// If an apply holds the slot it changes nothing and returns applyBusy=true:
+// a running write is not interrupted and, crucially, its generation is NOT
+// bumped, so the apply's later gate/preview re-checks still match. Otherwise it
+// bumps the generation (invalidating every older in-flight Connect and every
+// pending gate/preview, since those are bound to the old generation), clears
+// the apply handshake, detaches the current session, and captures whichever
+// scan or preview (if any) owned the slot so the caller can stop it OFF-lock.
+// The returned claim is the new generation; the caller uses it to decide
+// whether a superseded attempt may still stop the captured operation.
+func (a *App) swapConnectionLocked() (claim uint64, old sess, replaced *capturedScan, applyBusy bool) {
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	if a.scanPhase != scanIdle && a.scanOp == opApply {
+		return 0, nil, nil, true
+	}
+	claim = a.connGen.Add(1)
+	a.applyGate = nil
+	a.applyPreview = nil
+	old = a.sess
+	a.sess = nil
+	if a.scanPhase != scanIdle {
+		replaced = &capturedScan{id: a.scanSeq, cancel: a.scanCancel, done: a.scanDone}
+	}
+	return claim, old, replaced, false
+}
 
 // handleSessionErr classifies err: if it is ErrSessionLost or ErrExpired, the
 // session is closed, nilled, and a "session:lost" event is emitted. Callers
@@ -896,25 +940,35 @@ func (a *App) ChooseScratch() (SaveResult, error) {
 	return SaveResult{Path: path}, nil
 }
 
-// Disconnect closes the active session, if any. A running Scan is interrupted
-// and drained FIRST -- waiting the same full way CancelScan does, so the
-// operator who hit Disconnect never sees that scan's report land after the
+// Disconnect closes the active session, if any. A running scan or preview is
+// interrupted and drained FIRST -- waiting the same full way CancelScan does,
+// so the operator who hit Disconnect never sees that report land after the
 // session it belonged to is gone -- and that wait happens with no App lock
 // held. Holding a.mu across the drain would recreate the exact deadlock this
 // refactor removes: the scan cannot finish saving/emitting its report while
 // Disconnect sits on the lock every completion path needs.
+//
+// An apply is the exception: Disconnect REFUSES while one owns the slot, so a
+// write is never torn down from under the operator. The refusal and the actual
+// swap (generation bump, handshake clear, session detach) happen atomically in
+// swapConnectionLocked, so no apply can slip into the window between deciding
+// to refuse and moving the generation.
 func (a *App) Disconnect() error {
-	// Move the connection generation first: a StartScan that snapshotted the
-	// old endpoint can no longer claim the scan slot after the drain below.
-	a.connGen.Add(1)
-	scanErr := a.stopScanAndDrain()
-	s := a.detachSession()
-	if s == nil {
-		return scanErr
+	a.mu.Lock()
+	_, s, replaced, applyBusy := a.swapConnectionLocked()
+	a.mu.Unlock()
+	if applyBusy {
+		return errApplyRunning
 	}
-	err := s.Close()
+	// Stop the scan/preview that owned the slot at the swap (off-lock, so its
+	// report can drain), then close the detached session.
+	scanErr := a.stopCapturedScan(replaced)
+	var closeErr error
+	if s != nil {
+		closeErr = s.Close()
+	}
 	if scanErr != nil {
 		return scanErr
 	}
-	return err
+	return closeErr
 }

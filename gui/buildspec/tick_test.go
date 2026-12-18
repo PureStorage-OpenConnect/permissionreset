@@ -147,7 +147,7 @@ func TestIdleTickDoesNotDetachAConnectionThatLaunchedAScan(t *testing.T) {
 	}()
 	<-g.entered // the tick saw an idle slot and is parked inside Expired()
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		close(g.gate)
 		t.Fatalf("StartScan while the tick was parked: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestIdleTickDetachRefusesAScanLaunchInFlight(t *testing.T) {
 
 	scanErr := make(chan error, 1)
 	go func() {
-		_, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+		_, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"})
 		scanErr <- err
 	}()
 	<-parked // the launch holds the old generation and has not claimed the slot

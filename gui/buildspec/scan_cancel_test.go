@@ -82,7 +82,7 @@ func TestStartScanCancelDuringSetupReportsCancelled(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 

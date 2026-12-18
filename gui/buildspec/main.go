@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 
 	"github.com/wailsapp/wails/v2"
@@ -33,6 +34,16 @@ func main() {
 		Bind:       []interface{}{app},
 		OnStartup:  app.startup,
 		OnShutdown: app.shutdown,
+		// Closing the window while an apply is mid-write would orphan a run
+		// the operator did not ask to abandon, so the close is refused and the
+		// frontend is told why. Every other time the window closes normally.
+		OnBeforeClose: func(ctx context.Context) (prevent bool) {
+			if app.closeBlocked() {
+				app.emit("app:close-blocked", "an apply is running; the window stays open until it finishes")
+				return true
+			}
+			return false
+		},
 		Windows: &windows.Options{
 			WebviewIsTransparent: false,
 		},

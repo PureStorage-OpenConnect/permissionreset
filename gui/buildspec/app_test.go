@@ -750,7 +750,7 @@ func TestStartScanEmitsProgressDoneAndSavedReportIsReloadable(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -790,7 +790,7 @@ func TestStartScanCountsMatchDirectEngineRun(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -821,7 +821,7 @@ func TestStartScanIsReadOnly(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	_ = scanDonePayload(t, rt)
@@ -839,7 +839,7 @@ func TestStartScanUnreadableSubtreeIsIncomplete(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -878,7 +878,7 @@ func TestCancelScanStopsRunningScanAndSavesCancelled(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-started
@@ -936,7 +936,7 @@ func TestCancelScanReturnsOnlyAfterSaveAndEmit(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-started
@@ -981,7 +981,7 @@ func TestCancelScanWhileFinishingErrors(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-scanReturned // engine returned; phase is now scanFinishing, save is parked
@@ -1019,7 +1019,7 @@ func TestCancelledScanNeverGreenEvenIfEngineRanClean(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	if err := a.CancelScan(); err != nil {
@@ -1071,12 +1071,12 @@ func TestStartScanSecondWhileRunningErrors(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-started
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err == nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err == nil {
 		t.Fatal("second StartScan while one runs should error")
 	}
 
@@ -1095,14 +1095,14 @@ func TestStartScanSecondWhileRunningErrors(t *testing.T) {
 func TestStartScanRefusedWithoutSessionOrOnKernel(t *testing.T) {
 	withScanStateDir(t)
 	a := newTestApp(&fakeRuntime{})
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err == nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err == nil {
 		t.Fatal("StartScan with no session should error")
 	}
 
 	rt := &fakeRuntime{}
 	a = newTestApp(rt)
 	a.sess = &fakeSess{root: "/mnt/fb", transport: session.Kernel}
-	_, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+	_, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"})
 	if err == nil {
 		t.Fatal("StartScan on the kernel transport should error")
 	}
@@ -1123,7 +1123,7 @@ func TestLastScanSurvivesNewApp(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -1160,7 +1160,7 @@ func TestStartScanInvalidSpecSavesAndEmitsIncompleteReport(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: "protocol: posix\n\tthis is not valid yaml\n"}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: "protocol: posix\n\tthis is not valid yaml\n", Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -1206,7 +1206,7 @@ func TestStartScanRefusedExcludeSurfacesReason(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Excludes: []string{"/abs/pattern"}}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root", Excludes: []string{"/abs/pattern"}}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -1294,7 +1294,7 @@ func TestStartScanNothingComparedWarnsAndSaves(t *testing.T) {
 
 	const noConstraintSpec = "protocol: posix\ndefault: {}\nrules:\n" +
 		"  - match:\n      type: file\n      pattern: \"nomatch-zqx*\"\n    mode: \"0600\"\n"
-	if _, err := a.StartScan(ScanRequest{SpecYAML: noConstraintSpec}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: noConstraintSpec, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	done := scanDonePayload(t, rt)
@@ -1358,7 +1358,7 @@ func TestBlockedListDirDoesNotBlockCancelOrProgress(t *testing.T) {
 	}
 	fs.listGate = gate
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	<-started
@@ -1438,7 +1438,7 @@ func TestStartScanRefusedWhenConnectionChangedBeforeClaim(t *testing.T) {
 	if err := a.Disconnect(); err != nil {
 		t.Fatalf("Disconnect: %v", err)
 	}
-	_, err := a.launchScan(context.Background(), gen, ScanRequest{SpecYAML: scanSpecYAML}, "/root", "array.example.com", "/data", nil)
+	_, err := a.launchScan(context.Background(), gen, ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}, "array.example.com", "/data", nil)
 	if err == nil {
 		t.Fatal("launchScan claimed the slot against a connection that was torn down")
 	}
@@ -1479,7 +1479,7 @@ func TestCancelledScanKeepsProbeLeftoverWarning(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML}); err != nil {
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
 	if err := a.CancelScan(); err != nil {

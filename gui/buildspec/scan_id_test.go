@@ -28,7 +28,7 @@ func TestScanEventsCarryTheLaunchedScanID(t *testing.T) {
 	rt := &fakeRuntime{}
 	a := connectedScanApp(rt)
 
-	first, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+	first, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"})
 	if err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestScanEventsCarryTheLaunchedScanID(t *testing.T) {
 		t.Errorf("done id %d differs from the launched scan id %d", done.ID, first.ID)
 	}
 
-	second, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+	second, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"})
 	if err != nil {
 		t.Fatalf("second StartScan: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestRefusedScanLaunchCarriesNoID(t *testing.T) {
 	if res, err := a.StartScan(ScanRequest{}); err == nil || res.ID != 0 {
 		t.Fatalf("specless StartScan = (%+v, %v), want a zero id and a refusal", res, err)
 	}
-	launched, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+	launched, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"})
 	if err != nil {
 		t.Fatalf("StartScan: %v", err)
 	}

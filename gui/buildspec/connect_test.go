@@ -266,7 +266,7 @@ func TestSupersededConnectDoesNotCancelWinningConnectionsScan(t *testing.T) {
 	if _, err := a.Connect(simpleConnectReq()); err != nil {
 		t.Fatalf("Connect while A was parked: %v", err)
 	}
-	launched, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML})
+	launched, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"})
 	if err != nil {
 		t.Fatalf("StartScan on the new connection: %v", err)
 	}

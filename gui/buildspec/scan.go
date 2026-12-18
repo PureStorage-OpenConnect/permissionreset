@@ -28,12 +28,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/cmdflags"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/scan"
@@ -79,12 +81,18 @@ var scanLaunchHook func()
 const maxSpecFileBytes = 4 << 20
 
 // ScanRequest is the frontend's scan form. SpecYAML is the spec text -- the
-// captured spec or one ChooseSpec loaded from a file. Root defaults to the
-// session root when empty. Excludes are extra patterns on top of the spec's.
+// captured spec or one ChooseSpec loaded from a file. Root is the folder to
+// repair: it is REQUIRED (an empty Root is refused, never defaulted to the
+// session root -- docs/design-gui-linear-flow.md section 4 makes the operator
+// name the exact folder before any walk). Excludes are extra patterns on top of
+// the spec's. WholeExport is the deliberate confirmation that Root IS the export
+// root; without it a scan whose Root equals the export is refused. The server
+// root itself is always refused by the shared cmdflags guard, WholeExport or not.
 type ScanRequest struct {
-	SpecYAML string   `json:"specYaml"`
-	Root     string   `json:"root"`
-	Excludes []string `json:"excludes"`
+	SpecYAML    string   `json:"specYaml"`
+	Root        string   `json:"root"`
+	Excludes    []string `json:"excludes"`
+	WholeExport bool     `json:"wholeExport"`
 }
 
 // ScanStartResult is StartScan's success payload: the id of the scan just
@@ -150,8 +158,16 @@ const (
 	scanFinishing
 )
 
-// errScanRunning refuses a second StartScan while one is in flight.
+// errScanRunning refuses a second StartScan while a scan is in flight.
 var errScanRunning = errors.New("a scan is already running; wait for it or cancel it")
+
+// errStopNotDuringApply is CancelScan's refusal while an apply owns the slot:
+// v1 has no bounded engine stop, so Stop during a write would be dishonest.
+var errStopNotDuringApply = errors.New("Stop is not available while applying in this version")
+
+// errApplyRunning refuses Connect and Disconnect while an apply holds the slot:
+// tearing down the connection under a running write is not allowed.
+var errApplyRunning = errors.New("an apply is running; wait for it to finish")
 
 // errNoScanRunning is CancelScan's refusal when there is nothing to cancel.
 var errNoScanRunning = errors.New("no scan is running")
@@ -189,21 +205,53 @@ func (a *App) StartScan(req ScanRequest) (ScanStartResult, error) {
 	if s.Transport() != session.Userspace {
 		return ScanStartResult{}, errors.New("scan needs the userspace transport: the kernel transport has no server endpoint for a background scan")
 	}
-	return a.launchScan(ctx, gen, req, s.Root(), server, export, auth)
+	return a.launchScan(ctx, gen, req, server, export, auth)
+}
+
+// checkScanRoot is the scan/preview/apply target guard: it names the folder to
+// repair (a blank field is refused, never defaulted to the session root), runs
+// the SHARED cmdflags userspace root guard (whole-server refusal, absolute
+// path) so the GUI refuses exactly what the CLI refuses with the same words
+// (design section 4: "the GUI calls the same code, not a weaker copy"), and
+// refuses a whole-export root without the deliberate WholeExport confirmation.
+// It returns the canonicalized (cleaned) root to walk, or a plain operator
+// sentence. It issues no I/O.
+func checkScanRoot(root, export string, wholeExport bool) (string, error) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return "", errors.New("choose the folder to repair")
+	}
+	clean, err := cmdflags.TargetForUserspace(root, export)
+	if err != nil {
+		switch {
+		case errors.Is(err, cmdflags.ErrServerRootExport):
+			return "", errors.New("this would repair the server itself, not a folder in an export; choose a folder under an export")
+		case errors.Is(err, cmdflags.ErrTargetNotAbsolute):
+			return "", errors.New("the folder must be an absolute server-side path")
+		default:
+			// A future narrowing of the shared guard: surface its own words
+			// rather than mislabel them as one of the two known refusals.
+			return "", err
+		}
+	}
+	if export != "" && path.Clean(clean) == path.Clean(export) && !wholeExport {
+		return "", errors.New("repairing the whole export needs its own confirmation")
+	}
+	return clean, nil
 }
 
 // launchScan is StartScan's second half: argument checks and the claim. The
 // claim goes into the scan state machine under scanMu; once scanCancel is set,
 // CancelScan can pull the brake, so the goroutine starts with the bookkeeping
 // already consistent. A successful claim assigns the scan its id.
-func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessionRoot, server, export string, auth *nfs41.AuthSys) (ScanStartResult, error) {
+func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, server, export string, auth *nfs41.AuthSys) (ScanStartResult, error) {
 	yamlText := strings.TrimSpace(req.SpecYAML)
 	if yamlText == "" {
 		return ScanStartResult{}, errors.New("scan needs a spec: capture one in this window or load a spec file")
 	}
-	root := strings.TrimSpace(req.Root)
-	if root == "" {
-		root = sessionRoot
+	root, rerr := checkScanRoot(req.Root, export, req.WholeExport)
+	if rerr != nil {
+		return ScanStartResult{}, rerr
 	}
 	var excludes []string
 	for _, e := range req.Excludes {
@@ -229,9 +277,10 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessi
 	}
 	a.scanMu.Lock()
 	if a.scanPhase != scanIdle {
+		busy := a.busyErrLocked()
 		a.scanMu.Unlock()
 		cancel()
-		return ScanStartResult{}, errScanRunning
+		return ScanStartResult{}, busy
 	}
 	if a.connGen.Load() != gen {
 		// The connection moved since StartScan's snapshot: a Connect replaced it,
@@ -243,22 +292,30 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, sessi
 		cancel()
 		return ScanStartResult{}, errors.New("the connection changed while the scan was starting; connect again and retry")
 	}
+	// A new scan invalidates the apply handshake: the gate it would unlock and
+	// any preview issued against the old tree both describe a run this scan
+	// supersedes (design section 4's invalidation rules).
+	a.applyGate = nil
+	a.applyPreview = nil
 	a.scanSeq++
 	id := a.scanSeq
+	a.scanOp = opScan
 	a.scanCancelRequested = false
 	a.scanPhase = scanRunning
 	a.scanCancel = cancel
 	a.scanDone = make(chan struct{})
 	a.scanMu.Unlock()
 
-	go a.runScan(scanCtx, cancel, sreq, id)
+	go a.runScan(scanCtx, cancel, sreq, id, req.WholeExport)
 	return ScanStartResult{ID: id}, nil
 }
 
 // runScan drives the engine to completion, persists the Report, and emits
 // scan:done. It runs on its own goroutine and takes no App lock across any
 // work: scanMu only for phase transitions, and emits need only emitMu.
-func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request, id uint64) {
+// wholeExport is the scan's whole-export confirmation, recorded into the apply
+// gate (if this scan sets one) so the preview/apply that follow inherit it.
+func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request, id uint64, wholeExport bool) {
 	defer cancel()
 
 	progress := func(p run.Progress) {
@@ -302,17 +359,60 @@ func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.
 		saveErr = err.Error()
 	}
 
+	// Decide the apply gate BEFORE announcing the verdict, so the moment a
+	// frontend sees scan:done the gate already reflects it: ONLY a complete,
+	// mismatched scan unlocks Apply (design section 4). Every other verdict --
+	// all-match, nothing-compared, incomplete, cancelled, or a refused run --
+	// clears the gate, so a partial result never carries a stale unlock forward.
+	// A loaded last-scan.json never runs through here, so a stored report can
+	// never unlock Apply (LastScan is read-only history). Set while the slot is
+	// still held (finishing): a preview cannot claim it until this scan releases.
+	a.scanMu.Lock()
+	a.applyGate = gateFromScan(id, &report, &sreq, wholeExport, a.connGen.Load())
+	a.scanMu.Unlock()
+
 	a.emit("scan:done", ScanDone{ID: id, Report: &report, Error: errText, SaveError: saveErr})
 
-	// Release the one-scan-at-a-time claim only now, after the report is
-	// saved and emitted: CancelScan/Disconnect drain on scanDone and a second
-	// scan must never overlap the first's teardown.
+	// Release the one-scan-at-a-time claim only now, after the report is saved
+	// and emitted: CancelScan/Disconnect drain on scanDone and a second scan
+	// must never overlap the first's teardown.
 	a.scanMu.Lock()
 	a.scanCancel = nil
+	a.scanOp = opNone
 	a.scanPhase = scanIdle
 	close(a.scanDone)
 	a.scanDone = nil
 	a.scanMu.Unlock()
+}
+
+// gateFromScan builds the in-memory apply gate a scan's finished Report
+// authorises, or nil when the verdict does not. It runs under scanMu with the
+// finishing scan's sreq (the frozen spec bytes, root, excludes and identity the
+// scan actually used) so the gate binds the exact bytes, not a later frontend
+// edit. Only VerdictMismatches AND Complete qualify.
+func gateFromScan(id uint64, report *scan.Report, sreq *scan.Request, wholeExport bool, gen uint64) *applyGate {
+	if report == nil || report.Verdict != scan.VerdictMismatches || !report.Complete {
+		return nil
+	}
+	g := &applyGate{
+		scanID:      id,
+		specDigest:  specSHA256(sreq.SpecYAML),
+		specYAML:    append([]byte(nil), sreq.SpecYAML...),
+		root:        sreq.Root,
+		wholeExport: wholeExport,
+		excludes:    append([]string(nil), sreq.Exclude...),
+		server:      sreq.Server,
+		export:      sreq.Export,
+		connGen:     gen,
+		mismatched:  report.Counts.Mismatched,
+		scannedAt:   report.FinishedAt,
+	}
+	if sreq.Auth != nil {
+		g.hasAuth = true
+		g.authUID = sreq.Auth.UID
+		g.authGID = sreq.Auth.GID
+	}
+	return g
 }
 
 // surfaceScanError returns the run error text to show beside the Report when
@@ -345,6 +445,14 @@ func (a *App) CancelScan() error {
 		a.scanMu.Unlock()
 		return errScanFinishing
 	}
+	// An apply cannot be stopped in this version: the engine has no bounded
+	// stop yet (a cancel stops new file batches but the walk keeps repairing
+	// directories), so offering Stop here would be a lie (design section 7). A
+	// running scan or preview is cancellable and falls through.
+	if a.scanOp == opApply {
+		a.scanMu.Unlock()
+		return errStopNotDuringApply
+	}
 	cancel := a.scanCancel
 	done := a.scanDone
 	a.scanCancelRequested = true
@@ -363,6 +471,15 @@ func (a *App) CancelScan() error {
 func (a *App) stopScanAndDrain() error {
 	a.scanMu.Lock()
 	if a.scanPhase == scanIdle {
+		a.scanMu.Unlock()
+		return nil
+	}
+	// An apply cannot be cancelled in this version, and its owner (Disconnect)
+	// refuses earlier, so this path only sees an apply during shutdown. Wait
+	// forever on it would hang the window close, so do NOT drain an apply: the
+	// apply owns its own transport, not the session, and must be allowed to
+	// finish on its own after the window is gone. Return promptly instead.
+	if a.scanOp == opApply {
 		a.scanMu.Unlock()
 		return nil
 	}
@@ -385,18 +502,6 @@ type capturedScan struct {
 	id     uint64
 	cancel context.CancelFunc
 	done   chan struct{}
-}
-
-// captureScan returns whichever scan owns the slot right now, or nil when no
-// scan is running or finishing. Takes scanMu; the caller may hold a.mu (the
-// documented order is a.mu -> scanMu) but no lock taken after scanMu.
-func (a *App) captureScan() *capturedScan {
-	a.scanMu.Lock()
-	defer a.scanMu.Unlock()
-	if a.scanPhase == scanIdle {
-		return nil
-	}
-	return &capturedScan{id: a.scanSeq, cancel: a.scanCancel, done: a.scanDone}
 }
 
 // stopCapturedScan is stopScanAndDrain for a scan someone captured earlier: it
