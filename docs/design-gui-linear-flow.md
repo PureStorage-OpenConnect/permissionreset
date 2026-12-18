@@ -1,0 +1,624 @@
+> **DRAFT** design for review. No code yet. Not approved.
+
+# Linear-flow GUI design
+
+A guided, five-step flow for the build-spec desktop app: connect, build the spec, scan,
+apply, verify. It replaces today's single-screen capture tool with a step-by-step path that
+does the whole job — including apply — using the same engine as the command line.
+
+This document is a design proposal only. It changes no code and no other document.
+
+## 1. Problem
+
+A hands-on run of the current app on Windows against a test export found: one crowded view (connection
+form, tree, inspector, toggles, CLI line at once; no obvious start or next); wordy toggle
+descriptions; a capture-only flow while the runbook says apply, so the user must leave for
+the CLI; and a raw multi-line stderr for a missing-privilege error, with no plain sentence
+and no next step.
+
+The goal is a flow a field engineer can follow start to finish, in the app, on both Windows
+and macOS, without opening the CLI — and that never claims more about a run than the engine
+can prove.
+
+## 2. Review history
+
+- An outside concept/safety review (astra) returned 19 findings and 5 decisions. Every code
+  claim was re-checked against the tree before applying.
+- All 9 blockers are addressed: preview honesty, explicit repair folder, backend-issued
+  confirmation, stop contract, no whole-or-nothing claim, checkpoint identity, probe-based
+  capture, verdict-driven transitions, recovery gate on confirm. The 10 should-fix findings
+  and the nit are applied throughout.
+
+**Known new engine work required before build:**
+
+1. Bounded cancel: stop admitting new directory repairs, not just new file batches.
+2. Preview binding: single-use preview ID plus a cross-process writer lock.
+3. Root guard shared: the CLI's whole-server refusal available to `run.Run` callers.
+4. Probe-based capture: proof of safe reads before exemplars are read (or a proof-only binding).
+5. Structured error reasons: typed refusal/warning codes instead of prose parsing.
+6. Checkpoint identity binding: server, filesystem, and credential in the resume key.
+
+## 3. Principles
+
+1. **One primary action per screen.** Secondary options are not buttons of the same size.
+2. **Short, plain labels.** "Connect", "Scan", "Apply", "Verify". No jargon in a label.
+3. **One line, then Details.** Every screen shows a headline and one plain sentence. Everything
+   longer lives behind a collapsed "Details" disclosure.
+4. **The engine's verdict drives the unlock, not UI state.** Apply opens only after a scan
+   report says so — by verdict, not by "the call returned" (section 4).
+5. **Confirmation is a backend authorization, not a frontend state.** The checkbox enables a
+   button; a backend-issued one-time preview ID authorizes the write (section 7).
+6. **Clear Back and Redo.** Back never discards results and never repeats a write. Changing
+   something upstream invalidates downstream results.
+7. **Same engine as the CLI.** The GUI calls `internal/run` and `internal/scan` in-process.
+   What the CLI refuses, the GUI refuses — including the root guard.
+8. **Same on Windows and macOS.** One flow, one set of screens. Userspace NFS 4.1 to
+   FlashBlade only. No platform-specific screens or wording in the basic flow.
+9. **The GUI never needs the CLI for the basic flow.** The CLI is a reference, behind Details.
+10. **Say what is known, and only that.** Counts carry their scope ("so far", "compared",
+    "candidates"). No denominator the engine does not have; no promise it cannot keep.
+
+## 4. The flow
+
+A fixed step indicator sits at the top of every screen:
+
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+```
+
+| Step | Enabled when | Primary action | Success result | Back does | Redo does |
+|---|---|---|---|---|---|
+| 1 Connect | Always | Connect | Live session; export **and folder to repair** chosen | n/a | Reconnect; fresh confirmation after it |
+| 2 Build spec | Step 1 done | Build spec | Spec produced, named, bytes frozen | Return to Connect | Re-run capture with same marks |
+| 3 Scan | Step 2 done | Scan | One of five verdicts (section 6) | Return to Build spec | Re-run scan, same spec |
+| 4 Apply | Last scan verdict = **mismatches, complete** | Preview apply | One-time preview ID, then confirm (section 7) | Return to Scan | Re-run the preview (never a write) |
+| 5 Verify | An apply finished | Verify | One of five verdicts; drift needs a **new** preview and confirm | Return to Apply result | Re-run the verify scan |
+
+**Transitions are by report verdict, never by "succeeded" or "comparable":**
+
+- Complete with mismatches → Preview opens.
+- All compared objects matched → Done. Nothing to apply; the screen says so.
+- Nothing compared → Review scope/spec: return to step 2 or fix excludes, then scan again.
+- Incomplete or cancelled → Scan again. **Apply is never enabled on an incomplete result.**
+  Known mismatches stay visible on an incomplete report, without unlocking Apply.
+- After a partial or stopped Apply → a fresh diagnostic scan first. After Verify finds drift
+  → a new preview and confirmation. Back or Redo never repeats a write; the original Apply
+  report stays as history.
+
+**Folder to repair.** The operator picks the exact server-side folder **before the scan**, on
+Connect. It is never inferred from an exemplar and never blank: a blank field keeps Scan
+locked. Repairing the whole export is a separate, deliberate checkbox that needs an extra
+confirmation at Apply (section 12, Q1). The server root under export `/` is refused by the
+shared CLI root guard — the GUI calls the same code, not a weaker copy. Every preview and
+confirm shows server, export, full folder, and effective exclusions. v1 sets the engine's
+one-filesystem mode: nested mounts under the folder are skipped and listed, not repaired.
+
+**Invalidation rules.** A downstream result is thrown away when its input changes:
+
+- Editing or re-building the spec clears Scan, Apply, and Verify ("Spec changed. Scan again.")
+  and invalidates any pending preview ID.
+- A pending preview ID also dies when a new scan starts, on any reconnect, on Back from
+  confirm, and on expiry. After any new connection, confirmation is fresh — even to the same
+  address. Reconnecting to a **different** server, export, or folder clears step 1 onward.
+- A completed Apply locks step 2: the applied spec's bytes are frozen for this Verify.
+- Back alone never clears a result. A saved or loaded past report never unlocks Apply; it
+  reads as historical.
+
+**Session lifecycle during preview and apply.** The idle timeout is held off for a running
+preview, apply, or drain — today only scans get that hold. While a writer owns the single
+operation slot, reconnect and ordinary window close are blocked. The UI distinguishes idle
+timeout, network loss, stopping, and interrupted/unknown after restart; an old run stays
+viewable, never authorized to write.
+
+## 5. Wireframes
+
+Each screen: step bar, headline, one line, primary button, Details. Boxes are illustrative
+layout only. All paths, ids, and times are illustrative; no field arrives filled.
+
+**Connect**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Connect to your FlashBlade
+Connect using this identity, then pick the export and the folder to repair.
+
+  Server   [ server.example          ]
+  Export   [ (v) pick, or type the path ]
+  uid      [            ]   gid [            ]   both required
+
+  Folder to repair   [                          ]   (required)
+  [ ] Repair the whole export (needs an extra confirm later)
+
+  > Details — transport, auxiliary gids, timeouts
+
+  [            Connect            ]   (primary)
+```
+
+**Build spec**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Build the spec
+Mark one folder and one file. Their permissions become the rules.
+Their ACLs are read only after a safe-read proof on a probe folder.
+
+  Probe folder  [                        ]  (server-side, exists, writable)
+  Folder        [ /export/projects       ]  (Browse)
+  File          [ /export/projects/plan.xlsx ]  (Browse)
+
+  Spec ready: two rules: folders and files throughout the selected target.
+
+  > Details — audit ACEs, with-DACL
+
+  [          Build spec           ]   (primary)
+```
+
+**Scan running**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Scanning /export/projects
+Checks existing ACLs without changing them. Creates a temporary test folder.
+
+  Found 12,480 so far
+
+  [           Cancel              ]
+```
+
+**Scan result — mismatches**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Mismatches found
+8,120 objects differ from the spec.
+[ Mismatched 8,120 ]  [ Matched 4,360 ]  [ Not compared 260 ]
+
+  Server server.example  Export /export
+  Folder /export/projects   Excludes .snapshot, tmp
+  Differed at last scan: 8,120 at 09:12
+
+  > Details — sample changes, full report, CLI equivalent
+
+  [         Preview apply         ]   (primary)      Back
+```
+
+**Scan result — incomplete (Apply stays locked)**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Could not check everything
+1 directory could not be read, so its contents were not checked.
+Known differences are listed but cannot be applied from this result.
+
+  [ Unreadable dirs 1 ]  [ Known mismatches 8,120 ]
+
+  Known path: /export/projects/secret (contents not checked)
+
+  > Details — full report, CLI equivalent
+
+  [          Scan again           ]   (primary)      Back
+```
+
+**Apply preview (dry run)**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Preview the apply
+Candidates seen: 8,120. A dry run reads no current permissions, so this is
+the most that could change, not a write set. Already-correct objects are
+skipped at apply; new or changed objects since the scan may be written.
+
+  Server server.example  Export /export
+  Folder /export/projects   Excludes .snapshot, tmp
+  Differed at last scan: 8,120 at 09:12
+
+  Sample paths (bounded, first 20): plan.xlsx ... (18 more)
+
+  > Details — sample report, CLI equivalent
+
+  [        Continue to confirm        ]   (primary)   Back
+```
+
+**Apply confirm**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Apply to this folder
+Server server.example   Export /export
+Folder /export/projects   Excludes .snapshot, tmp
+
+This app cannot undo writes. Written objects can lose SMB inheritance.
+Another client can still write to this folder while this run goes.
+
+  [ ] I have a verified snapshot or other recovery point for this file system.
+  [ ] I ran a canary subtree and checked it from a client.
+
+  [       Apply to this folder       ]  (needs both boxes)   Back
+```
+
+**Apply running, then stopping**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Applying to /export/projects
+Writing ACLs. A completed ACL write is not rolled back by Stop.
+
+  Written 3,210 so far
+
+  [            Stop               ]   (offered only once bounded stop exists — Q2)
+
+  — after Stop —
+Stopping — writes may still finish. Already-started writes complete. The run
+stays active until workers, the walk, and the checkpoint file have returned.
+  Written 4,020 so far
+```
+
+**Apply result**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Applied
+8,120 objects written. 4,360 already matched and were left alone.
+[ Changed 8,120 ]  [ Already correct 4,360 ]  [ Errors 0 ]
+
+  Resume file: reliable
+
+  > Details — sample log, checkpoint file, CLI equivalent
+
+  [           Verify              ]   (primary)
+```
+
+**Verify result**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+All compared objects matched
+After the apply, every compared object matches the spec.
+[ Matched 12,480 ]  [ Not compared 260 ]
+
+  Warnings (1)
+   A temporary test folder may remain: inspect the reported path.
+
+  > Details — full report, CLI equivalent
+
+  [          Done                 ]   (primary)      Back
+```
+
+**Error state (missing privilege)**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Can't write audit permissions
+The identity you connected as is not allowed to write audit entries here.
+Ask your FlashBlade administrator to grant audit access for
+/export/projects, then reconnect and run this step again.
+
+  > Details — full technical message, runbook
+
+  [            Back             ]
+```
+
+## 6. Verdicts
+
+Scan and Verify show the **same five verdicts** — Verify is a scan after a write, not a
+different claim. Counts sit under the headline; warnings sit in one **Warnings** block. Every
+verdict, including the green one, carries the probe-cleanup warning when cleanup is not
+confirmed: **"inspect the reported path"**, never an unconditional "delete it".
+
+| Verdict | Headline | Counts shown | CLI equivalent exit |
+|---|---|---|---|
+| All compared objects matched | All compared objects matched. | Matched N, Not compared N | 0 |
+| Mismatches | Some objects differ. | Mismatched N, Matched N | 1 |
+| Nothing compared | Nothing was checked against the spec. | Enumerated N, Not compared N | 4 |
+| Incomplete | Could not check everything. | Unreadable dirs N, Object errors N | 1 |
+| Cancelled | Scan stopped. | Found so far N | 1 |
+
+- **Not compared** counts objects the run saw but did not check: no-rule objects, excluded
+  paths, symlinks, unreadable objects. "All compared objects matched" never says "every object
+  matched"; a partially constrained spec can land on all-match, and Details explains that
+  structural NFS agreement proves neither effective access nor SMB fidelity.
+- **Nothing compared** is a warning style, never a green result — the exit-4 case. It also
+  covers a tree with nothing checkable.
+- **Incomplete** lists unreadable-directory **count and known paths**, never estimated
+  descendants. Progress shows **"Found N so far"** — the engine enumerates; it has no total.
+- Exit codes are labelled **"CLI equivalent"**: a GUI cancel can downgrade a result the CLI
+  would report differently.
+
+**Apply result verdicts** are separate, because apply writes. Repair outcome and checkpoint
+trust are **two independent lines** — "Applied; resume file unusable" is not "Partly applied":
+
+| Repair verdict | Headline | Counts | CLI equivalent |
+|---|---|---|---|
+| Applied | Objects updated. | Changed N, Already correct N | 0 |
+| Applied, with errors | Applied, with errors. | Changed N, Errors N | 1 |
+| Nothing to change | Already correct. | Already correct N, Not compared N | 0 |
+| Stopped partway | Stopped partway — scan again. | Written N (never "Remaining N") | 1 |
+
+Beside it, a **checkpoint trust** line: "Resume file: reliable" or "Resume file not
+reliable — do not resume. Scan again." (CLI code 3 means the repair itself succeeded and only
+the checkpoint close failed; a failed repair or a cancel outranks it.) The checkpoint flushes
+periodically and once at close, not per object, so the GUI never presents the file as an exact
+record of the last second; a known flush failure disables resume even on a clean repair.
+
+## 7. Apply in the GUI
+
+Apply is new for the GUI. It uses `internal/run` with `Apply: true` and `Compare: true` — the
+same code the CLI runs — so objects that already match are skipped rather than rewritten.
+
+**The preview counts candidates, not a write set.** Before any write the GUI runs the engine
+dry (`Apply: false, DryRun: true`). A dry run on this transport reads no ACLs, so the count
+is an **upper bound on what may be written**, not a prediction: already-correct objects count
+as candidates, and real Apply then skips what already matches because it runs with Compare.
+The screen says **"Candidates seen"**, shows **"Differed at last scan (timestamp)"** as its
+own line, and states that **new or changed objects under the folder may be written**. The
+confirm button names the **folder**, never a count ("Apply to this folder"). Capping writes
+at exactly the reviewed objects needs an enforced, reviewed per-object plan — engine work
+that does not exist (Q1).
+
+**Preview binding: confirmation is backend-issued.** The write is authorized by a
+**single-use preview ID** the backend issues when the dry run completes, bound to the
+immutable spec bytes, the target identity (server, export, folder), the effective credential,
+the run options, the connection generation, and the scan id. The backend consumes it
+atomically; `StartApply` takes the ID and **no** spec, root, or options, so nothing can be
+swapped after the operator read them; invalidation rules are in section 4. One operation slot
+per machine, under a cross-process writer lock covering overlapping GUI runs. A local lock
+cannot exclude another client, so the confirm screen discloses **"another client can still
+write to this folder"**; the runbook keeps the quiet-tree requirement (Q3).
+
+**Stop semantics during apply.** Today, cancelling stops new file batches but the walk keeps
+repairing directories while it drains — Cancel cannot honestly be offered as a safety control.
+v1 offers Stop only after the engine gains a **bounded stop**: stop admitting new directory
+repairs as well as file batches (section 2, item 1). Until that lands, Apply runs without a
+Stop button (Q2). When Stop is offered: show **"Stopping — writes may still finish"** until
+workers, producer, and checkpoint close all return; keep the run active on drain timeout;
+never show "Remaining N" — the counter does not prove what changed. The honest guarantee is
+narrow: **a completed ACL write is not rolled back by Stop.** One accepted write does not
+leave a half-written ACL, but a lost reply is not proof that nothing changed.
+
+**ACL-only v1.** v1 writes DACLs. An imported spec with owner/group rules is refused before
+the walk with a plain sentence, and no ownership rule is generated: ownership is not one
+action — the tool writes the ACL, then chowns, and a failed chown can leave the ACL changed
+while the object reports an error. Audit (SACL) rules are out the same way (Q6). No screen
+ever shows an owner/group change.
+
+**Recovery gate.** There is no GUI undo. The field runbook requires a verified snapshot and a
+canary before a production apply, and NFS ACL writes can turn inherited SMB entries explicit
+and protected even when Verify passes — the restore path is separate, Linux/kernel-only,
+restores reference ACLs but not ownership or SMB inheritance links, and is not release-
+qualified. So the confirm screen, not Details, carries **"This app cannot undo writes.
+Written objects can lose SMB inheritance."** plus acknowledgements for a verified recovery
+point and a checked canary. The app never promises a restore reverses every effect.
+
+**Checkpoint and resume.** The engine's resume key hashes the on-disk spec bytes, the target
+**path**, protocol, tool version, excludes, and one-filesystem — **not** server, export,
+filesystem identity, or credential; the same path on a second array can match. A matching
+checkpoint is therefore not proof of a matching tree. v1: before the first write the GUI
+saves a **private run record** (server, export, filesystem identity where obtainable, frozen
+spec copy, options, run id) beside the checkpoint. On restart it reconnects, verifies server,
+filesystem, root, and options against that record, then offers **"Resume interrupted run"**
+or **"Start fresh"** — either way with fresh confirmation. A run is never resumed just
+because a file exists. If identity or checkpoint trust is unknown, resume is refused and the
+tree gets a full fresh scan. Shipping Resume at all is the maintainer's call (Q5): defer it until the
+engine binds identity into the checkpoint.
+
+**Guards, structured.** The engine's refusals arrive as typed reasons (new engine work —
+section 2, item 5), and the GUI maps each to a sentence. Four classes:
+
+*Pre-walk refusals* (nothing is read or written; scan and apply alike):
+
+| Guard | What it refuses | GUI handling in v1 |
+|---|---|---|
+| Root guard | Whole-server root (`/` under `/`) | Refuse; same code as the CLI (shared — new work) |
+| Invalid exclude | A malformed exclude pattern | Refuse before the session is used; say which pattern |
+| Traversal lockout | A repair that would lock the running identity out of its own path | Refuse with the reason |
+| `sacl:` without SACL mode | Any spec naming audit rules | Refuse: "Save spec for CLI" or rebuild (Q6) |
+| Ownership rules | Any imported spec setting owner/group | Refuse before the walk (ACL-only v1) |
+| Product gate | A non-FlashBlade server this transport rejects | Refuse at connect with the reason |
+| FlashArray high-id rule | Id at or above 1,000,000,000 | Refuse; never add the override flag (section 8, example 6) |
+
+*Per-object refusals* (that object errors; the run continues unless it is preflight):
+
+| Guard | What it refuses | GUI handling in v1 |
+|---|---|---|
+| Audited-DACL reset | Replacing the DACL of an object that carries audit ACEs | Refuse **before compare**, per object; counted, listed in the sample |
+| Failed ACL read/parse | An object whose ACL cannot be read or understood | Object error; keeps the result Incomplete |
+| Unmapped / synthetic-range principal | A name the array cannot resolve on write | Per-object refusal, typed reason |
+| Oversized ACL | A replacement the array may reject | Per-object error with the array's message |
+
+*Advisories* (warnings; never silent, never blocking by themselves):
+
+| Advisory | Truthful scope | GUI handling |
+|---|---|---|
+| Very large ACL (>128 ACEs) | A dry-run/validate **advisory** about one array family's default limit — not proof this array accepts the write | Warnings block |
+| Probe cleanup uncertain | The temporary test folder's removal cannot be confirmed | Warnings block on **every** verdict: "inspect the reported path" |
+| Unmapped read-back | A principal reads back as nobody after write | Warnings block, with the path |
+| SMB inheritance | Writes land as explicit ACEs; see recovery gate | Confirm screen, always |
+
+*Out of scope in v1* (SACL-mode and override guards the GUI never reaches): missing `sacl:`
+key, DACL-flattening (`--accept-dacl-flattening`), empty-DACL-keep, unsafe preserved
+principals, `--allow-high-ids`, `--allow-audited-dacl-reset`.
+
+The rule for all of them: **the GUI refuses and says why. It never silently adds an `--allow`
+or `--accept` flag.** In v1 no override is offered at all; a later one lives behind Details and
+needs its own separate confirm. Scan reports keep a bounded sample of problem lines, not a
+full log; that is stated, not hidden (section 9).
+
+## 8. Errors
+
+Every error follows one pattern: **one plain sentence + one suggested action + full text
+under Details.** Actions match the failing stage — not one button for everything.
+
+**1. Audit-bypass proof, three stages, three sentences** (each with its own action):
+- Could not create the probe: "The app could not create its test folder in <path>." →
+  "Check write permission there, or point the probe at another folder you own."
+- Write refused: "The identity you connected as is not allowed to write audit entries on
+  this export." → "Ask your FlashBlade administrator to grant audit access for this folder,
+  then reconnect." The identity here is the uid/gid you entered plus the export's server-side
+  settings — a **server-side** remedy, not a client permission; the exact grant wording is
+  **TO CONFIRM with the engineering owner** before this ships.
+- Accepted then dropped: "The array accepted the test audit entry and then did not keep it."
+  → "Check the export's audit settings with your administrator." Not a "Back to Scan" case.
+
+**2. Connection lost.** Four honest shapes: idle timeout ("The connection closed after 15
+minutes without activity — reconnect; your fields are still filled in."), network loss ("The
+server stopped answering mid-run."), stopping (a writer still draining — the run is active),
+and interrupted/unknown after restart ("A run was interrupted before this app closed; the
+tree is unknown until you scan."). No finished result is lost.
+
+**3. Server unreachable.** "server.example did not answer." → "Check the address and your
+network, then try again. If the address is right, the export may be offline." Details: the
+transport error, port, retry counts.
+
+**4. Unreadable directory during scan.** "One directory could not be read, so its contents
+were not checked." → "Confirm you have read access, or exclude it, then Scan again. The run
+is not clean until every directory can be read." Details: path, error, directory count only.
+
+**5. Nothing compared.** "No object matched a rule, so nothing was checked." → "Check that
+the spec applies to this folder and file type, or that the folder has objects to check, then
+Scan again." Details: rule count, enumerated count, the CLI exit-4 note. Warning style.
+
+**6. High-id principal refused.** "FlashBlade can write this ACL principal as a different
+SID. Use a verified mapping below 1,000,000,000." → "Rebuild the spec from an exemplar that
+uses a resolvable account, or fix the id mapping on the directory side. The app will not
+force this through." Details: the guard's text and the count of offending ids. The GUI never
+suggests switching array models — this transport rejects the other product — and never adds
+the override flag.
+
+**7. Exemplars carry audit ACEs at Build spec.** "These examples carry audit (SACL) entries,
+which this flow cannot scan or apply." → "**Save spec for CLI** or **Choose different
+exemplars**." The app never silently strips the audit entries from the generated spec.
+
+## 9. What is removed or hidden from today's UI
+
+Grounded in what `index.html` and `app.js` render today (rail, explorer, inspector, titlebar,
+footer, cliline). Each item: **removed**, **behind Details**, or **kept**.
+
+| Today's control | Decision | Where it goes |
+|---|---|---|
+| Titlebar "SACL plan from spec…" button | Removed in v1 | SACL is out of the linear flow (Q6) |
+| Rail transport selector (kernel / userspace) | Removed / hidden | v1 is userspace only |
+| Server, Export, uid, gid fields | Kept | Connect screen |
+| **Scan root field** (today inside the scan panel) | **Promoted** | Connect: "Folder to repair", required before Scan |
+| **Load file** (spec chooser) | Kept | Build spec > Load file (imported specs in v1? — Q4) |
+| **Use captured** | Kept (implicit) | The captured spec is the default active spec |
+| **Extra excludes** | Kept | Scan > Details; shown expanded on preview/confirm |
+| Auxiliary gids; Advanced (rpc-timeout, retry-budget, retry-base-delay) | Behind Details | Connect > Details |
+| Explorer full directory tree + filter box + breadcrumb | Demoted | "Browse…" dialog; default is path fields (Q7) |
+| Folder / file mark slots | Kept (simplified) | Build spec, two path fields with Browse |
+| Inspector spec block (Copy/Save) | Kept (simplified) | Build spec result; Capture returns YAML, Save is a separate action, and the applied run freezes its own copy |
+| Inspector SACL plan view | Removed in v1 | Q6 |
+| Inspector scan panel + verdict banner | Kept | Becomes the Scan and Verify result screens (section 6) |
+| "Verify by replay" toggle | Kept (renamed) | Build spec's mandatory **probe folder** — the safe-read proof is no longer optional |
+| "Also write the DACL" toggle | Behind Details | Build spec > Details; only reachable if SACL work returns (Q6) |
+| "Read without proof" toggle | **Removed in v1, Details included** | An unproven exemplar read can empty inheriting audit; no override in the basic flow |
+| Footer output-file note ("never overwrites") | Kept (moved inline) | Build spec Save row |
+| Footer scratch-path picker | Merged | It becomes the probe-folder field |
+| Footer run hint | Removed | Replaced by the step indicator |
+| Footer CLI line (cliline) | Behind Details | Every screen > Details (Q8). **New work:** today's formatter builds POSIX-quoted capture/plan strings only; shell-appropriate rendering per platform does not exist yet |
+| Inspector "Open runbook" button | Kept | Errors > Details |
+| Error "fix" quick actions | Behind Details | Errors > Details |
+| Log view (`Logs`) | **New work** | The Go side already has `Logs()`; the frontend adapter and a Details tab do not exist yet |
+
+Where a decision is not yet firm it appears in section 12. Reports and history are keyed by
+**run id + spec digest**, not one "last result" file: a report loaded from disk reads as
+historical and can never unlock Apply (today's single `last-scan.json` gets a per-run store;
+new work). Samples are bounded; a "full log" is promised only once a defined evidence sink,
+space policy, and failed-persistence handling exist.
+
+## 10. Cross-platform notes
+
+- **Windows and macOS are identical.** Same screens, order, wording, verdicts. No per-platform
+  layout branch.
+- **"Connect using this identity."** That phrasing, not "Sign in": this is a credential the
+  app sends, not an interactive login.
+- **uid and gid are required fields** on both platforms — a **GUI policy**, not a protocol
+  requirement. Go validates both as unsigned 32-bit decimal; anything else keeps Connect
+  disabled. Wireframe ids are illustrative; no field ships with a default.
+- **Auxiliary groups differ by platform; Details says how.** macOS can use the process
+  credential, including supplementary groups; Windows has no usable process uid/gid and needs
+  the typed pair. The basic flow never silently mixes the two.
+- **Export discovery needs a connected session and may be unsupported** on some servers; the
+  Export field always accepts a typed path as well.
+- **Keyboard.** Tab reaches fields in visual order; Escape closes a Details disclosure or
+  dialog. **Enter is not a page-wide shortcut**: it never activates a button, so a repeated
+  Enter cannot land on a destructive action. On confirm, focus starts on the heading or Back,
+  never on Apply; Apply needs deliberate activation of the focused control, keyboard included.
+- **Confirm resets.** The acknowledgement boxes clear on every entry to the confirm screen.
+- **Accessibility.** Real labels; visible focus ring; verdict colour paired with icon and
+  text; Details is an accessible region; step, disabled reason, and verdict are announced to
+  screen readers; text scales with the OS.
+
+## 11. Engineering impact
+
+**New Go bindings needed** (none of the apply set exists today; `app.go`/`scan.go` bind
+Connect/Exports/ListDir/Capture/Verify/Save*/SaclPlan/ChooseScratch/ChooseSpec/Disconnect and
+StartScan/CancelScan/LastScan, plus Logs/Capabilities already present):
+
+- `PreviewApply(req)` — dry run; returns **candidates** count, a bounded sample, and a
+  **single-use preview ID** bound to spec bytes, target, credential, options, connection
+  generation, scan id.
+- `StartApply(previewID)` — consumes the ID atomically; takes no spec, root, or options; runs
+  `internal/run` with `Apply: true, Compare: true`; streams progress; writes the checkpoint
+  and the private run record; honors the bounded cancel contract.
+- `CancelApply()` — requests the bounded stop; reports "stopping" until producer, workers, and
+  the checkpoint close return.
+- `LastApply(runID)` / per-run report store — history keyed by run id + spec digest.
+- A typed guard/error channel carrying structured refusal and warning reasons.
+
+**New engine work (blocks build):** the six items in section 2 — bounded cancel, preview ID
+plus writer lock, shared root guard, probe-based capture (or a proof-only binding; the
+existing Verify-with-scratch path is the starting point), structured error reasons,
+checkpoint identity binding. `--restore-from` is not wired into the GUI at all in v1.
+
+**Changed, not reused unchanged:** session lifecycle (idle expiry held for preview/apply/drain;
+reconnect and window close blocked while the slot is held) — today's protection covers scans
+only. `internal/run`, `internal/scan`, and capture are otherwise reused as is.
+
+**Needs a safety review before build:** every apply binding (it writes); the confirm gate (no
+fire without a backend-issued, unconsumed, unexpired preview ID plus both acknowledgements);
+guard surfacing (no auto `--allow`/`--accept`); resume keying (identity-verified or refused).
+
+**Test plan (offline, no array):** drive the **real `run.Run`** through a recording transport
+with real checkpoint I/O — not canned verdicts. Cases: an already-matching ACL (candidate in
+preview, skipped at apply); an audited object (refused before compare); an unreadable subtree
+(Incomplete, Apply locked); a tree change after the preview (candidates disclosed, compare
+skips); the same path on a second server (run record refuses resume); a stale or double
+confirm (second fails); cancel during directory repair (bounded stop holds); a checkpoint
+close failure alongside a cancel; the restart-resume prompt cycle. Plus mapping tests:
+verdict-to-headline, CLI-equivalent codes, confirm-gate refusals, invalidation (spec edit,
+reconnect, Back, new scan, expiry), history isolation. **Production must fail visibly without
+the Go bindings** — today the frontend silently falls back to a mock engine; that fallback
+ships only behind a developer flag.
+
+**Qualification: pending.** No release evidence until the exact Windows and macOS artifacts
+run natively against FlashBlade — SMB read-back included wherever inheritance is claimed.
+
+## 12. Open questions / decisions for the maintainer
+
+1. **Scope of consent.** Approve a **live subtree** with advisory counts (what this draft
+   assumes: candidates + "differed at last scan" + disclosed drift), or fund an **enforced,
+   reviewed per-object plan** capping writes at exactly what was shown? Is whole-export Apply
+   allowed? **Recommendation:** live-subtree consent for v1; whole-export behind its own
+   extra confirm; the enforced plan is separate future engine work.
+2. **Cancel contract.** Require the bounded-stop engine work before shipping any Stop button,
+   or ship Apply now with the honest drain behaviour disclosed? **Recommendation: require
+   bounded stop**; until then Apply runs without Stop, and the UI says so.
+3. **Recovery gate evidence.** Two acknowledgement boxes, or recorded evidence (snapshot
+   name/time typed, canary run id picked from history)? **Recommendation:** checkboxes for
+   v1; keep the runbook's quiet-tree requirement and the confirm-screen disclosure.
+4. **v1 inputs.** Generated DACL-only specs only, or imported specs too? **Recommendation:**
+   generated DACL-only in v1; safe probe mandatory; no SACL, no ownership rules, no
+   unproven-read override. Imported specs wait until Q6's scope question has an answer.
+5. **Resume in v1?** **Recommendation: defer** resume until the checkpoint binds target
+   identity; an interrupted run means full re-scan and a fresh apply with Compare, which
+   converges without trusting a key that does not include the server.
+6. **Are SACL specs in v1?** Today a `sacl:` spec is not scannable and shows as incomplete.
+   **Recommendation: out of v1**: refused at Build with "Save spec for CLI" or "Choose
+   different exemplars", never silently stripped; SACL stays on the roadmap. Confirm the
+   scan-`sacl:` gap with the engineering owner.
+7. **Does Build spec stay a full tree browser, or become path fields with optional Browse?**
+   **Recommendation: path fields with Browse.** The full tree is a large part of today's
+   crowding and is not needed for a two-exemplar capture.
+8. **Keep a CLI-equivalent line behind Details?** **Recommendation: yes,** with two honest
+   labels: it is the capture/plan command (POSIX-quoted today), and shell-appropriate
+   rendering per platform is new work. Details only.
