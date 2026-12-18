@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -292,7 +293,11 @@ func (a *App) tick() {
 		return
 	}
 	_ = s.Close()
-	a.emit("session:lost", "idle timeout")
+	// Tagged with `gen`, the generation that was just detached (NOT the bumped
+	// one): the frontend compares it against the generation its current
+	// Connect reported to decide whether this event speaks about the session
+	// still on screen.
+	a.emit("session:lost", SessionLostEvent{Reason: "idle timeout", Gen: gen})
 }
 
 // shutdownWriterGrace bounds how long shutdown waits, OFF-lock, for an apply
@@ -404,6 +409,52 @@ type ConnectRequest struct {
 type ConnectResult struct {
 	Root     string   `json:"root"`
 	Warnings []string `json:"warnings"`
+	// Gen is the connection generation this Connect installed its session
+	// under. The frontend keeps it and ignores session:lost events tagged
+	// with an older generation: a late teardown event from a session that a
+	// newer Connect already replaced must not clear the NEW session's UI
+	// state.
+	Gen uint64 `json:"gen"`
+	// Identity is the one-line effective credential the session runs as,
+	// computed from what this Connect actually built ("uid 1001, gid 1001, no
+	// extra groups") -- display for the Connect result line, never an
+	// inferred echo of the form.
+	Identity string `json:"identity"`
+}
+
+// SessionLostEvent is the session:lost payload: why the session died and the
+// connection generation that was torn down. The generation tag lets the
+// frontend drop stale events -- an old session's teardown landing after a
+// newer Connect must not move the new session's screen.
+type SessionLostEvent struct {
+	Reason string `json:"reason"`
+	Gen    uint64 `json:"gen"`
+}
+
+// identityDisplay words the credential a Connect actually built for the
+// Connect result line. A nil auth means the process credential is used
+// directly (nothing was typed); on a platform without one there is nothing
+// honest to name, so it says so.
+func identityDisplay(auth *nfs41.AuthSys) string {
+	if auth == nil {
+		if caps.CredentialFromProcess {
+			p := nfs41.CurrentAuthSys()
+			return identityString(p.UID, p.GID, p.AuxGIDs)
+		}
+		return "this app's process identity (no uid/gid was typed and this platform has none)"
+	}
+	return identityString(auth.UID, auth.GID, auth.AuxGIDs)
+}
+
+func identityString(uid, gid uint32, aux []uint32) string {
+	if len(aux) == 0 {
+		return fmt.Sprintf("uid %d, gid %d, no extra groups", uid, gid)
+	}
+	parts := make([]string, len(aux))
+	for i, g := range aux {
+		parts[i] = fmt.Sprintf("%d", g)
+	}
+	return fmt.Sprintf("uid %d, gid %d, extra groups %s", uid, gid, strings.Join(parts, ", "))
 }
 
 // Connect opens a new session, replacing any existing one first. The dial and
@@ -456,6 +507,14 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 			}
 			base = nfs41.AuthSys{Machine: host}
 		}
+		// A typed uid/gid does NOT inherit this process's supplemental
+		// groups: the operator named an identity, and silently shipping the
+		// desktop's group list behind it would let permissions the operator
+		// never chose ride on every write. The auxiliary list is EMPTY unless
+		// the operator typed one -- on every platform, so macOS (which has a
+		// real process group list) and Windows (which has none) behave the
+		// same way.
+		base.AuxGIDs = nil
 		if req.AuthUid >= 0 {
 			base.UID = uint32(req.AuthUid)
 		}
@@ -570,7 +629,7 @@ func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
 	a.connAuth = auth
 	a.mu.Unlock()
 
-	return ConnectResult{Root: s.Root(), Warnings: warnings}, nil
+	return ConnectResult{Root: s.Root(), Warnings: warnings, Gen: claim, Identity: identityDisplay(auth)}, nil
 }
 
 // errConnectSuperseded reports a Connect whose freshly built session lost the
@@ -636,9 +695,11 @@ func (a *App) handleSessionErr(origin sess, err error) error {
 		// tick's detach does.
 		a.mu.Lock()
 		current := a.sess == origin
+		var lostGen uint64
 		if current {
 			a.sess = nil
 			a.scanMu.Lock()
+			lostGen = a.connGen.Load() // the generation THIS session belonged to
 			a.connGen.Add(1)
 			a.bumpInputRevisionLocked()
 			a.applyGate = nil
@@ -648,7 +709,7 @@ func (a *App) handleSessionErr(origin sess, err error) error {
 		a.mu.Unlock()
 		if current {
 			_ = origin.Close()
-			a.emit("session:lost", err.Error())
+			a.emit("session:lost", SessionLostEvent{Reason: err.Error(), Gen: lostGen})
 		} else if origin != nil {
 			// A stale session: close it (idempotent) but leave the live one.
 			_ = origin.Close()

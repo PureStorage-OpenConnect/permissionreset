@@ -33,20 +33,29 @@ export function cleanPosix(p) {
 
 // validateFolder checks one candidate folder. Returns
 //   {ok, code, message, clean, cleaned}
-// code is a stable machine word ('empty', 'not-absolute', 'server-root',
-// 'outside-export', 'whole-export') or null when ok; message is the operator
+// code is a stable machine word ('empty', 'padded-path', 'not-absolute',
+// 'server-root', 'outside-export', 'whole-export') or null when ok; message is
+// the operator
 // sentence (empty when ok, mirroring the Go texts); clean is the canonicalized
 // path; cleaned reports whether clean differs from what was typed (the Go
 // guard accepts an unclean absolute path and walks the clean form — the UI may
 // say so, but it is not a refusal).
 export function validateFolder(folder, exportPath, wholeExport) {
-  const given = folder === undefined || folder === null ? '' : String(folder).trim();
+  const given = folder === undefined || folder === null ? '' : String(folder);
   const refuse = (code, message, clean) => ({ ok: false, code, message, clean: clean === undefined ? '' : clean, cleaned: false });
 
-  if (given === '') {
+  if (given.trim() === '') {
     // scan.go: "choose the folder to repair" — never defaulted to the session
     // root, never blank.
     return refuse('empty', 'choose the folder to repair');
+  }
+  if (/^\s|\s$/.test(given)) {
+    // Paths are sent EXACTLY as typed (review item 17): a server-side name
+    // may legitimately contain a leading or trailing space, and quietly
+    // trimming would make the app walk — and could repair — a different
+    // object than the operator wrote. So a padded field is refused in plain
+    // words instead of being silently rewritten.
+    return refuse('padded-path', 'the folder has leading or trailing whitespace; the app sends paths exactly as typed, so remove it (a path that truly starts or ends with a space is not supported here)');
   }
   if (!given.startsWith('/')) {
     // cmdflags ErrTargetNotAbsolute via scan.go: a host path (\x, C:\x) never

@@ -18,7 +18,14 @@ import (
 //	-> scan -> preview -> confirm (boxes gate Apply) -> apply (no Stop,
 //	close-blocked notice) -> verify -> drift -> fresh preview -> Back from
 //	confirm (the issued id is invalidated at the backend) -> scan cancelled
-//	-> scan again.
+//	-> scan again -> a scope edit voids the finished scan -> an expired
+//	preview routes back at click time -> a stale session:lost is ignored
+//	while the current one is honored.
+//
+// The click helper is NOT free to fabricate clicks (review item 7): it
+// parses the rendered markup, and a click on a control that is absent or
+// disabled FAILS the test — enabled/disabled state is part of the contract
+// the controller enforces through liveConnectGate/liveBuildGate.
 //
 // Waits are on the api event streams (onScanDone / onApplyPreviewDone /
 // onApplyDone) or poll the rendered container until a string appears —
@@ -30,14 +37,54 @@ func TestFrontendSmokeFlow(t *testing.T) {
 	apiURL := frontendModuleURL(t, "api.js")
 	driver := fmt.Sprintf(`
 // ---- browser stubs, in place BEFORE the modules load ----
+// A tag-level fake DOM: enough for the controller's querySelector focus and
+// gate updates, and enough for the strict click helper below to inspect the
+// real disabled state.
+function setDisabledOnTag(html, start, end, on) {
+  const tag = html.slice(start, end);
+  if (on) {
+    if (/\sdisabled(\s|>|$)/.test(tag)) return html;
+    return html.slice(0, start) + tag.replace(/>$/, ' disabled>') + html.slice(end);
+  }
+  return html.slice(0, start) + tag.replace(/\sdisabled(?=[\s>])/, '') + html.slice(end);
+}
+
 class El {
-  constructor(id) { this.id = id; this._html = ''; this.handlers = {}; }
+  constructor(id) { this.id = id; this._html = ''; this.handlers = {}; this.attrs = {}; }
   set innerHTML(v) { this._html = v; }
   get innerHTML() { return this._html; }
   addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); }
-  querySelector() { return null; }
-  querySelectorAll() { return []; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   focus() {}
+  contains() { return false; }
+  querySelectorAll() { return []; }
+  // querySelector understands the attribute-existence selectors app.js uses
+  // ([data-action="x"], [tabindex="-1"]) and returns a proxy whose
+  // .disabled setter mutates the rendered markup — so liveConnectGate and
+  // liveBuildGate change the state the strict click helper will inspect.
+  querySelector(sel) {
+    const m = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(sel);
+    if (!m) return null;
+    const attr = m[1], want = m[2];
+    const re = /<[a-zA-Z][^>]*>/g;
+    let t;
+    while ((t = re.exec(this._html))) {
+      const tag = t[0];
+      const am = want === undefined
+        ? new RegExp('\\s' + attr + '(=|[\\s>])').test(tag)
+        : tag.includes(' ' + attr + '="' + want + '"');
+      if (!am) continue;
+      const self = this, start = t.index, end = t.index + tag.length;
+      return {
+        get disabled() { return /\sdisabled(\s|>|$)/.test(self._html.slice(start, end)); },
+        set disabled(v) { self._html = setDisabledOnTag(self._html, start, end, !!v); },
+        focus() {},
+      };
+    }
+    return null;
+  }
 }
 const els = {};
 globalThis.document = {
@@ -52,6 +99,8 @@ globalThis.window = {};
 
 const m = await import(%q); // the api module app.js shares (same resolved URL)
 await import(%q);           // the controller under test: boots, renders Connect
+
+setTimeout(() => { console.error('FAIL: smoke driver watchdog — the journey hung'); process.exit(1); }, 90000);
 
 const main = els.main;
 const dialog = els['dialog-host'];
@@ -73,19 +122,56 @@ async function waitForHtml(needle, what) {
 // one-shot event waits on the api streams, registered before the action
 // that produces the event.
 function onceHook(register) {
-  return new Promise((res) => { const off = register((d) => res(d)); });
+  return new Promise((res) => {
+    register((d) => res(d));
+    setTimeout(() => res(undefined), 20000); // a missed event must FAIL, never hang the suite
+  });
 }
 const nextScanDone = () => onceHook(m.onScanDone);
 const nextPreviewDone = () => onceHook(m.onApplyPreviewDone);
 const nextApplyDone = () => onceHook(m.onApplyDone);
+const must = (ev, what) => { if (!ev) fail(what + ': event never arrived'); return ev || {}; };
 
+// findButton locates the rendered <button> carrying data-action (and, when
+// given, data-step / data-path / data-field-target) in main or the dialog.
+function findButton(action, extra) {
+  const ex = extra || {};
+  const re = /<button[^>]*>/g;
+  const pools = [main._html, dialog._html];
+  for (const html of pools) {
+    let t;
+    while ((t = re.exec(html))) {
+      const tag = t[0];
+      if (!tag.includes('data-action="' + action + '"')) continue;
+      let match = true;
+      if (ex.step !== undefined && !tag.includes('data-step="' + ex.step + '"')) match = false;
+      if (ex.path !== undefined && !tag.includes('data-path="' + ex.path + '"')) match = false;
+      if (ex.fieldTarget !== undefined && !tag.includes('data-field-target="' + ex.fieldTarget + '"')) match = false;
+      if (match) return { tag, target: {
+        dataset: Object.assign({ action }, ex),
+        closest(sel) { return sel === '[data-action]' ? this : null; },
+      } };
+    }
+  }
+  return null;
+}
+
+// controlState reports what the REAL markup says about a control — the
+// strict click helper and the gating assertions both read this.
+function controlState(action, extra) {
+  const b = findButton(action, extra);
+  if (!b) return 'absent';
+  return /\sdisabled(\s|>|$)/.test(b.tag) ? 'disabled' : 'enabled';
+}
+
+// click FAILS the test when the control is absent or disabled (review item
+// 7): a fabricated click could "pass" a screen whose button the operator
+// could never press.
 function click(action, extra) {
-  const target = {
-    dataset: Object.assign({ action }, extra || {}),
-    disabled: false,
-    closest(sel) { return sel === '[data-action]' ? this : null; },
-  };
-  for (const fn of (main.handlers.click || []).concat(dialog.handlers.click || [])) fn({ target });
+  const b = findButton(action, extra);
+  if (!b) { fail('click ' + action + ': control not rendered'); return; }
+  if (/\sdisabled(\s|>|$)/.test(b.tag)) { fail('click ' + action + ': control is disabled'); return; }
+  for (const fn of (main.handlers.click || []).concat(dialog.handlers.click || [])) fn({ target: b.target });
 }
 function input(id, value) {
   for (const fn of main.handlers.input || []) fn({ target: { id, value, checked: false, dataset: {} } });
@@ -97,15 +183,25 @@ function change(id, checked) {
 // ---- 1 Connect ----
 has('boot renders Connect', 'Connect to your FlashBlade');
 has('step bar marks step 1 current', 'aria-current="step"');
+if (controlState('connect') === 'enabled') fail('Connect button enabled with empty fields'); else ok('Connect gated off until the fields are filled');
 input('f-server', 'fb.example');
 input('f-export', '/data');
 input('f-uid', '1000');
 input('f-gid', '1000');
 input('f-folder', '/data/projects');
+if (controlState('connect') !== 'enabled') fail('typing every field (folder last) did not enable Connect'); else ok('every dependent keystroke recomputes Connect');
 click('connect');
 has('Connect disabled while working', 'data-action="connect" disabled');
 await waitForHtml('Build the spec', 'connect lands on Build spec');
 has('probe defaults to the folder', 'value="/data/projects"');
+// The Connect result line (identity + warnings, review item 25) lives on the
+// Connect screen: step back to it, assert, and reconnect the same target.
+click('back', { step: 'connect' });
+has('connect result names the identity', 'Running as uid 1000, gid 1000, no extra groups');
+has('connect warnings block shown', 'Warnings (1)');
+has('connect result names the committed target', 'Connected to <code>fb.example</code> export <code>/data</code>');
+click('connect');
+await waitForHtml('Build the spec', 'reconnect keeps Build (no spec yet)');
 
 // ---- 2 Build: refusal path first (audit-carrying exemplars) ----
 input('f-dir', '/data/ediscovery/case-001');
@@ -120,18 +216,47 @@ await waitForHtml('value=""', 'reset clears the exemplar fields');
 // ---- 2 Build: browse dialog (one-level list, not a tree) ----
 input('f-dir', '/data/templates');
 click('browse', { fieldTarget: 'f-dir' });
-await waitForHtml('Choose this folder', 'browse dialog opens');
+has('browse shows loading at once', 'Loading');
+has('Choose disabled while loading', 'data-action="browse-choose" disabled');
+ok('background inert while the dialog is open', els.main.attrs.inert === '');
+await waitForHtml('index.json', 'dialog lists the export folder');
 click('browse-enter', { path: '/data/templates' });
 await waitForHtml('legacy-smb.dat', 'dialog lists one level');
 click('browse-choose');
 await waitForHtml('value="/data/templates"', 'dialog writes the field');
+ok('background live again after the dialog closes', els.main.attrs.inert === undefined);
 
-// ---- 2 Build: success ----
+// ---- 2 Build: success (typing File LAST enables Build — review item 7) ----
 input('f-file', '/data/templates/file.txt');
+if (controlState('build') !== 'enabled') fail('typing both exemplars did not enable Build'); else ok('Build enables on the dependent input event');
 click('build');
 await waitForHtml('Spec ready', 'build succeeds');
 has('primary becomes Continue to Scan', 'Continue to Scan');
 has('CLI equivalent behind Details', 'build-spec');
+has('CLI line labelled POSIX sh', 'CLI equivalent — POSIX sh');
+has('CLI line labelled PowerShell', 'CLI equivalent — PowerShell');
+
+// ---- Item 16: after a REBUILD refusal, "Save spec for CLI" must write the
+// refused bytes now on screen, not the previously built DACL spec. ----
+{
+  const origSave = m.api.saveSpec;
+  let savedYaml = null;
+  m.api.saveSpec = (yaml, name) => { savedYaml = String(yaml); return origSave(yaml, name); };
+  input('f-dir', '/data/ediscovery/case-001');
+  input('f-file', '/data/ediscovery/case-001/exhibit.pdf');
+  click('build'); // the Rebuild spec ghost
+  await waitForHtml('Choose different examples', 'rebuild reaches the SACL refusal');
+  click('save-spec');
+  await waitForHtml('Saved to', 'save reports a path');
+  if (savedYaml !== null && savedYaml.indexOf('U:fdS') >= 0 && savedYaml.indexOf('A:fd:OWNER@') < 0) {
+    ok('saved the refused bytes, not the old DACL spec');
+  } else {
+    fail('Save spec after refusal wrote: ' + JSON.stringify(String(savedYaml).slice(0, 80)));
+  }
+  m.api.saveSpec = origSave;
+  click('reset-examples'); // back to the ready spec on screen
+  await waitForHtml('Continue to Scan', 'journey resumes after the refusal detour');
+}
 
 // ---- 3 Scan ----
 click('continue-scan');
@@ -141,9 +266,33 @@ has('scan ready screen', 'Scan the folder');
   click('start-scan');
   has('scan running headline', 'Scanning /data/projects');
   has('Cancel offered during scan', 'data-action="cancel-scan"');
-  await scanDone;
+  must(await scanDone, 'first scan completion');
   await waitForHtml('Some objects differ', 'mismatches verdict');
   has('mismatch primary opens preview', 'Preview apply');
+}
+
+// ---- Items 12/13: session loss, same-target reconnect, stale events ----
+{
+  const liveGen = m.api.mockConnectGen();
+  await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: liveGen });
+  await waitForHtml('reconnect on the Connect screen', 'current session:lost honored');
+  has('session loss lands on Connect', 'Connect to your FlashBlade');
+  click('connect');
+  await waitForHtml('Some objects differ', 'reconnect to the same target lands on Scan (item 12)');
+  click('to-step', { step: 'apply' }); // must stay locked: reconnect voids the scan authorization
+  has('reconnect keeps apply locked (fresh scan needed)', 'Some objects differ');
+  await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() - 1 });
+  has('stale session:lost ignored', 'Some objects differ');
+  lacks('stale session:lost prints no banner', 'reconnect on the Connect screen');
+  await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() });
+  await waitForHtml('reconnect on the Connect screen', 'the new session:current generation is honored too');
+  click('connect');
+  await waitForHtml('Some objects differ', 'reconnected again');
+  const scanDone = nextScanDone();
+  click('to-step', { step: 'scan' }); // Scan again (the result screen's only re-run button)
+  await must(await scanDone, 'fresh scan after reconnect');
+  await waitForHtml('Some objects differ', 'a fresh scan restores the apply authorization');
+  has('fresh scan unlocks apply', 'Preview apply');
 }
 
 // ---- 4 Apply: preview -> confirm -> apply ----
@@ -151,7 +300,7 @@ has('scan ready screen', 'Scan the folder');
   const previewDone = nextPreviewDone();
   click('to-step', { step: 'apply' });
   has('preview running screen', 'Previewing the apply');
-  const pd = await previewDone;
+  const pd = must(await previewDone, 'first preview completion');
   await waitForHtml('Candidates seen', 'preview summary');
   has('differed-at-scan line', 'Differed at last scan');
   has('confirm gated by id existence', 'Continue to confirm');
@@ -172,7 +321,7 @@ has('scan ready screen', 'Scan the folder');
   await waitForHtml('Stop is not available in this version', 'stop refusal stated');
   await waitForHtml('window cannot be closed', 'close-blocked stated');
   await waitForHtml('cannot be stopped', 'app:close-blocked notice shown');
-  const ad = await applyDone;
+  const ad = must(await applyDone, 'apply completion');
   await waitForHtml('Objects updated', 'apply result verdict');
   lacks('close notice cleared after apply', 'class="notice"');
   ok('apply echoes an id: ' + (typeof ad.id === 'number' && ad.id === pd.id + 1));
@@ -185,12 +334,13 @@ has('scan ready screen', 'Scan the folder');
   const scanDone = nextScanDone();
   click('start-verify');
   has('verify running screen', 'Verifying /data/projects');
-  await scanDone;
+  must(await scanDone, 'verify completion');
   await waitForHtml('Preview apply again', 'drift needs a new preview');
   const previewDone = nextPreviewDone();
   click('preview-again');
-  const pd2 = await previewDone;
+  const pd2 = must(await previewDone, 'drift preview completion');
   await waitForHtml('Candidates seen', 'fresh preview summary');
+  ok('preview-done carries the backend expiry: ' + (typeof pd2.expiresAt === 'string' && pd2.expiresAt.length > 0));
   click('enter-confirm');
   click('back', { step: 'scan' });
   await waitForHtml('Some objects differ', 'Back returns to the scan result');
@@ -206,13 +356,64 @@ has('scan ready screen', 'Scan the folder');
   click('to-step', { step: 'scan' }); // enter + start (Redo path)
   has('scan running again', 'Scanning /data/projects');
   click('cancel-scan');
-  await scanDone;
+  must(await scanDone, 'cancelled scan completion');
   await waitForHtml('Scan stopped', 'cancelled verdict');
   lacks('cancelled never unlocks apply', 'Preview apply');
   const scanDone2 = nextScanDone();
   click('to-step', { step: 'scan' }); // Scan again
-  await scanDone2;
+  must(await scanDone2, 'second rescan completion');
   await waitForHtml('Some objects differ', 'scan again completes');
+}
+
+// ---- Item 1/3: editing the excludes voids the finished scan ----
+{
+  input('excludes-text', '.snapshot');
+  click('to-step', { step: 'apply' }); // must NOT open an authorized apply screen
+  has('scope edit voids the scan result', 'Scan the folder');
+  lacks('stale mismatch verdict is gone', 'Some objects differ');
+  input('excludes-text', '');
+  const scanDone = nextScanDone();
+  click('start-scan');
+  must(await scanDone, 'rescan after scope clear');
+  await waitForHtml('Some objects differ', 'scan completes after clearing the edit');
+}
+
+// ---- Item 10: a REFUSED StartApply (lock contention) clears the running
+// flags and routes back to Preview with the plain error — never a screen
+// claiming a write is running. ----
+{
+  const origApply = m.api.startApply;
+  m.api.startApply = () => Promise.reject(new Error('another permissionreset apply is running on this machine'));
+  const previewDone = nextPreviewDone();
+  click('to-step', { step: 'apply' });
+  must(await previewDone, 'item-10 preview');
+  click('enter-confirm');
+  change('ack-recovery', true);
+  change('ack-canary', true);
+  click('apply-now');
+  await waitForHtml('Another apply is already running', 'refusal routed back to Preview with the plain error');
+  lacks('no write screen after a refused launch', 'Applying to');
+  lacks('no running-apply story after the refusal', 'Stop is not available in this version');
+  m.api.startApply = origApply;
+}
+
+// ---- Item 9: an expired preview routes Apply back to Preview at click time ----
+{
+  const previewDone = nextPreviewDone();
+  click('preview'); // the refusal screen's Preview again
+  must(await previewDone, 'expiry-path preview');
+  await waitForHtml('Continue to confirm', 'preview ready');
+  click('enter-confirm');
+  change('ack-recovery', true);
+  change('ack-canary', true);
+  if (controlState('apply-now') !== 'enabled') fail('Apply not enabled before expiry'); else ok('apply armed before the deadline');
+  const realNow = Date.now;
+  globalThis.Date.now = () => realNow() + 16 * 60 * 1000; // past the backend deadline
+  click('apply-now'); // the click itself must notice the expiry
+  globalThis.Date.now = realNow;
+  has('expired Apply re-routes to Preview', 'This preview expired');
+  lacks('expired Apply never launches a write', 'Applying to');
+  lacks('expired Apply drops the confirm button', 'data-action="apply-now"');
 }
 
 if (failed) process.exit(1);

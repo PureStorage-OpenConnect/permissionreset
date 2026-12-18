@@ -29,10 +29,12 @@ const RULES = [
     sentence: 'The app needs a probe folder before it can build the spec.',
     action: 'Enter an existing folder on the export where a temporary test folder can be created and removed, then Build spec again.',
   },
-  // speccapture verify.go "create probe directory under %q" — design §8.1 stage 1.
+  // speccapture verify.go "create probe directory under %q" AND the userspace
+  // transport's own refusal (internal/nfs41/client.go: "nfs41: create
+  // disposable probe in %s: ...") — design §8.1 stage 1.
   {
     name: 'probe-create-failed',
-    test: /create probe (directory|file) under/,
+    test: /create probe (directory|file) under|create disposable probe in/,
     sentence: 'The app could not create its test folder in the probe folder.',
     action: 'Check write permission there, or point the probe at another folder you own.',
   },
@@ -43,11 +45,13 @@ const RULES = [
     sentence: 'The identity you connected as is not allowed to write audit entries on this export.',
     action: AUDIT_BYPASS_REMEDY,
   },
-  // speccapture verify.go "the server kept N of ... audit (U) ACEs" — design
-  // §8.1 stage 3: accepted then dropped. Not a "Back to Scan" case.
+  // speccapture verify.go "the server kept N of ... audit (U) ACEs" and
+  // internal/auditproof's ErrAuditNotRetained ("... the array did not retain
+  // them") — design §8.1 stage 3: accepted then dropped. Not a "Back to Scan"
+  // case.
   {
     name: 'audit-entry-dropped',
-    test: /kept \d+ of the .*audit \(U\) ACEs|needs the array's audit bypass/,
+    test: /kept \d+ of the .*audit \(U\) ACEs|did not retain them|needs the array's audit bypass/,
     sentence: 'The array accepted the test audit entry and then did not keep it.',
     action: "Check the export's audit settings with your administrator, then reconnect.",
   },
@@ -65,12 +69,21 @@ const RULES = [
     sentence: 'The connection closed after sitting idle.',
     action: 'Reconnect on the Connect screen; your fields are still filled in.',
   },
+  // session.ErrSessionLost ("session: connection to the server was lost") and
   // nfs41 ErrConnClosed — network loss mid-run (design §8.2).
   {
     name: 'connection-lost',
-    test: /connection closed|stopped answering/,
+    test: /connection to the server was lost|connection closed|stopped answering/,
     sentence: 'The server stopped answering mid-run.',
     action: 'Reconnect, then run this step again. A finished result is not lost.',
+  },
+  // nfs41.ErrFlashArrayNotSupported — the product gate the userspace
+  // transport hits on a FlashArray File export (design §7 table).
+  {
+    name: 'flasharray-file-unsupported',
+    test: /does not support FlashArray File/,
+    sentence: 'This export is a FlashArray File share, which this app cannot work with.',
+    action: 'Connect to a regular (FlashBlade) file export instead; this app speaks only to FlashBlade.',
   },
   // Transport dial failures — design §8.3. The raw text carries the OS words
   // (connection refused, no such host, i/o timeout, context deadline

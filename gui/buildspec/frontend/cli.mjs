@@ -1,107 +1,107 @@
 // cli.mjs — the CLI-equivalent line every screen shows behind Details
 // (docs/design-gui-linear-flow.md section 9, Q8: "keep it, Details only, with
-// honest labels"). Pure: view-model in, string out; node tests it directly
-// (see frontend_screens_test.go).
+// honest labels"). Pure: view-model in, plain object out; node tests it
+// directly (see frontend_screens_test.go).
 //
 // Honesty rules this module keeps:
-//   - The flags are the REAL ones from cmd/permissionreset
-//     (docs/usage.md, registerFlags in cmd/permissionreset/main.go and
-//     internal/cmdflags/cmdflags.go RegisterAuth): `--spec`, `--transport`,
-//     `--server`, `--export`, `--auth-uid`, `--auth-gid`, `--exclude`
-//     (repeatable), `--validate` for the scan, `--apply --compare` for the
-//     write. The capture line uses the real build-spec flags.
+//   - The flags are the REAL ones from cmd/permissionreset and
+//     cmd/build_spec (docs/usage.md, registerFlags in cmd/permissionreset/
+//     main.go and internal/cmdflags/cmdflags.go RegisterAuth): `--spec`,
+//     `--transport`, `--server`, `--export`, `--auth-uid`, `--auth-gid`,
+//     `--auth-gids`, `--exclude` (repeatable), `--one-filesystem` (the GUI
+//     forces one-filesystem scope on Scan, Preview AND Apply — the line
+//     without it would describe a wider run), `--validate` for the scan,
+//     `--apply --compare` for the write. The build line uses the real
+//     build-spec flags: `--output` and `--probe-dir`, and the two EXEMPLAR
+//     paths (the marked folder and file), never the repair target.
 //   - The command is labelled an APPROXIMATION: the app runs the same engine
-//     in-process with its own defaults; `renderNote` says so and screens.mjs
+//     in-process with its own defaults; renderNote says so and screens.mjs
 //     renders that note beside every line.
-//   - Quoting follows the operator's shell: POSIX single quotes on
-//     mac/Linux, Windows double quotes when navigator.platform says Windows.
-//     A missing navigator (node, tests) reads as non-Windows.
+//   - Quoting (review item 24): each line is LABELLED with its shell, and
+//     there are exactly two — POSIX sh and PowerShell. There is no cmd.exe
+//     form: cmd quoting rules are a footgun an operator would have to
+//     verify, and an unlabelled line invites that mistake. POSIX wraps every
+//     value in single quotes with embedded quotes escaped as '\'': a
+//     backslash inside single quotes is a literal byte, which keeps the one
+//     quoting style safe for the legal-backslash NFS names the guard allows.
+//     PowerShell uses single-quoted literal strings with doubled single
+//     quotes. Nothing is ever omitted; a value nothing was given for renders
+//     as an explicit <PLACEHOLDER>.
 //   - The spec file name is a placeholder (`spec.yaml`), because the GUI's
 //     spec lives in memory until it is saved.
 
-// QUOTE_SAFE needs no quoting on either shell: plain words, paths and values.
-const QUOTE_SAFE = /^[A-Za-z0-9_@%+=:,.\/\\-]+$/;
-
 export function quotePosix(arg) {
-  const s = String(arg);
-  if (QUOTE_SAFE.test(s)) return s;
-  // Single quotes; an embedded ' becomes '\''.
-  return "'" + s.split("'").join("'\\''") + "'";
+  return "'" + String(arg).split("'").join("'\\''") + "'";
 }
 
-export function quoteWindows(arg) {
-  const s = String(arg);
-  if (QUOTE_SAFE.test(s)) return s;
-  // Double quotes; escape embedded " for cmd.exe.
-  return '"' + s.replace(/"/g, '\\"') + '"';
-}
-
-// isWindowsShell picks the quoting dialect. Tests and non-browser hosts get
-// the explicit override or false.
-export function isWindowsShell(override) {
-  if (typeof override === 'boolean') return override;
-  if (typeof navigator !== 'undefined' && navigator && typeof navigator.platform === 'string') {
-    return /win/i.test(navigator.platform);
-  }
-  return false;
+export function quotePowerShell(arg) {
+  return "'" + String(arg).split("'").join("''") + "'";
 }
 
 export const APPROXIMATION_NOTE =
-  'Approximate. The app runs the same engine in-process; the exact flags come from permissionreset --help.';
+  'Approximate. The app runs the same engine in-process with its own defaults; compare with --help.';
 
-function quoters(windows) {
-  return windows ? quoteWindows : quotePosix;
-}
-
-function identityArgs(vm, quote) {
-  const out = ['--transport=userspace'];
-  out.push('--server', quote(vm.server || '<SERVER>'));
-  out.push('--export', quote(vm.export || '<EXPORT>'));
-  const uid = vm.uid === undefined || vm.uid === null || vm.uid === '' ? '<UID>' : vm.uid;
-  const gid = vm.gid === undefined || vm.gid === null || vm.gid === '' ? '<GID>' : vm.gid;
-  out.push('--auth-uid', quote(String(uid)), '--auth-gid', quote(String(gid)));
-  if (vm.gids) out.push('--auth-gids', quote(String(vm.gids)));
-  return out;
-}
-
-function targetArg(vm, quote) {
-  return quote(vm.folder || '<TARGET_FOLDER>');
-}
-
-function excludeArgs(vm, quote) {
-  const out = [];
-  for (const pat of vm.excludes || []) {
-    const p = String(pat || '').trim();
-    if (p) out.push('--exclude', quote(p));
-  }
-  return out;
-}
-
-// cliLine builds one command string.
-// kind: 'scan' | 'apply' | 'build'
-// vm:   {server, export, folder, excludes[], uid, gid, gids, file, windows}
-export function cliLine(kind, vm) {
+// cliParts builds the unquoted argv for one kind. kind: 'scan' | 'apply' |
+// 'build'. vm: {server, export, folder, excludes[], uid, gid, gids, file,
+// dir, probeDir}.
+function cliParts(kind, vm) {
   const v = vm || {};
-  const quote = quoters(isWindowsShell(v.windows));
-  let parts;
-  if (kind === 'scan') {
-    parts = ['permissionreset', '--spec', quote('spec.yaml')];
-    parts = parts.concat(identityArgs(v, quote), excludeArgs(v, quote), ['--validate', targetArg(v, quote)]);
-  } else if (kind === 'apply') {
-    parts = ['permissionreset', '--spec', quote('spec.yaml')];
-    parts = parts.concat(identityArgs(v, quote), excludeArgs(v, quote), ['--apply', '--compare', targetArg(v, quote)]);
-  } else if (kind === 'build') {
-    parts = ['build-spec'];
-    parts = parts.concat(identityArgs(v, quote), ['--output', quote('spec.yaml')]);
-    parts.push(quote(v.folder || '<EXAMPLE_FOLDER>'), quote(v.file || '<EXAMPLE_FILE>'));
+  const ph = (value, placeholder) =>
+    value === undefined || value === null || value === '' ? placeholder : String(value);
+  const out = ['permissionreset', '--spec', 'spec.yaml'];
+  if (kind === 'build') {
+    out[0] = 'build-spec';
+  }
+  out.push('--transport=userspace');
+  out.push('--server', ph(v.server, '<SERVER>'));
+  out.push('--export', ph(v.export, '<EXPORT>'));
+  out.push('--auth-uid', ph(v.uid, '<UID>'), '--auth-gid', ph(v.gid, '<GID>'));
+  if (v.gids !== undefined && v.gids !== null && String(v.gids) !== '') {
+    out.push('--auth-gids', String(v.gids));
+  }
+  if (kind === 'build') {
+    // The probe is mandatory for the app's Build step, so the equivalent CLI
+    // line must carry it; and the two positional arguments are the EXEMPLARS
+    // (folder, file), not the folder being repaired (review item 23).
+    out.push('--output', 'spec.yaml', '--probe-dir', ph(v.probeDir, '<PROBE_DIR>'));
+    out.push(ph(v.dir, '<EXAMPLE_FOLDER>'), ph(v.file, '<EXAMPLE_FILE>'));
+    return out;
+  }
+  for (const pat of v.excludes || []) {
+    const p = String(pat || '');
+    if (p.trim() !== '') out.push('--exclude', p);
+  }
+  // The GUI engine sets OneFilesystem on every run (internal/repair), so the
+  // honest equivalent always carries the flag.
+  out.push('--one-filesystem');
+  if (kind === 'apply') {
+    out.push('--apply', '--compare');
   } else {
+    out.push('--validate');
+  }
+  out.push(ph(v.folder, '<TARGET_FOLDER>'));
+  return out;
+}
+
+function renderShell(kind, vm, quote) {
+  return cliParts(kind, vm).map(quote).join(' ');
+}
+
+// cliLine renders ONE shell's line. shell: 'posix' | 'powershell'.
+export function cliLine(kind, vm, shell) {
+  if (kind !== 'scan' && kind !== 'apply' && kind !== 'build') {
     throw new Error('cliLine: unknown kind ' + String(kind));
   }
-  return parts.join(' ');
+  if (shell === 'powershell') return renderShell(kind, vm, quotePowerShell);
+  return renderShell(kind, vm, quotePosix);
 }
 
-// cliBlock is what screens.mjs renders: {command, note}. Pass each screen's
-// stage kind so the line matches the step it sits on.
+// cliBlock is what screens.mjs renders: both labelled shells, never a
+// cmd.exe form (review item 24).
 export function cliBlock(kind, vm) {
-  return { command: cliLine(kind, vm), note: APPROXIMATION_NOTE };
+  return {
+    posix: cliLine(kind, vm, 'posix'),
+    powershell: cliLine(kind, vm, 'powershell'),
+    note: APPROXIMATION_NOTE,
+  };
 }

@@ -187,12 +187,12 @@ func waitForApplyDone(t *testing.T, rt *fakeRuntime) ApplyDone {
 
 // useAlwaysFreeLock installs a writer-lock seam that always succeeds, so apply
 // tests exercise the slot/gate/preview logic without a real file lock (which is
-// covered in internal/filelock).
+// covered in apply_lock_test.go and internal/filelock).
 func useAlwaysFreeLock(t *testing.T) {
 	t.Helper()
 	orig := acquireApplyLock
-	acquireApplyLock = func(string) (func() error, string, error) {
-		return func() error { return nil }, "", nil
+	acquireApplyLock = func() (func() error, error) {
+		return func() error { return nil }, nil
 	}
 	t.Cleanup(func() { acquireApplyLock = orig })
 }
@@ -465,6 +465,65 @@ func TestPreviewUsesGateSpecAndMintsID(t *testing.T) {
 	}
 }
 
+// TestPreviewDoneCarriesFrozenScopeAndExpiry (review items 1/9): the
+// preview-done payload carries the BACKEND's expiry (not a client-estimated
+// one) and the frozen exclude list, so the Confirm screen can render and
+// enforce the scope the preview actually walked even after the operator edits
+// the form.
+func TestPreviewDoneCarriesFrozenScopeAndExpiry(t *testing.T) {
+	withScanStateDir(t)
+	installScanReport(t, scan.Report{
+		Verdict:    scan.VerdictMismatches,
+		Complete:   true,
+		Counts:     scan.Counts{Mismatched: 8, Matched: 3, Enumerated: 11},
+		FinishedAt: time.Unix(1700000000, 0),
+		Root:       "/root",
+	})
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root", Excludes: []string{".snapshot", "tmp ", ""}}); err != nil {
+		t.Fatalf("setup StartScan: %v", err)
+	}
+	scanDonePayload(t, rt)
+	fake := &repairFake{}
+	fake.install(t)
+
+	if _, err := a.PreviewApply(PreviewRequest{}); err != nil {
+		t.Fatalf("PreviewApply: %v", err)
+	}
+	pd := waitForPreviewDone(t, rt)
+	if pd.PreviewID == "" {
+		t.Fatal("setup: the preview must mint an id")
+	}
+	if pd.ExpiresAt.IsZero() {
+		t.Fatal("preview-done carries no backend expiry")
+	}
+	if d := time.Until(pd.ExpiresAt); d < previewTTL-time.Minute || d > previewTTL+time.Minute {
+		t.Errorf("backend expiry is %v from now, want ~%v (the minted previewTTL)", d, previewTTL)
+	}
+	if len(pd.Excludes) != 2 || pd.Excludes[0] != ".snapshot" || pd.Excludes[1] != "tmp" {
+		t.Errorf("frozen excludes = %v, want the scan's [.snapshot tmp]", pd.Excludes)
+	}
+	if pd.Report.Root != "/root" {
+		t.Errorf("report root = %q, want the frozen /root", pd.Report.Root)
+	}
+	// A non-stored (failed) preview carries neither.
+	fake2 := &repairFake{override: func(req repair.Request) (repair.Report, error) {
+		r := okRepairReport(req)
+		r.Complete = false
+		return r, nil
+	}}
+	fake2.install(t)
+	if _, err := a.PreviewApply(PreviewRequest{}); err != nil {
+		t.Fatalf("second PreviewApply: %v", err)
+	}
+	waitForEvents(t, rt, "apply:preview-done", 2)
+	pd2, _ := rt.lastPayload(t, "apply:preview-done").(PreviewDone)
+	if !pd2.ExpiresAt.IsZero() || len(pd2.Excludes) != 0 {
+		t.Errorf("a preview with no id carried expiry/excludes anyway: %+v", pd2)
+	}
+}
+
 // TestPreviewIncompleteMintsNoID: a preview the engine reports as not complete
 // (or with a run error) yields no id, so StartApply cannot proceed on a tree the
 // preview did not fully read.
@@ -489,6 +548,101 @@ func TestPreviewIncompleteMintsNoID(t *testing.T) {
 	if a.previewSnapshot() != nil {
 		t.Fatal("an incomplete preview must leave no outstanding preview")
 	}
+}
+
+// TestReplacementPreviewClearsOutstandingID (review item 8): a successful
+// preview followed by a REPLACEMENT preview that fails or is cancelled must
+// not leave the first id usable. The replacement preview clears the
+// outstanding id when it claims the slot (same critical section), so a second
+// dry run that ends without an id cannot silently hand the screen back an id
+// from a walk the operator has already moved past.
+func TestReplacementPreviewClearsOutstandingID(t *testing.T) {
+	useAlwaysFreeLock(t)
+
+	t.Run("failed replacement", func(t *testing.T) {
+		rt := &fakeRuntime{}
+		a := gateApp(t, rt)
+		var previews int32
+		fake := &repairFake{override: func(req repair.Request) (repair.Report, error) {
+			if req.Mode == repair.ModePreview && atomic.AddInt32(&previews, 1) > 1 {
+				return repair.Report{Mode: req.Mode}, errors.New("the second dry run failed")
+			}
+			return okRepairReport(req), nil
+		}}
+		fake.install(t)
+
+		if _, err := a.PreviewApply(PreviewRequest{}); err != nil {
+			t.Fatalf("first PreviewApply: %v", err)
+		}
+		pd1 := waitForPreviewDone(t, rt)
+		if pd1.PreviewID == "" {
+			t.Fatal("setup: the first preview must mint an id")
+		}
+
+		if _, err := a.PreviewApply(PreviewRequest{}); err != nil {
+			t.Fatalf("second PreviewApply: %v", err)
+		}
+		waitForEvents(t, rt, "apply:preview-done", 2)
+		pd2, ok := rt.lastPayload(t, "apply:preview-done").(PreviewDone)
+		if !ok {
+			t.Fatal("apply:preview-done payload is not a PreviewDone")
+		}
+		if pd2.PreviewID != "" {
+			t.Fatalf("the failed replacement unexpectedly minted id %q", pd2.PreviewID)
+		}
+		if pd2.Error == "" {
+			t.Error("the failed replacement must surface its error text")
+		}
+
+		if _, err := a.StartApply(ApplyRequest{PreviewID: pd1.PreviewID, AckRecovery: true, AckCanary: true}); !errors.Is(err, errPreviewInvalid) {
+			t.Fatalf("StartApply with the FIRST preview's id after a failed replacement = %v, want errPreviewInvalid", err)
+		}
+	})
+
+	t.Run("cancelled replacement", func(t *testing.T) {
+		rt := &fakeRuntime{}
+		a := gateApp(t, rt)
+		var previews int32
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		fake := &repairFake{block: func(req repair.Request) <-chan struct{} {
+			if req.Mode == repair.ModePreview && atomic.AddInt32(&previews, 1) > 1 {
+				once.Do(func() { close(entered) })
+				return release
+			}
+			return nil
+		}}
+		fake.install(t)
+
+		if _, err := a.PreviewApply(PreviewRequest{}); err != nil {
+			t.Fatalf("first PreviewApply: %v", err)
+		}
+		pd1 := waitForPreviewDone(t, rt)
+		if pd1.PreviewID == "" {
+			t.Fatal("setup: the first preview must mint an id")
+		}
+
+		if _, err := a.PreviewApply(PreviewRequest{}); err != nil {
+			t.Fatalf("second PreviewApply: %v", err)
+		}
+		<-entered // the replacement owns the slot now
+		// Join the cancelled preview's goroutine before the subtest's seams
+		// unwind (idempotent with the close below).
+		t.Cleanup(func() {
+			once.Do(func() { close(release) })
+			waitForEvents(t, rt, "apply:preview-done", 2)
+		})
+		if err := a.CancelScan(); err != nil {
+			t.Fatalf("CancelScan the replacement preview: %v", err)
+		}
+		once.Do(func() { close(release) })
+		waitForEvents(t, rt, "apply:preview-done", 2)
+
+		if _, err := a.StartApply(ApplyRequest{PreviewID: pd1.PreviewID, AckRecovery: true, AckCanary: true}); !errors.Is(err, errPreviewInvalid) {
+			t.Fatalf("StartApply with the FIRST preview's id after a cancelled replacement = %v, want errPreviewInvalid", err)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -962,14 +1116,14 @@ func TestApplyWriterLockBusyRefusedAndReleasedAfterDone(t *testing.T) {
 	var acquires, releases int32
 	released := make(chan struct{})
 	orig := acquireApplyLock
-	acquireApplyLock = func(string) (func() error, string, error) {
+	acquireApplyLock = func() (func() error, error) {
 		atomic.AddInt32(&acquires, 1)
 		return func() error {
 			if atomic.AddInt32(&releases, 1) == 1 {
 				close(released)
 			}
 			return nil
-		}, "", nil
+		}, nil
 	}
 	t.Cleanup(func() { acquireApplyLock = orig })
 
@@ -1004,9 +1158,9 @@ func TestApplyRefusedWhenWriterLockBusy(t *testing.T) {
 
 	orig := acquireApplyLock
 	var acquires int32
-	acquireApplyLock = func(string) (func() error, string, error) {
+	acquireApplyLock = func() (func() error, error) {
 		atomic.AddInt32(&acquires, 1)
-		return nil, "", errApplyLockBusy
+		return nil, errApplyLockBusy
 	}
 	t.Cleanup(func() { acquireApplyLock = orig })
 

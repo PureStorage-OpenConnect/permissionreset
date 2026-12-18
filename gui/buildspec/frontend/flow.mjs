@@ -41,6 +41,7 @@ const KNOWN_EVENTS = new Set([
   'sessionLost',
   'specBuilt',
   'specChanged',
+  'scopeChanged',
   'folderChanged',
   'scanStarted',
   'scanDone',
@@ -48,6 +49,7 @@ const KNOWN_EVENTS = new Set([
   'previewDone',
   'previewInvalidated',
   'applyStarted',
+  'applyFailed',
   'applyDone',
   'verifyDone',
   'back',
@@ -65,7 +67,7 @@ export function initialFlow() {
     spec: null, // {specYaml, specDigest, changed}
     scan: null, // {report, historical} — null until a scan report exists
     scanAuthorized: false, // true only while a LIVE complete mismatches scan (or a drift Verify) authorizes an apply
-    preview: null, // {previewId, report, differedAtLastScan} while a backend id is live
+    preview: null, // {previewId, report, differedAtLastScan, excludes, expiresAt} while a backend id is live
     previewReport: null, // the last preview's report, for display after the id dies
     applyRunning: false,
     apply: null, // {report, historical}
@@ -161,11 +163,16 @@ export function reduce(state, event) {
       const same =
         !!prev && prev.server === target.server && prev.export === target.export && prev.folder === target.folder;
       if (same) {
-        // Reconnect to the same target: results stay viewable ("your fields
-        // are still filled in"), but confirmation is fresh — the backend's
-        // apply gate is bound to the old connection generation and refuses a
-        // preview against it, so the unlock dies with it.
-        return clamp({ ...s, connected: true, target, preview: null, scanAuthorized: false });
+        // Reconnect to the same target after a session loss: results stay
+        // viewable ("your fields are still filled in"), but every
+        // confirmation is fresh — the backend's apply gate was bound to the
+        // dead connection generation, so the unlock dies with it and Apply
+        // needs a fresh scan (and preview). Move OFF Connect to the deepest
+        // NON-WRITE step the state allows (Scan when there is a spec, else
+        // Build): leaving the operator on a Connect screen whose button they
+        // just pressed is a dead end.
+        const next = s.spec ? 'scan' : 'build';
+        return clamp({ ...s, connected: true, target, preview: null, scanAuthorized: false, current: next });
       }
       // A different server, export or folder clears from step 1.
       const fresh = { ...initialFlow(), connected: true, target };
@@ -190,6 +197,15 @@ export function reduce(state, event) {
       // scan, preview, apply, verify — described bytes this spec no longer is.
       const spec = s.spec ? { ...s.spec, changed: true } : s.spec;
       return clamp({ ...clearedDownstream(s), spec });
+    }
+    case 'scopeChanged': {
+      // The scan SCOPE moved under a finished result: excludes edited, or a
+      // folder/export/whole-export edit on Connect. The scan that authorized
+      // an apply walked a different tree than the form now names, so its
+      // authorization and any preview minted from it are void (design
+      // section 4's invalidation rules; review item 1). The spec survives —
+      // this event is about the tree, not the rules.
+      return clamp({ ...clearedDownstream(s) });
     }
     case 'folderChanged': {
       const target = s.target ? { ...s.target, folder: ev.folder === undefined ? s.target.folder : ev.folder } : s.target;
@@ -218,7 +234,12 @@ export function reduce(state, event) {
       return { ...s, preview: null };
     case 'previewDone': {
       // An unusable preview (previewId '' — the backend issues no id for an
-      // errored or incomplete dry run) leaves nothing to confirm with.
+      // errored or incomplete dry run) leaves nothing to confirm with. The
+      // usable branch keeps the backend's frozen scope (root/export/server
+      // ride in the report; excludes arrive as their own frozen list) and the
+      // backend's own expiry instant: the Confirm screen renders the scope
+      // from THIS record, never from the editable form, and its countdown is
+      // the deadline the mint said, not a client re-derivation.
       return clamp({
         ...s,
         previewReport: ev.report === undefined ? null : ev.report,
@@ -227,6 +248,8 @@ export function reduce(state, event) {
               previewId: ev.previewId,
               report: ev.report === undefined ? null : ev.report,
               differedAtLastScan: ev.differedAtLastScan === undefined ? null : ev.differedAtLastScan,
+              excludes: Array.isArray(ev.excludes) ? ev.excludes.slice() : [],
+              expiresAt: ev.expiresAt || '',
             }
           : null,
       });
@@ -236,6 +259,13 @@ export function reduce(state, event) {
       return { ...s, preview: null };
     case 'applyStarted':
       return { ...s, applyRunning: true, preview: null };
+    case 'applyFailed': {
+      // A StartApply the BACKEND refused (lock contention, expiry, stale id):
+      // no write ever launched, so the running flag and the machine-wide
+      // "an apply is running" story must die with the refusal — the operator
+      // is routed back to Preview to redo the handshake (review item 10).
+      return { ...s, applyRunning: false };
+    }
     case 'applyDone': {
       // The apply consumed the authorization it was built on: the scan gate
       // is gone (a second Apply needs a fresh scan and preview), the applied

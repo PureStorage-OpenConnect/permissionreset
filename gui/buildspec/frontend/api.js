@@ -16,15 +16,23 @@
 // excludes,wholeExport}) -> {id}; PreviewApply(PreviewRequest{wholeExport}) ->
 // {id}; StartApply(ApplyRequest{previewId,ackRecovery,ackCanary,ackWholeExport})
 // -> {id}; InvalidatePreview() -> null (drops the outstanding preview id);
-// LastApply() -> {found,historical,report}. Events: scan:progress /
-// scan:done, apply:preview-progress / apply:preview-done (PreviewDone:
-// {id,previewId,report,differedAtLastScan,error}), apply:progress / apply:done
-// (ApplyDone: {id,report,error,saveError}), app:close-blocked, session:lost,
-// busy.
+// LastApply() -> {found,historical,report}; Connect(ConnectRequest) ->
+// {root,warnings,gen,identity}. Events: scan:progress / scan:done,
+// apply:preview-progress / apply:preview-done (PreviewDone: {id,previewId,
+// report,differedAtLastScan,error,expiresAt,excludes}), apply:progress /
+// apply:done (ApplyDone: {id,report,error,saveError}), app:close-blocked,
+// session:lost (SessionLostEvent {reason,gen}), busy.
 
 const params = new URLSearchParams(location.search);
 const forceMock = params.get('mock') === '1';
 const hasGo = !!(window.go && window.go.main && window.go.main.App);
+// Review item 18: the bindings are only half the contract — events arrive
+// through window.runtime.EventsOn, and a build whose webview got the Go stubs
+// but no event runtime would render a Connect screen that can never hear
+// scan:done. Both are required outside the explicit ?mock=1 mode; missing
+// either is the same visible failure as a missing backend.
+const hasEvents = !!(window.runtime && window.runtime.EventsOn);
+const backendReady = hasGo && hasEvents;
 
 let sessionLostHandlers = [];
 let busyHandlers = [];
@@ -71,7 +79,10 @@ function fireCloseBlocked(reason) {
 function realApi() {
   const App = window.go.main.App;
   if (window.runtime && window.runtime.EventsOn) {
-    window.runtime.EventsOn('session:lost', (reason) => fireSessionLost(reason));
+    // session:lost carries a SessionLostEvent {reason, gen} (Go app.go): the
+    // generation tag lets the controller drop a stale teardown that names an
+    // older session (review item 13). Passed through whole.
+    window.runtime.EventsOn('session:lost', (payload) => fireSessionLost(payload));
     window.runtime.EventsOn('busy', (phase) => fireBusy(phase));
     window.runtime.EventsOn('scan:progress', (p) => fireScanProgress(p));
     window.runtime.EventsOn('scan:done', (d) => fireScanDone(d));
@@ -318,6 +329,8 @@ const ERR_NO_PREVIEW_GATE = 'scan first: only a complete scan that finds differe
 const ERR_PREVIEW_INVALID = 'this preview is no longer valid: preview again';
 const ERR_ACS_REQUIRED =
   'confirm both acknowledgements before applying: a verified recovery point for this file system, and a canary you ran and checked from a client';
+const ERR_WHOLE_EXPORT_ACK =
+  'this repairs the whole export; tick the whole-export confirmation to continue';
 
 function mockHex32() {
   let s = '';
@@ -340,8 +353,9 @@ function mockApi() {
 
   // --- apply mocks: the preview gate (a finished complete-mismatches scan),
   // the pending one-time preview id, and the last persisted apply report.
-  let mockGate = null; // {mismatched, scannedAt} while a scan authorizes a preview
-  let mockPendingPreview = null; // {id} consumed by startApply
+  let mockGate = null; // {mismatched, scannedAt, root, wholeExport, excludes} while a scan authorizes a preview
+  let mockPendingPreview = null; // {id, root, wholeExport, expiresAt} consumed by startApply
+  let mockConnectGen = 0; // mirrors the Go connGen an installed session carries
   // Mirrors the backend's inputRevision (apply.go's InvalidatePreview): raised
   // by invalidatePreview, a new scan, a reconnect and a disconnect. A preview
   // in flight at claim time carries its own number and mints NO id once the
@@ -444,7 +458,13 @@ function mockApi() {
         ],
       };
       // A complete mismatches scan authorizes a preview (apply.go's gate).
-      mockGate = { mismatched: report.counts.mismatched, scannedAt: finishedAt, root: sc.root };
+      mockGate = {
+        mismatched: report.counts.mismatched,
+        scannedAt: finishedAt,
+        root: sc.root,
+        wholeExport: !!sc.whole,
+        excludes: (sc.excludes || []).slice(),
+      };
     }
     lastScanReport = report;
     fireScanDone({ id: sc.id, report, error: '', saveError: '' });
@@ -566,7 +586,23 @@ function mockApi() {
         mockGate = null;
         mockPendingPreview = null;
         mockPreviewRev++;
-        return { root: '/data', warnings: [] };
+        mockConnectGen++;
+        // Mirrors the Go ConnectResult (review items 13/25): the generation
+        // this session installs under, and the effective identity — typed
+        // uid/gid with a BLANK auxiliary list means NO extra groups, the
+        // same way production words it.
+        const uid = Number(req.authUid) || 0;
+        const gid = Number(req.authGid) || 0;
+        const gids = String(req.authGids || '');
+        const aux = gids
+          ? gids.split(',').map((x) => x.trim()).filter(Boolean).join(', ')
+          : '';
+        const identity = aux ? 'uid ' + uid + ', gid ' + gid + ', extra groups ' + aux : 'uid ' + uid + ', gid ' + gid + ', no extra groups';
+        const warnings = [];
+        if (!aux) {
+          warnings.push('WARNING: the auxiliary group list is blank. The credential carries no extra groups; enter the gids the array should see if access depends on one.');
+        }
+        return { root: '/data', warnings, gen: mockConnectGen, identity };
       });
     },
     exports: () => delay(150).then(() => ({ exports: MOCK_EXPORTS.slice(), supported: true })),
@@ -594,6 +630,11 @@ function mockApi() {
     buildSpec: (req) => {
       if (!session) return Promise.reject(new Error(ERR_NO_SESSION));
       if (!req || !String(req.probeDir || '').trim()) return Promise.reject(new Error(ERR_PROBE_REQUIRED));
+      // Mirrors session.checkPath (review item 15): the probe cannot sit at
+      // the session/export root itself — Capture refuses it with these words.
+      if (String(req.probeDir) === '/data') {
+        return Promise.reject(new Error('path "/data" is the session root "/data"; give a path inside it'));
+      }
       fireBusy('capturing');
       return captureLike(req.folder, req.file, true, false)
         .then((res) => ({
@@ -628,10 +669,19 @@ function mockApi() {
       // req.total and req.mockVerdict are mock-only knobs (the real backend
       // ignores unknown JSON fields) so a scripted drive can finish a scan
       // fast and reach every verdict screen.
+      // Mirrors checkScanRoot (review item 14): the whole-export case is the
+      // CANONICAL root==export comparison, and it needs its own confirmation
+      // — a checkbox can neither create nor excuse it.
+      const root = String(req.root || '/data');
+      const whole = !!(req.wholeExport) && root === '/data';
+      if (root === '/data' && !req.wholeExport) {
+        return Promise.reject(new Error('repairing the whole export needs its own confirmation'));
+      }
       const total = typeof req.total === 'number' && req.total > 0 ? req.total : 840;
       const knownVerdicts = ['mismatches', 'all match', 'nothing-compared', 'incomplete'];
       const verdict = knownVerdicts.indexOf(req.mockVerdict) >= 0 ? req.mockVerdict : 'mismatches';
-      mockScan = { id: ++mockScanSeq, root: req.root || '/data', n: 0, total, verdict, timer: null, startedAt: new Date().toISOString(), running: true };
+      const excludes = (req.excludes || []).map((x) => String(x).trim()).filter(Boolean);
+      mockScan = { id: ++mockScanSeq, root, whole, excludes, n: 0, total, verdict, timer: null, startedAt: new Date().toISOString(), running: true };
       mockScan.timer = setTimeout(mockScanTick, 450);
       return Promise.resolve({ id: mockScan.id });
     },
@@ -669,8 +719,11 @@ function mockApi() {
       if (!mockGate) return Promise.reject(new Error(ERR_NO_PREVIEW_GATE));
       const id = ++mockScanSeq;
       const g = mockGate;
-      const wholeExport = !!(req && req.wholeExport);
-      const root = wholeExport ? '/data' : g.root;
+      // The preview walks the gate's frozen root — a subfolder previews the
+      // subfolder, never /data (review item 14). whole-export is a property
+      // of the frozen root vs the export, decided at the scan, not re-asked.
+      const wholeExport = !!g.wholeExport && g.root === '/data';
+      const root = g.root;
       const candidates = g.mismatched + 4; // dry run counts already-correct objects too
       mockPreviewOp = { id, root };
       const revAtLaunch = mockPreviewRev; // like runPreview's captured revision
@@ -684,17 +737,24 @@ function mockApi() {
         mockPreviewOp = null;
         const stale = revAtLaunch !== mockPreviewRev; // invalidated mid-flight
         let previewId = '';
+        let expiresIso = '';
+        const frozenExcludes = (g.excludes || []).slice();
         if (!stale) {
           previewId = mockHex32();
           // The id lives until consumed, invalidated by a new scan/reconnect,
-          // or expired — like pendingPreview in apply.go.
-          mockPendingPreview = { id: previewId };
+          // or expired — like pendingPreview in apply.go, TTL and all
+          // (review item 9: the deadline comes from the mint, not the UI).
+          const expiresAt = Date.now() + 15 * 60 * 1000;
+          mockPendingPreview = { id: previewId, root, wholeExport, expiresAt, excludes: frozenExcludes };
+          expiresIso = new Date(expiresAt).toISOString();
         }
         fireApplyPreviewDone({
           id,
           previewId: previewId || undefined,
           report: mockRepairReport('preview', root, candidates, 0),
           differedAtLastScan: stale ? undefined : { mismatched: g.mismatched, at: g.scannedAt },
+          expiresAt: expiresIso || undefined,
+          excludes: previewId ? frozenExcludes : undefined,
           error: '',
         });
       });
@@ -718,10 +778,16 @@ function mockApi() {
       if (!req.previewId || !pend || pend.id !== req.previewId) {
         return Promise.reject(new Error(ERR_PREVIEW_INVALID));
       }
+      if (Date.now() > pend.expiresAt) {
+        return Promise.reject(new Error(ERR_PREVIEW_INVALID)); // expired, like peekPreviewLocked
+      }
+      if (pend.wholeExport && !req.ackWholeExport) {
+        return Promise.reject(new Error(ERR_WHOLE_EXPORT_ACK));
+      }
       mockPendingPreview = null; // single use: consumed at claim, like apply.go
       const id = ++mockScanSeq;
       const candidates = mockGate ? mockGate.mismatched + 4 : 7;
-      const root = '/data/projects';
+      const root = pend.root; // the frozen preview root, never a guessed default
       mockApplyOp = { id, root };
       // Let a human driving ?mock=1 see the close-blocked notice once mid-
       // write, the way main.go's OnBeforeClose emits it for a real refused
@@ -762,11 +828,24 @@ function mockApi() {
       // eslint-disable-next-line no-console
       console.log('(mock) would open runbook in browser');
     },
+    // mockEmitSessionLost delivers a session:lost payload to the app's
+    // listener — the smoke test uses it to prove a STALE generation's teardown
+    // (an older session's event landing after a newer Connect) is ignored,
+    // and the current generation's is honored (review item 13). Test-only,
+    // mock-only: the real transport gets its events from the Wails runtime.
+    mockEmitSessionLost: (payload) => {
+      fireSessionLost(payload);
+      return Promise.resolve();
+    },
+    mockConnectGen: () => mockConnectGen,
   };
 }
 
-export const api = hasGo && !forceMock ? realApi() : forceMock ? mockApi() : unavailableApi();
-export const isMock = !(hasGo && !forceMock);
+export const api = backendReady && !forceMock ? realApi() : forceMock ? mockApi() : unavailableApi();
+export const isMock = !(backendReady && !forceMock);
+// Non-empty when the production backend was expected but is not reachable:
+// app.js turns this into the blocking startup screen (review item 18).
+export const backendMissing = !forceMock && !backendReady ? BACKEND_MISSING : '';
 
 export function onSessionLost(cb) {
   sessionLostHandlers.push(cb);

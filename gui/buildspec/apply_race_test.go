@@ -9,8 +9,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -144,23 +142,43 @@ func TestBeginCloseRefusesNewOperations(t *testing.T) {
 	}
 }
 
-// TestBeginCloseBlockedDuringApplyThenAccepted: while a writer holds the slot
-// the close is refused -- atomically with the closing mark, so no new
-// operation can slip in behind the writer -- and once the writer finishes the
-// next close attempt passes.
-func TestBeginCloseBlockedDuringApplyThenAccepted(t *testing.T) {
+// TestBeginCloseRefusedByApplyDoesNotStick (review item 11): while a writer
+// holds the slot the close is refused, and the REFUSAL must not leave the app
+// marked closing -- the window stays open and the operator keeps working.
+// During the run a new scan is refused by the BUSY SLOT (an apply answer,
+// never errAppClosing); once the writer finishes, new scans -- the Verify
+// step runs one -- and every later close attempt behave normally, and only an
+// ACCEPTED close marks the app.
+func TestBeginCloseRefusedByApplyDoesNotStick(t *testing.T) {
 	rt := &fakeRuntime{}
 	a, finish := startParkedApply(t, rt)
 
 	if !a.beginClose() {
 		t.Fatal("the window must refuse to close while an apply is writing")
 	}
-	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); !errors.Is(err, errAppClosing) {
-		t.Errorf("StartScan after the refused close = %v, want errAppClosing (nothing may start behind the writer)", err)
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err == nil {
+		t.Fatal("StartScan behind the writer = nil, want the busy-slot refusal")
+	} else if errors.Is(err, errAppClosing) {
+		t.Errorf("StartScan after the refused close = %v: a refused close must not mark the app closing", err)
+	} else if !strings.Contains(err.Error(), "apply is already running") {
+		t.Errorf("StartScan during the apply = %v, want the busy-slot refusal naming the apply", err)
 	}
 	finish() // release the apply and join its goroutine
+
+	// The refused close changed nothing: a new scan launches and reports.
+	// (gateApp's setup scan is scan:done #1; this one must be #2.)
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err != nil {
+		t.Fatalf("StartScan after the writer finished = %v, want a launch (the refused close must not have stuck)", err)
+	}
+	waitForEvents(t, rt, "scan:done", 2)
+
+	// The next close attempt -- with the slot idle -- is the accepted one,
+	// and only now do new operations refuse with errAppClosing.
 	if a.beginClose() {
 		t.Fatal("after the writer finished, the close must be accepted")
+	}
+	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); !errors.Is(err, errAppClosing) {
+		t.Errorf("StartScan after the ACCEPTED close = %v, want errAppClosing", err)
 	}
 }
 
@@ -296,9 +314,9 @@ func TestStartApplyRefusedWhenSessionDiesMidClaim(t *testing.T) {
 	s := a.session()
 
 	orig := acquireApplyLock
-	acquireApplyLock = func(string) (func() error, string, error) {
+	acquireApplyLock = func() (func() error, error) {
 		a.handleSessionErr(s, session.ErrSessionLost) // die between snapshot and claim
-		return func() error { return nil }, "", nil
+		return func() error { return nil }, nil
 	}
 	t.Cleanup(func() { acquireApplyLock = orig })
 
@@ -518,77 +536,22 @@ func TestApplyDoneListenerCanStartScan(t *testing.T) {
 	waitForEvents(t, rt, "scan:done", 2) // gateApp's setup scan + this one
 }
 
-// --- review item 15 ----------------------------------------------------------
+// --- review item 15 (and second-pass items 5/6) ------------------------------
+//
+// The machine-wide lock tests live in apply_lock_test.go now: the per-user
+// fallback was removed (fail closed, no silent narrowing of the exclusion the
+// confirm screen states), and the file open gained the no-follow /
+// create-exclusive / handle-verified rules. What stays here is the seam-level
+// end-to-end refusal.
 
-// TestApplyMachineLockSharedAndContended: the writer lock lives in the
-// machine-wide directory with file mode 0666 (every GUI user contends on one
-// file); contention there is errApplyLockBusy, never a silent fallback; and
-// the lock releases for the next apply.
-func TestApplyMachineLockSharedAndContended(t *testing.T) {
-	user := t.TempDir()
-	mach := t.TempDir()
-	origDir := applyMachineLockDir
-	applyMachineLockDir = func() (string, error) { return filepath.Join(mach, "pr"), nil }
-	t.Cleanup(func() { applyMachineLockDir = origDir })
-
-	release, warn, err := acquireApplyLock(user)
-	if err != nil || warn != "" {
-		t.Fatalf("first acquire = (%q, %v), want success with no fallback warning", warn, err)
-	}
-	info, statErr := os.Stat(filepath.Join(mach, "pr", applyLockFile))
-	if statErr != nil {
-		t.Fatalf("the lock file is not under the machine directory: %v", statErr)
-	}
-	if info.Mode().Perm() != 0o666 {
-		t.Errorf("lock file mode = %o, want 0666 so every user on the machine contends on it", info.Mode().Perm())
-	}
-	// A second window contends on the SAME file and is refused machine-wide.
-	if _, w2, err2 := acquireApplyLock(user); !errors.Is(err2, errApplyLockBusy) || w2 != "" {
-		t.Errorf("second acquire = (%q, %v), want errApplyLockBusy with no warning", w2, err2)
-	}
-	if err := release(); err != nil {
-		t.Errorf("release: %v", err)
-	}
-	rel3, _, err3 := acquireApplyLock(user)
-	if err3 != nil {
-		t.Fatalf("re-acquire after release: %v", err3)
-	}
-	_ = rel3()
-	// The per-user state dir was never used for the lock.
-	if _, err := os.Stat(filepath.Join(user, applyLockFile)); err == nil {
-		t.Error("a machine-wide lock must not create the per-user lock file")
-	}
-}
-
-// TestApplyLockFallsBackToUserDirWithWarning: an unusable machine path drops
-// the lock to the per-user state dir AND yields the warning that runApply
-// carries into the report.
-func TestApplyLockFallsBackToUserDirWithWarning(t *testing.T) {
-	user := t.TempDir()
-	origDir := applyMachineLockDir
-	applyMachineLockDir = func() (string, error) { return "", errors.New("no machine directory in this test") }
-	t.Cleanup(func() { applyMachineLockDir = origDir })
-
-	release, warn, err := acquireApplyLock(user)
-	if err != nil {
-		t.Fatalf("fallback acquire: %v", err)
-	}
-	if warn != machineLockWarning {
-		t.Errorf("fallback warning = %q, want %q", warn, machineLockWarning)
-	}
-	if _, err := os.Stat(filepath.Join(user, applyLockFile)); err != nil {
-		t.Errorf("the fallback lock did not land in the user state dir: %v", err)
-	}
-	_ = release()
-}
-
-// TestApplyReportCarriesLockFallbackWarning: end to end -- the real default
-// acquire, an unreachable machine dir, and the warning shows up in the
-// emitted AND persisted apply report.
-func TestApplyReportCarriesLockFallbackWarning(t *testing.T) {
+// TestStartApplyRefusedWhenMachineLockUnverifiable: end to end with the REAL
+// default acquire -- a machine directory that refuses -- StartApply answers
+// with the plain "machine-wide exclusion could not be verified" sentence,
+// does NOT burn the preview id, and never reaches the engine. There is no
+// fallback path any more: the apply simply does not run.
+func TestStartApplyRefusedWhenMachineLockUnverifiable(t *testing.T) {
 	rt := &fakeRuntime{}
-	a := gateApp(t, rt) // registers the state dir; read it only after
-	dir := scanStateDir()
+	a := gateApp(t, rt)
 	origDir := applyMachineLockDir
 	origLock := acquireApplyLock
 	applyMachineLockDir = func() (string, error) { return "", errors.New("no machine directory in this test") }
@@ -602,30 +565,20 @@ func TestApplyReportCarriesLockFallbackWarning(t *testing.T) {
 		t.Fatalf("PreviewApply: %v", err)
 	}
 	pd := waitForPreviewDone(t, rt)
-	if _, err := a.StartApply(ApplyRequest{PreviewID: pd.PreviewID, AckRecovery: true, AckCanary: true}); err != nil {
-		t.Fatalf("StartApply: %v", err)
+	_, err := a.StartApply(ApplyRequest{PreviewID: pd.PreviewID, AckRecovery: true, AckCanary: true})
+	if err == nil {
+		t.Fatal("StartApply with an unverifiable machine-wide lock = nil, want the fail-closed refusal")
 	}
-	ad := waitForApplyDone(t, rt)
-	var saw bool
-	for _, w := range ad.Report.Warnings {
-		if w == machineLockWarning {
-			saw = true
-		}
+	if !strings.Contains(err.Error(), errLockUnverifiedPrefix) {
+		t.Errorf("refusal = %q, want it to start with %q", err, errLockUnverifiedPrefix)
 	}
-	if !saw {
-		t.Errorf("apply:done Warnings = %v, want the machine-lock fallback warning", ad.Report.Warnings)
+	if !strings.Contains(err.Error(), "no machine directory in this test") {
+		t.Errorf("refusal = %q, want the reason it failed to verify", err)
 	}
-	saved, ok, err := repair.LoadReport(dir)
-	if err != nil || !ok {
-		t.Fatalf("LoadReport: ok=%v err=%v", ok, err)
+	if a.previewSnapshot() == nil {
+		t.Fatal("the fail-closed refusal must not consume the preview id")
 	}
-	var sawSaved bool
-	for _, w := range saved.Warnings {
-		if w == machineLockWarning {
-			sawSaved = true
-		}
-	}
-	if !sawSaved {
-		t.Errorf("persisted Warnings = %v, want the machine-lock fallback warning", saved.Warnings)
+	if n := len(fake.recorded()); n != 1 {
+		t.Errorf("engine calls = %d, want 1 (the apply must never start behind an unverified lock)", n)
 	}
 }

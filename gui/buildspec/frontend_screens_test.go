@@ -36,8 +36,8 @@ func TestFrontendScreens(t *testing.T) {
 	cliURL := frontendModuleURL(t, "cli.mjs")
 	flowURL := frontendModuleURL(t, "flow.mjs")
 	driver := fmt.Sprintf(nodeHarness+`
-import { esc, renderStepBar, renderNotice, renderConnect, renderBuild, renderScan, renderApply, renderVerify, renderError, renderBrowseDialog } from %q;
-import { cliLine, quotePosix, quoteWindows, APPROXIMATION_NOTE } from %q;
+import { esc, renderStepBar, renderNotice, renderConnect, renderBuild, renderScan, renderApply, renderVerify, renderError, renderBrowseDialog, renderFatalBackend } from %q;
+import { cliLine, cliBlock, quotePosix, quotePowerShell, APPROXIMATION_NOTE } from %q;
 import { initialFlow, reduce } from %q;
 
 const H = '<img src=x onerror=alert(1)>';
@@ -94,6 +94,8 @@ const screens = {
   'verify-result': renderVerify({ phase: 'result', target, report: { verdict: 'all match', complete: true, counts: { matched: 7, noConstraint: 2 } } }),
   'error': renderError({ error: { sentence: 'Can\'t write audit permissions', action: 'Ask the administrator.', details: 'raw text' }, stage: 'scan', action: { id: 'dismiss-error', label: 'Back to Scan' } }),
   'dialog': renderBrowseDialog({ kind: 'folder', path: '/data', entries: [{ name: 'x', isDir: true, path: '/data/x' }], loading: false }),
+  'dialog-loading': renderBrowseDialog({ kind: 'folder', path: '/data', entries: [], loading: true }),
+  'dialog-error': renderBrowseDialog({ kind: 'folder', path: '/data', entries: [], loading: false, error: 'no active session; connect first' }),
 };
 for (const [name, html] of Object.entries(screens)) {
   if (name === 'apply-running') { if (primaries(html) !== 0) bad(name + ': running apply must offer NO button'); }
@@ -218,33 +220,203 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
   notContains('banned wording: ' + banned, allHtml, banned);
 }
 
-// ---------- cli.mjs ----------
+// ---------- cli.mjs (review items 23/24) ----------
 {
+  // POSIX: single-quoted values, embedded quotes escaped '\\''; a backslash
+  // inside single quotes is literal (safe), which is what the guard-legal
+  // backslash NFS names need.
+  eq('posix quote-all', quotePosix('/data/projects'), "'/data/projects'");
   eq('posix apostrophe', quotePosix("it's"), "'it'\\''s'");
-  eq('posix plain untouched', quotePosix('/data/projects'), '/data/projects');
-  eq('windows space quoted', quoteWindows('my folder'), '"my folder"');
-  eq('windows plain untouched', quoteWindows('spec.yaml'), 'spec.yaml');
-  const vm = { server: 'fb.example', export: '/data', folder: '/data/my projects', uid: 1000, gid: 1000, excludes: ['.snapshot', 'tmp'], file: '/data/a file' };
-  const scan = cliLine('scan', Object.assign({ windows: false }, vm));
-  contains('scan --validate', scan, '--validate');
+  eq('posix backslash literal', quotePosix('a\\\\b'), "'a\\\\b'");
+  // PowerShell: single-quoted literals with doubled quotes.
+  eq('ps quote-all', quotePowerShell('/data/projects'), "'/data/projects'");
+  eq('ps apostrophe doubled', quotePowerShell("it's"), "'it''s'");
+
+  const vm = {
+    server: 'fb.example', export: '/data', folder: '/data/my projects', uid: 1000, gid: 1000,
+    excludes: ['.snapshot', 'tmp'], file: '/data/templates/file.txt', dir: '/data/templates',
+    probeDir: '/data/scratch',
+  };
+  const scan = cliLine('scan', vm, 'posix');
+  contains('scan --validate', scan, "'--validate'");
+  contains('scan --one-filesystem (the GUI forces it)', scan, "'--one-filesystem'");
   contains('scan transport', scan, '--transport=userspace');
-  contains('scan server', scan, '--server');
-  contains('scan export', scan, '--export');
-  contains('scan auth', scan, '--auth-uid 1000 --auth-gid 1000');
-  contains('scan excludes', scan, '--exclude .snapshot --exclude tmp');
-  contains('scan spec placeholder', scan, "spec.yaml");
-  contains('scan posix quotes space path', scan, "'/data/my projects'");
-  notContains('scan not apply', scan, '--apply');
-  const app = cliLine('apply', Object.assign({ windows: false }, vm));
-  contains('apply flags', app, '--apply --compare');
-  notContains('apply not validate', app, '--validate');
-  const win = cliLine('scan', Object.assign({ windows: true }, vm));
-  contains('windows quotes', win, '"/data/my projects"');
-  notContains('windows no single quotes', win, "'/data/my projects'");
-  const build = cliLine('build', Object.assign({ windows: false }, vm));
-  contains('build uses build-spec', build, 'build-spec');
-  contains('build output name', build, "spec.yaml");
-  contains('build approx note in screens', screens['scan-ready'], 'Approximate');
+  contains('scan server', scan, "'fb.example'");
+  contains('scan export', scan, "'/data'");
+  contains('scan auth', scan, "'--auth-uid' '1000' '--auth-gid' '1000'");
+  contains('scan excludes', scan, "'--exclude' '.snapshot' '--exclude' 'tmp'");
+  contains('scan spec placeholder', scan, "'spec.yaml'");
+  contains('scan quotes the space path', scan, "'/data/my projects'");
+  notContains('scan not apply', scan, "'--apply'");
+  const psScan = cliLine('scan', vm, 'powershell');
+  contains('powershell line too', psScan, "'--one-filesystem'");
+  notContains('powershell has no backslash escapes', psScan, "\\'");
+
+  const app = cliLine('apply', vm, 'posix');
+  contains('apply flags', app, "'--apply' '--compare'");
+  contains('apply one-filesystem', app, "'--one-filesystem'");
+  notContains('apply not validate', app, "'--validate'");
+
+  // The build line names the EXEMPLARS and the probe, never the repair target.
+  const build = cliLine('build', vm, 'posix');
+  contains('build uses build-spec', build, "'build-spec'");
+  contains('build output name', build, "'--output' 'spec.yaml'");
+  contains('build probe flag', build, "'--probe-dir' '/data/scratch'");
+  contains('build exemplar folder', build, "'/data/templates'");
+  contains('build exemplar file', build, "'/data/templates/file.txt'");
+  notContains('build does not carry the repair target', build, "'/data/my projects'");
+  notContains('build is not a repair run', build, "'--apply'");
+
+  const block = cliBlock('scan', vm);
+  eq('block note', block.note, APPROXIMATION_NOTE);
+  ok('block has both shells', block.posix.startsWith("'permissionreset'") && block.powershell.startsWith("'permissionreset'"));
+  const quoteVm = { server: "it's", export: '/d', folder: '/d/x', uid: 1, gid: 1 };
+  ok('shells differ on an apostrophe server', cliLine('scan', quoteVm, 'posix') !== cliLine('scan', quoteVm, 'powershell'));
+  contains('posix escapes the apostrophe', cliLine('scan', quoteVm, 'posix'), "'it'\\''s'");
+  contains('powershell doubles the apostrophe', cliLine('scan', quoteVm, 'powershell'), "'it''s'");
+  const rendered = renderScan({ phase: 'ready', target: { server: 'fb.example', export: '/data', folder: '/data/x', excludes: [] }, canRun: true, cli: block });
+  contains('screens label POSIX sh', rendered, 'CLI equivalent — POSIX sh');
+  contains('screens label PowerShell', rendered, 'CLI equivalent — PowerShell');
+  notContains('no cmd.exe form', rendered.toLowerCase(), 'cmd.exe');
+  contains('approximation note rendered', rendered, 'Approximate');
+}
+
+// ---------- browse dialog: success listing and error case SEPARATELY ----------
+// (review item 31: one render that carries both the error text and the entry
+// rows proved nothing, because an errored listing renders no rows at all.)
+{
+  const nasty = 'it\'s "quoted" <img src=x onerror=alert(1)>';
+  const nastyPath = '/data/' + nasty;
+  const success = renderBrowseDialog({
+    kind: 'folder', path: '/data', loading: false,
+    entries: [
+      { name: nasty, isDir: true, path: nastyPath },
+      { name: 'plain', isDir: false, path: '/data/plain' },
+    ],
+  });
+  notContains('browse success: no raw markup', success, '<img src=x onerror=alert(1)>');
+  contains('browse success: name text escaped', success, '&lt;img src=x onerror=alert(1)&gt;');
+  contains('browse success: apostrophe escaped in text', success, '&#39;');
+  contains('browse success: quote escaped in the data-path attribute', success, 'data-path="/data/it&#39;s &quot;quoted&quot; &lt;img src=x onerror=alert(1)&gt;"');
+  notContains('browse success: no unescaped quote closes the attribute', success, 'data-path="/data/it\'s');
+  const successErr = renderBrowseDialog({ kind: 'folder', path: nasty, loading: false, entries: [] });
+  notContains('browse path: hostile path escaped', successErr, '<img src=x onerror=alert(1)>');
+  contains('browse path: escaped in the path line', successErr, '&lt;img');
+  const failed = renderBrowseDialog({ kind: 'folder', path: '/data', loading: false, error: nasty });
+  notContains('browse error: message escaped', failed, '<img src=x onerror=alert(1)>');
+  contains('browse error: message shown escaped', failed, '&lt;img src=x onerror=alert(1)&gt;');
+  contains('browse error: Choose disabled', failed, 'data-action="browse-choose" disabled');
+  notContains('browse error: Cancel stays live', failed, 'data-action="browse-close" disabled');
+}
+
+// ---------- browse dialog: loading state (item 19) ----------
+{
+  const loading = screens['dialog-loading'];
+  contains('loading shows the loading line', loading, 'Loading');
+  contains('loading disables Choose', loading, 'data-action="browse-choose" disabled');
+  contains('loading disables Up', loading, 'data-action="browse-up" disabled');
+  ok('loading keeps Cancel enabled', /data-action="browse-close"[^>]*>/.test(loading) && !/data-action="browse-close"[^>]*disabled/.test(loading));
+}
+
+// ---------- Connect result: committed target, identity, warnings (item 25) ----------
+{
+  const out = renderConnect({
+    server: 'fb.example', export: '/data', uid: '1001', gid: '1001', folder: '/data/projects',
+    folderCheck: { ok: true }, canConnect: true, busy: false,
+    connected: true, committedServer: 'fb.example', committedExport: '/data',
+    identity: 'uid 1001, gid 1001, no extra groups',
+    warnings: ['WARNING: auxiliary group list is unavailable on Windows.'],
+  });
+  contains('connect result names the identity', out, 'Running as uid 1001, gid 1001, no extra groups');
+  contains('connect result names the committed target', out, 'Connected to <code>fb.example</code> export <code>/data</code>');
+  contains('connect warnings block appears', out, 'Warnings (1)');
+  contains('connect warning text', out, 'auxiliary group list is unavailable on Windows');
+  const hostile = renderConnect({
+    server: 's', export: '/data', uid: '1', gid: '1', folder: '/data/x', folderCheck: { ok: true }, canConnect: true,
+    connected: true, committedServer: H, committedExport: H, identity: H, warnings: [H],
+  });
+  escapedSomewhere('connect result fields', hostile);
+}
+
+// ---------- Connect inputs freeze during the handshake (item 2) ----------
+{
+  const busy = renderConnect({ server: 's', export: '/data', uid: '1', gid: '1', folder: '/data/x', folderCheck: { ok: true }, canConnect: true, busy: true });
+  ok('server frozen while connecting', /id="f-server"[^>]*disabled/.test(busy));
+  ok('folder frozen while connecting', /id="f-folder"[^>]*disabled/.test(busy));
+  ok('gids frozen while connecting', /id="f-gids"[^>]*disabled/.test(busy));
+  contains('connect button disabled mid-handshake', busy, 'data-action="connect" disabled');
+}
+
+// ---------- whole-export checkbox is a property of the CANONICAL root (item 14) ----------
+{
+  const sub = renderConnect({ server: 's', export: '/data', uid: '1', gid: '1', folder: '/data/projects', folderCheck: { ok: true }, canConnect: true, wholeExport: false, wholeExportAvailable: false });
+  contains('checkbox disabled when the folder is not the export root', sub, 'id="f-whole" data-field="f-whole" disabled');
+  contains('checkbox explains availability', sub, 'Available when the folder to repair is the export root itself');
+  const root = renderConnect({ server: 's', export: '/data', uid: '1', gid: '1', folder: '/data', folderCheck: { ok: true }, canConnect: true, wholeExport: true, wholeExportAvailable: true });
+  ok('checkbox live at the export root', /id="f-whole"[^>]*checked/.test(root) && !/id="f-whole"[^>]*disabled/.test(root));
+  // A checkbox flag pointed at a subfolder must NOT raise the whole-export ack.
+  const confirm = renderApply({ phase: 'confirm', target: { server: 's', export: '/data', folder: '/data/projects', wholeExport: true, excludes: [] }, previewId: 'p1', acks: { ackRecovery: true, ackCanary: true } });
+  notContains('no ack-whole box for a subfolder flagged whole-export', confirm, 'ack-whole');
+  ok('subfolder confirm is lit', !/data-action="apply-now" disabled/.test(confirm));
+}
+
+// ---------- Build: frozen while building; probe never defaults to the root (items 3/15) ----------
+{
+  const building = renderBuild({ dir: '/d', file: '/d/f', probeDir: '/d', busy: true, canBuild: false, specReady: false });
+  contains('building label', building, 'Building');
+  contains('build button disabled mid-run', building, 'data-action="build" disabled');
+  ok('inputs frozen mid-run', /id="f-dir"[^>]*disabled/.test(building) && /id="f-probe"[^>]*disabled/.test(building));
+  const blocked = renderBuild({ dir: '', file: '', probeDir: '', canBuild: false, specReady: false, probeBlocked: true });
+  contains('export-root probe refused in the hint', blocked, 'The export root itself cannot hold the probe');
+  contains('export-root probe asks for a folder', blocked, 'Choose a probe folder');
+}
+
+// ---------- Preview/Confirm warnings and carried-forward lines (item 27) ----------
+{
+  const leftover = 'WARNING: probe directory /data/.permissionreset-probe-0f0f may have been left behind';
+  const prev = renderApply({
+    phase: 'preview', target,
+    report: { verdict: 'preview', counts: { candidates: 2 }, warnings: [leftover], incomplete: ['could not read /data/x: permission denied'] },
+    canConfirm: true,
+  });
+  contains('preview shows the warnings block', prev, 'warnings__item--warn');
+  contains('preview shows the warning text', prev, 'probe directory');
+  contains('preview shows incomplete reasons as words', prev, 'could not read /data/x: permission denied');
+  const confirm = renderApply({
+    phase: 'confirm', target, previewId: 'p1', acks: { ackRecovery: true, ackCanary: true },
+    warningsReport: { warnings: [leftover], incomplete: [] },
+  });
+  contains('confirm carries the preview warning forward', confirm, 'warnings__item--warn');
+  contains('confirm names the leftover probe', confirm, 'probe directory');
+}
+
+// ---------- Verify: its own destinations (item 21) ----------
+{
+  const nothing = renderVerify({ phase: 'result', target, report: { verdict: 'nothing-compared', complete: true, counts: { enumerated: 3, noConstraint: 3 } } });
+  contains('verify nothing-compared reviews scope', nothing, '>Review scope</button>');
+  ok('review scope goes to the scan step (Build is locked post-apply)', /data-action="to-step" data-step="scan"/.test(nothing.replace(' class="btn btn--primary"', '')) || /data-step="scan"/.test(nothing));
+  notContains('nothing-compared never routes to locked Build', nothing, 'data-step="build"');
+  const inc = renderVerify({ phase: 'result', target, report: { verdict: 'incomplete', complete: false, counts: { unreadableDirs: 2 } } });
+  contains('verify incomplete re-runs VERIFY', inc, '>Verify again</button>');
+  ok('verify again is the verify action', /data-action="start-verify"/.test(inc));
+  const canc = renderVerify({ phase: 'result', target, report: { verdict: 'cancelled', complete: false, counts: {} } });
+  contains('verify cancelled re-runs VERIFY too', canc, '>Verify again</button>');
+}
+
+// ---------- Scan result: the secondary action is a real control (item 7) ----------
+{
+  const mism = renderScan({ phase: 'result', target, report: repMismatch, cli: cliObj });
+  contains('mismatches screen offers Preview apply', mism, '>Preview apply</button>');
+  contains('mismatches screen also offers Scan again', mism, '>Scan again</button>');
+  eq('still exactly one primary', (mism.match(/btn--primary/g) || []).length, 1);
+}
+
+// ---------- Fatal backend screen (item 18) ----------
+{
+  const fatal = renderFatalBackend({ detail: 'The app could not load its backend' });
+  contains('fatal heading', fatal, 'The app could not load its backend');
+  contains('fatal advice', fatal, 'Close this window and start the app again');
+  eq('fatal screen offers no action buttons', (fatal.match(/<button/g) || []).length, 0);
 }
 
 ok('every string check passed', failed === 0);

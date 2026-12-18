@@ -9,6 +9,14 @@
 //   - errors through errors.plainError: sentence + one action + raw under
 //     Details (rendered by screens.renderError).
 //
+// Two revision clocks keep the screens honest about what they describe:
+//   - the flow machine (flow.mjs) invalidates downstream RESULTS when the
+//     scope or spec moves under them, and
+//   - S.inputRev counts scope/spec edits; every scan/preview launch stamps
+//     the counter, and a done handler for a STALE stamp is discarded (second
+//     review pass, item 3) — the operator must never be shown a result from
+//     a tree they have already changed.
+//
 // Keyboard contract (design section 10): there is no <form>, so Enter never
 // submits a page; the confirm screen focuses the heading, never Apply. Escape
 // closes the browse dialog or an open Details disclosure.
@@ -21,6 +29,7 @@
 import {
   api,
   isMock,
+  backendMissing,
   onBusy,
   onScanProgress,
   onScanDone,
@@ -46,10 +55,6 @@ import { acksFor, ackKey } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
 import { cliBlock } from './cli.mjs';
 
-// previewTTL mirrors the backend's (apply.go) so the UI can say "expired"
-// before asking; the backend refuses regardless.
-const PREVIEW_TTL_MS = 15 * 60 * 1000;
-
 const S = {
   flow: initialFlow(),
   form: {
@@ -59,19 +64,36 @@ const S = {
   },
   exports: [],
   build: { dir: '', file: '', probe: '', probeTouched: false, busy: false, refusal: null, refusalYaml: '', savedPath: '' },
-  scan: { running: false, asVerify: false, id: null, latestSeq: 0, progress: null, cancelling: false, errorText: '', saveError: '' },
-  preview: { running: false, id: null, latestSeq: 0, progress: null, cancelling: false, errorText: '', expiresAt: 0 },
+  scan: { running: false, asVerify: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', saveError: '' },
+  preview: { running: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', expiresAt: 0 },
   applyOp: { running: false, id: null, latestSeq: 0, progress: null, errorText: '', saveError: '', shownResult: false },
   acksStored: null,
   applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
   err: null, // {error, stage, action:{id,label}}
   banner: '',
   closeBlocked: '',
-  browse: null, // {field, kind, path, entries, truncated, loading, error}
+  browse: null, // {field, kind, path, entries, truncated, loading, error, reqSeq}
   finished: false,
   announce: '',
   focusId: null,
   busyPhase: '',
+  // inputRev counts spec/folder/export/whole/excludes edits. Launches stamp
+  // it; done handlers drop on a mismatch (item 3's revision rule).
+  inputRev: 0,
+  // sessionGen is the generation the newest successful Connect reported;
+  // session:lost events tagged with an older generation are stale teardowns
+  // of a superseded session and must not move this screen (item 13).
+  sessionGen: null,
+  // connectRes is the last Connect's result: {root, warnings, gen, identity}.
+  connectRes: null,
+  // applyLast freezes the scope the running/finished apply walked, so the
+  // apply screens keep naming the tree it wrote even after flow.preview is
+  // consumed (items 1/2).
+  applyLast: null,
+  // fatal is non-empty when the app started without its backend bridge or
+  // event runtime (and not in ?mock=1 mode): every screen becomes the one
+  // blocking message (item 18).
+  fatal: backendMissing || '',
 };
 
 const main = document.getElementById('main');
@@ -99,20 +121,67 @@ function excludesList() {
     .filter(Boolean);
 }
 
-function targetVm() {
-  const c = folderCheck();
+// committedTarget is the target as CONNECTED (the values sent in the Connect
+// request), not the live draft form (review item 2): every screen past
+// Connect names that tree. Draft edits stay on the Connect screen until the
+// next Connect, and they invalidate downstream results on the way (item 1).
+function committedTarget() {
+  const t = S.flow.target || {};
   return {
-    server: S.form.server.trim(),
-    export: S.form.export.trim(),
-    folder: c.ok && c.clean ? c.clean : S.form.folder.trim(),
-    wholeExport: !!S.form.wholeExport,
+    server: t.server || '',
+    export: t.export || '',
+    folder: t.folder || '',
+    wholeExport: !!t.wholeExport,
     excludes: excludesList(),
   };
 }
 
+function isCommittedExportRoot() {
+  const t = S.flow.target || {};
+  return !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export));
+}
+
+// frozenTarget builds the Confirm/Preview screens' scope block from the
+// BACKEND's preview record: the report carries the root/server/export the
+// dry run actually walked, and the excludes list is the one frozen at the
+// scan. The editable form never feeds these screens (review item 1).
+function frozenTarget(preview) {
+  const p = preview || {};
+  const rep = p.report || {};
+  const committed = S.flow.target || {};
+  const folder = rep.root || committed.folder || '';
+  const exportP = rep.export || committed.export || '';
+  const server = rep.server || committed.server || '';
+  return {
+    server,
+    export: exportP,
+    folder,
+    wholeExport: !!(exportP && folder && cleanPosix(folder) === cleanPosix(exportP)),
+    excludes: Array.isArray(p.excludes) ? p.excludes : [],
+  };
+}
+
+function applyTarget() {
+  if (S.flow.preview) return frozenTarget(S.flow.preview);
+  if (S.applyLast) return S.applyLast;
+  return committedTarget();
+}
+
+// scopeChanged is the one answer to "the scope moved under a finished
+// result": bump the revision (stamps in-flight launches stale), void the
+// flow's downstream state, and drop any outstanding backend preview id.
+function scopeChanged() {
+  S.inputRev++;
+  S.flow = reduce(S.flow, { type: 'scopeChanged' });
+  if (S.flow.preview || S.preview.running) {
+    api.invalidatePreview().catch(() => {});
+  }
+}
+
 function cliVm(kindExtra) {
-  const t = targetVm();
-  return Object.assign({ server: t.server, export: t.export, folder: t.folder, excludes: t.excludes, uid: S.form.uid, gid: S.form.gid, gids: S.form.gids }, kindExtra || {});
+  const t = committedTarget();
+  const uid = S.form.uid, gid = S.form.gid, gids = S.form.gids;
+  return Object.assign({ server: t.server, export: t.export, folder: t.folder, excludes: t.excludes, uid, gid, gids }, kindExtra || {});
 }
 
 function joinPath(p, name) {
@@ -151,22 +220,28 @@ function applyPhase() {
 }
 
 function buildVm() {
+  const t = committedTarget();
   return {
     dir: S.build.dir,
     file: S.build.file,
     probeDir: S.build.probe,
     busy: S.build.busy,
-    canBuild: !!(S.build.dir.trim() && S.build.file.trim() && S.build.probe.trim()),
+    // A whole-export target can never default its probe (the capture
+    // refuses the export root): the field must be chosen (review item 15).
+    probeBlocked: !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export)),
+    canBuild: !S.build.busy && !!(S.build.dir && S.build.file && S.build.probe),
     refusal: S.build.refusal,
-    specReady: !!S.flow.spec && !S.build.refusal,
+    // Item 3: rebuilding invalidates downstream at its START — while one
+    // runs, the old spec's Continue/Scan affordances are off.
+    specReady: !!S.flow.spec && !S.build.refusal && !S.build.busy,
     specText: S.flow.spec ? S.flow.spec.specYaml : '',
     savedPath: S.build.savedPath,
-    cli: cliBlock('build', cliVm({ file: S.build.file })),
+    cli: cliBlock('build', cliVm({ dir: S.build.dir, file: S.build.file, probeDir: S.build.probe })),
   };
 }
 
 function scanVm() {
-  const t = targetVm();
+  const t = committedTarget();
   if (S.scan.running && !S.scan.asVerify) {
     return { phase: 'running', target: t, progress: S.scan.progress, cancelling: S.scan.cancelling };
   }
@@ -187,14 +262,14 @@ function scanVm() {
     target: t,
     excludesText: S.form.excludesText,
     cli: cliBlock('scan', cliVm()),
-    canRun: !!S.flow.spec,
-    busy: false,
+    canRun: !!S.flow.spec && !S.build.busy,
+    busy: S.build.busy,
     hasResult: false,
   };
 }
 
 function applyVm() {
-  const t = targetVm();
+  const t = applyTarget();
   const phase = applyPhase();
   const vm = {
     phase,
@@ -210,8 +285,11 @@ function applyVm() {
     vm.canConfirm = !!S.flow.preview;
   } else if (phase === 'confirm' && S.flow.preview) {
     vm.previewId = S.flow.preview.previewId;
-    vm.previewExpired = S.preview.expiresAt > 0 && Date.now() > S.preview.expiresAt;
+    vm.previewExpired = previewExpired();
     vm.acks = acksFor(S.acksStored, S.flow.preview.previewId);
+    // Review item 27: the Confirm screen carries the preview's warnings and
+    // incomplete lines forward (same block, the frozen report behind it).
+    vm.warningsReport = S.flow.preview.report;
   } else if (phase === 'result' && S.flow.apply) {
     vm.report = S.flow.apply.report;
     vm.historical = !!S.flow.apply.historical;
@@ -222,7 +300,7 @@ function applyVm() {
 }
 
 function verifyVm() {
-  const t = targetVm();
+  const t = committedTarget();
   if (S.scan.running && S.scan.asVerify) {
     return { phase: 'running', target: t, progress: S.scan.progress, cancelling: S.scan.cancelling };
   }
@@ -242,6 +320,9 @@ function verifyVm() {
 }
 
 function screenFor() {
+  if (S.fatal) {
+    return { html: screens.renderFatalBackend({ detail: S.fatal }), announce: 'The app could not load its backend' };
+  }
   if (S.err) {
     return { html: screens.renderError(S.err), announce: S.err.error.sentence };
   }
@@ -272,6 +353,10 @@ function screenFor() {
 
 function connectVm() {
   const c = folderCheck();
+  const committed = S.flow.target || {};
+  const wholeAvailable = !!(
+    c.ok && c.clean && S.form.export.trim() && cleanPosix(c.clean) === cleanPosix(S.form.export.trim())
+  );
   return {
     server: S.form.server,
     export: S.form.export,
@@ -280,12 +365,18 @@ function connectVm() {
     gid: S.form.gid,
     gids: S.form.gids,
     folder: S.form.folder,
-    wholeExport: S.form.wholeExport,
+    wholeExport: !!S.form.wholeExport,
+    wholeExportAvailable: wholeAvailable,
     rpcTimeoutMs: S.form.rpcTimeoutMs,
     retryBudget: S.form.retryBudget,
     retryBaseMs: S.form.retryBaseMs,
     folderCheck: c,
-    busy: S.connecting,
+    busy: !!S.connecting,
+    connected: !!S.flow.connected && !!S.connectRes,
+    committedServer: committed.server || '',
+    committedExport: committed.export || '',
+    identity: S.connectRes ? S.connectRes.identity : '',
+    warnings: S.connectRes ? S.connectRes.warnings : [],
     canConnect: !!(
       S.form.server.trim() &&
       S.form.export.trim() &&
@@ -297,6 +388,14 @@ function connectVm() {
 }
 
 function render() {
+  if (S.fatal) {
+    const scr = screenFor();
+    main.innerHTML = scr.html;
+    S.announce = scr.announce;
+    if (live) live.textContent = scr.announce;
+    dialogHost.innerHTML = '';
+    return;
+  }
   const notices = [];
   if (S.banner) notices.push({ text: S.banner, kind: 'warn' });
   if (S.closeBlocked) notices.push({ text: S.closeBlocked, kind: 'bad' });
@@ -307,6 +406,15 @@ function render() {
   if (live) live.textContent = scr.announce;
 
   dialogHost.innerHTML = S.browse ? screens.renderBrowseDialog(S.browse) : '';
+  // Review item 20: while the browse dialog is up the app behind it is
+  // inert — clicks and tab focus belong to the dialog until it closes.
+  if (S.browse) {
+    main.setAttribute('inert', '');
+    main.setAttribute('aria-hidden', 'true');
+  } else {
+    main.removeAttribute('inert');
+    main.removeAttribute('aria-hidden');
+  }
 
   if (S.focusId) {
     const n = document.getElementById(S.focusId);
@@ -357,12 +465,23 @@ async function doConnect() {
     if (S.form.retryBudget.trim() && isFinite(rb) && rb > 0) req.retryBudget = rb;
     const rd = Number(S.form.retryBaseMs);
     if (S.form.retryBaseMs.trim() && isFinite(rd) && rd > 0) req.retryBaseMs = rd;
-    await api.connect(req);
+    const res = await api.connect(req);
     S.connecting = false;
     S.banner = '';
     S.closeBlocked = '';
-    S.form.folder = c.clean || S.form.folder.trim();
-    if (!S.build.probeTouched) S.build.probe = S.form.folder;
+    // Item 13: remember the generation this session installed under; later
+    // session:lost events for an OLDER generation are stale teardowns.
+    S.sessionGen = res && typeof res.gen === 'number' ? res.gen : null;
+    S.connectRes = res || { warnings: [] };
+    S.form.folder = c.clean || S.form.folder;
+    // Item 15: the probe default is the folder to repair ONLY when that is
+    // not the export root — the real capture refuses a root-level probe, so
+    // for a whole-export target the field stays empty and Build waits for a
+    // chosen folder instead of setting up a guaranteed refusal.
+    if (!S.build.probeTouched) {
+      const isRoot = cleanPosix(S.form.folder) === cleanPosix(req.export);
+      S.build.probe = isRoot ? '' : S.form.folder;
+    }
     S.flow = reduce(S.flow, {
       type: 'connected',
       server: req.server,
@@ -381,16 +500,39 @@ async function doConnect() {
 
 async function doBuild() {
   if (S.build.busy) return;
+  // Item 17: paths are sent EXACTLY as typed. A padded value is refused in
+  // plain words here (folder.mjs does the same for the repair folder) rather
+  // than trimmed into capturing a different object.
+  const padded = ['dir', 'file', 'probe']
+    .map((k) => String(S.build[k] || ''))
+    .find((v) => v !== '' && /^\s|\s$/.test(v));
+  if (padded !== undefined) {
+    showError('build', 'paths are sent exactly as typed — remove the leading or trailing whitespace from "' + padded + '" (or re-choose it with Browse).');
+    render();
+    return;
+  }
+  // Item 15: with a whole-export target the probe has no safe default; say
+  // so instead of dialing a call the capture will refuse.
+  if (!S.build.probe.trim() && isCommittedExportRoot()) {
+    showError('build', 'choose a probe folder: the export root itself cannot hold the safe-read proof. Pick a folder inside the export in Details, then Build spec.');
+    render();
+    return;
+  }
   S.build.busy = true;
   S.build.refusal = null;
   S.build.savedPath = '';
-  if (!S.build.probe.trim()) S.build.probe = S.form.folder;
+  // Item 3: a rebuild STARTS by invalidating everything downstream — the
+  // old scan/preview describe bytes that may be about to change — and it
+  // stamps a new input revision so a still-running scan/preview result is
+  // dropped when it lands.
+  S.flow = reduce(S.flow, { type: 'specChanged' });
+  S.inputRev++;
   render();
   try {
     const res = await api.buildSpec({
-      folder: S.build.dir.trim(),
-      file: S.build.file.trim(),
-      probeDir: S.build.probe.trim(),
+      folder: S.build.dir,
+      file: S.build.file,
+      probeDir: S.build.probe,
     });
     S.build.busy = false;
     if (res && res.refusal) {
@@ -401,6 +543,7 @@ async function doBuild() {
       render();
       return;
     }
+    S.build.refusalYaml = '';
     S.flow = reduce(S.flow, { type: 'specBuilt', specYaml: (res && res.yaml) || '' });
     render();
   } catch (e) {
@@ -411,8 +554,12 @@ async function doBuild() {
 }
 
 async function doSaveSpec() {
-  const spec = S.flow.spec && S.flow.spec.specYaml ? S.flow.spec.specYaml : '';
-  const yaml = spec || S.build.refusalYaml || '';
+  // Item 16: after a refusal, the bytes on screen are the refused result —
+  // saving must write THOSE, not the previous DACL-only spec that may still
+  // sit in the flow.
+  let yaml = '';
+  if (S.build.refusal) yaml = S.build.refusalYaml || '';
+  if (!yaml && S.flow.spec && S.flow.spec.specYaml) yaml = S.flow.spec.specYaml;
   if (!yaml) return;
   try {
     const res = await api.saveSpec(yaml, 'permissionreset-spec.yaml');
@@ -430,14 +577,16 @@ function startScanCommon(asVerify) {
   if (S.scan.running) return;
   if (S.preview.running || S.applyOp.running) return;
   const spec = S.flow.spec && S.flow.spec.specYaml;
-  if (!spec) {
+  if (!spec || S.build.busy) {
     showError('scan', 'scan needs a spec: capture one in this window or load a spec file');
     render();
     return;
   }
-  const c = folderCheck();
-  if (!c.ok) {
-    showError(asVerify ? 'verify' : 'scan', c.message || 'choose the folder to repair');
+  // Item 2: the scan walks the COMMITTED target, never the draft field;
+  // scope edits that never went through Connect cannot redirect a scan.
+  const t = S.flow.target;
+  if (!t || !t.folder) {
+    showError(asVerify ? 'verify' : 'scan', 'choose the folder to repair');
     render();
     return;
   }
@@ -450,11 +599,15 @@ function startScanCommon(asVerify) {
   S.scan.errorText = '';
   S.scan.saveError = '';
   const seq = ++S.scan.latestSeq;
+  S.scan.rev = S.inputRev; // item 3: only this revision's result is accepted
+  // Item 14: whole-export is canonical (folder == export after cleaning),
+  // and the committed target is what the connection was made for.
+  const whole = !!(t.export && cleanPosix(t.folder) === cleanPosix(t.export));
   const req = {
     specYaml: spec,
-    root: c.clean || S.form.folder.trim(),
+    root: t.folder,
     excludes: excludesList(),
-    wholeExport: !!S.form.wholeExport,
+    wholeExport: whole,
   };
   if (isMock) req.total = 315; // mock-only knob: a short walk to watch
   const p = api.startScan(req);
@@ -512,7 +665,10 @@ function launchPreview() {
   S.preview.errorText = '';
   S.preview.expiresAt = 0;
   const seq = ++S.preview.latestSeq;
-  api.previewApply({ wholeExport: !!S.form.wholeExport })
+  S.preview.rev = S.inputRev;
+  const t = S.flow.target || {};
+  const whole = !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export));
+  api.previewApply({ wholeExport: whole })
     .then((res) => {
       if (!opReplyIsCurrent(seq, S.preview.latestSeq)) return;
       S.preview.id = res && res.id;
@@ -527,10 +683,34 @@ function launchPreview() {
   render();
 }
 
+function previewExpired() {
+  return !!(S.flow.preview && S.preview.expiresAt > 0 && Date.now() > S.preview.expiresAt);
+}
+
+// handlePreviewExpired routes an expired preview back to Preview with the
+// backend's own refusal sentence (review item 9): the dead id is dropped at
+// the backend too, so nothing can accidentally consume it later.
+function handlePreviewExpired() {
+  S.flow = reduce(S.flow, { type: 'previewInvalidated' });
+  S.applySub = 'summary';
+  S.preview.expiresAt = 0;
+  S.preview.errorText = 'This preview expired. Run the preview again.';
+  api.invalidatePreview().catch(() => {});
+  render();
+}
+
 function doApplyNow() {
   const p = S.flow.preview;
   if (!p) return;
+  // Item 9: the Apply button re-checks the BACKEND's deadline at click time,
+  // not only on the slow refresh timer. An expired id goes back to Preview
+  // with a plain sentence; it is never sent.
+  if (S.preview.expiresAt > 0 && Date.now() > S.preview.expiresAt) {
+    handlePreviewExpired();
+    return;
+  }
   const acks = acksFor(S.acksStored, p.previewId);
+  S.applyLast = frozenTarget(p);
   S.flow = reduce(S.flow, { type: 'applyStarted' });
   S.applyOp.running = true;
   S.applyOp.shownResult = false;
@@ -552,8 +732,16 @@ function doApplyNow() {
     })
     .catch((e) => {
       if (S.applyOp.latestSeq !== seq) return;
+      // Item 10: a REFUSED launch (lock contention, expiry, stale id) ends
+      // the run before it began: clear the running flags (flow too — the
+      // step bar must not keep claiming an apply is in flight), route back
+      // to Preview with the plain error, and drop the id at the backend so
+      // the operator starts from a clean handshake.
       S.applyOp.running = false;
-      showError('apply', (e && e.message) || String(e));
+      S.flow = reduce(S.flow, { type: 'applyFailed' });
+      S.applySub = 'summary';
+      S.preview.errorText = plainError((e && e.message) || String(e)).sentence;
+      api.invalidatePreview().catch(() => {});
       render();
     });
   render();
@@ -592,6 +780,7 @@ function doRedo() {
 
 onScanProgress((p) => {
   if (!scanEventIsCurrent(S.scan.id, p && p.id)) return;
+  if (S.scan.rev !== S.inputRev) return; // stale scope
   S.scan.progress = p;
   render();
 });
@@ -599,10 +788,20 @@ onScanProgress((p) => {
 onScanDone((d) => {
   if (!scanEventIsCurrent(S.scan.id, d && d.id)) return;
   const asVerify = S.scan.asVerify;
+  // Item 3: accept a completion only for the input revision it launched
+  // under. The operator changed scope while it ran — the tree this scan
+  // walked is no longer the one on screen, so its verdict is dropped (the
+  // backend's revision guards make the same cut server-side).
+  const stale = S.scan.rev !== S.inputRev;
   S.scan.running = false;
   S.scan.asVerify = false;
   S.scan.id = null;
   S.scan.cancelling = false;
+  if (stale) {
+    S.scan.errorText = 'The scope changed while the scan was running; its result does not describe the current target.';
+    render();
+    return;
+  }
   S.scan.errorText = (d && d.error) || '';
   S.scan.saveError = (d && d.saveError) || '';
   S.finished = false;
@@ -612,17 +811,28 @@ onScanDone((d) => {
 
 onApplyPreviewProgress((p) => {
   if (!opEventIsCurrent(S.preview.id, p && p.id)) return;
+  if (S.preview.rev !== S.inputRev) return;
   S.preview.progress = p;
   render();
 });
 
 onApplyPreviewDone((d) => {
   if (!opEventIsCurrent(S.preview.id, d && d.id)) return;
+  const stale = S.preview.rev !== S.inputRev;
   S.preview.running = false;
   S.preview.id = null;
   S.preview.cancelling = false;
+  if (stale) {
+    S.preview.errorText = 'The scope changed while the preview was running; it authorized nothing.';
+    S.preview.expiresAt = 0;
+    render();
+    return;
+  }
   S.preview.errorText = (d && d.error) || '';
-  S.preview.expiresAt = d && d.previewId ? Date.now() + PREVIEW_TTL_MS : 0;
+  // Item 9: the countdown starts from the BACKEND's instant, not a local
+  // guess at the TTL.
+  const expMs = d && d.previewId && d.expiresAt ? new Date(d.expiresAt).getTime() : 0;
+  S.preview.expiresAt = isFinite(expMs) ? expMs : 0;
   S.acksStored = null; // acknowledgements are fresh per preview id
   S.applySub = 'summary';
   S.flow = reduce(S.flow, {
@@ -630,6 +840,8 @@ onApplyPreviewDone((d) => {
     previewId: (d && d.previewId) || '',
     report: d ? d.report : null,
     differedAtLastScan: d ? d.differedAtLastScan : null,
+    excludes: d ? d.excludes : null,
+    expiresAt: d ? d.expiresAt : '',
   });
   render();
 });
@@ -652,15 +864,22 @@ onApplyDone((d) => {
   render();
 });
 
-onSessionLost((reason) => {
-  const pl = plainError(reason || 'connection closed');
-  S.banner = pl.sentence + ' Your fields are still filled in; reconnect on the Connect screen.';
+onSessionLost((payload) => {
+  // session:lost carries {reason, gen} (Go SessionLostEvent). An event whose
+  // generation is OLDER than the live session's belongs to a session a newer
+  // Connect already replaced: its teardown must not clear THIS session's
+  // screen (review item 13). Untagged events (older backend) still pass.
+  const pl = payload && typeof payload === 'object' ? payload : { reason: String(payload || '') };
+  if (typeof pl.gen === 'number' && typeof S.sessionGen === 'number' && pl.gen < S.sessionGen) return;
+  const err = plainError(pl.reason || 'connection closed');
+  S.banner = err.sentence + ' Your fields are still filled in; reconnect on the Connect screen.';
   S.err = null;
   S.scan.running = false;
   S.scan.asVerify = false;
   S.scan.id = null;
   S.preview.running = false;
   S.preview.id = null;
+  S.browse = null; // item 20: a dialog browsing a dead session has nothing left to list
   S.flow = reduce(S.flow, { type: 'sessionLost' });
   render();
 });
@@ -696,17 +915,29 @@ const FIELD_MAP = {
 };
 
 function liveConnectGate() {
-  // Re-check the folder field and the button while the operator types,
-  // without a full re-render (that would drop the caret).
+  // Item 7: every dependent keystroke recomputes the Connect gate, not just
+  // the folder field's (a full re-render would drop the caret, so only the
+  // feedback line and the button change here).
   const fb = document.getElementById('folder-feedback');
   if (fb) {
     const c = folderCheck();
     fb.textContent = c.ok ? 'Folder looks well formed; the server confirms it exists.' : c.message;
     fb.className = 'field__msg ' + (c.ok ? 'is-ok' : 'is-bad');
   }
-  const btn = document.querySelector('[data-action="connect"]');
-  if (btn) btn.disabled = !connectVm().canConnect;
+  const btn = main.querySelector('[data-action="connect"]');
+  if (btn) btn.disabled = !connectVm().canConnect || !!S.connecting;
 }
+
+function liveBuildGate() {
+  // Item 7: typing BOTH exemplar paths enables Build; deleting either
+  // disables it again — recomputed on every dependent keystroke.
+  const btn = main.querySelector('[data-action="build"]');
+  if (btn) btn.disabled = !buildVm().canBuild;
+}
+
+// scopeField ids invalidate downstream results as the operator types
+// (review item 1): a finished scan/preview describes the OLD scope.
+const SCOPE_FIELDS = new Set(['f-folder', 'f-export', 'excludes-text']);
 
 main.addEventListener('input', (ev) => {
   const t = ev.target;
@@ -715,10 +946,11 @@ main.addEventListener('input', (ev) => {
   if (map) {
     S[map[0]][map[1]] = t.value;
     if (t.id === 'f-probe') S.build.probeTouched = true;
-    if (t.id === 'f-folder' || t.id === 'f-export' || t.id === 'f-uid' || t.id === 'f-gid') liveConnectGate();
+    if (t.id === 'f-folder' || t.id === 'f-export' || t.id === 'f-uid' || t.id === 'f-gid' || t.id === 'f-server') liveConnectGate();
+    if (t.id === 'f-dir' || t.id === 'f-file' || t.id === 'f-probe') liveBuildGate();
+    if (SCOPE_FIELDS.has(t.id)) scopeChanged();
     return;
   }
-  if (t.id === 'f-whole') S.form.wholeExport = !!t.checked;
 });
 
 main.addEventListener('change', (ev) => {
@@ -727,6 +959,7 @@ main.addEventListener('change', (ev) => {
   if (t.id === 'f-whole') {
     S.form.wholeExport = !!t.checked;
     S.focusId = 'f-whole';
+    scopeChanged();
     render();
     return;
   }
@@ -762,6 +995,7 @@ main.addEventListener('click', (ev) => {
       render();
       break;
     case 'continue-scan':
+      if (S.build.busy) break; // item 3: no downstream action mid-rebuild
       S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
       S.err = null;
       render();
@@ -772,12 +1006,19 @@ main.addEventListener('click', (ev) => {
     case 'preview': launchPreview(); break;
     case 'preview-again': enterApplyFresh(); break;
     case 'to-step':
+      if (S.build.busy && (step === 'scan' || step === 'verify' || step === 'apply')) break; // item 3
       if (step === 'apply') enterApplyFresh();
       else if (step === 'scan') { S.flow = reduce(S.flow, { type: 'enter', step: 'scan' }); startScanCommon(false); }
       else if (step === 'build') { S.flow = reduce(S.flow, { type: 'enter', step: 'build' }); render(); }
       else if (step === 'verify') { S.flow = reduce(S.flow, { type: 'enter', step: 'verify' }); render(); }
       break;
-    case 'enter-confirm': S.applySub = 'confirm'; render(); break;
+    case 'enter-confirm':
+      // Item 9: entering Confirm re-reads the deadline at the transition —
+      // an id that aged out between screens never shows its confirm form.
+      if (previewExpired()) { handlePreviewExpired(); break; }
+      S.applySub = 'confirm';
+      render();
+      break;
     case 'apply-now': doApplyNow(); break;
     case 'back': if (step) doBack(step); break;
     case 'redo': doRedo(); break;
@@ -798,9 +1039,11 @@ async function refreshBrowse() {
   if (!my) return;
   my.loading = true;
   my.error = '';
+  const req = ++my.reqSeq; // item 19: only the newest navigation may land
+  render(); // item 19: the loading state shows IMMEDIATELY on navigation
   try {
     const res = await api.listDir(my.path, 500);
-    if (S.browse !== my) return; // closed or re-pointed while loading
+    if (S.browse !== my || my.reqSeq !== req) return; // closed, re-pointed, or superseded
     my.entries = ((res && res.entries) || []).map((e) => ({
       name: e.name,
       isDir: !!e.isDir,
@@ -810,7 +1053,7 @@ async function refreshBrowse() {
     my.truncated = !!(res && res.truncated);
     my.loading = false;
   } catch (e) {
-    if (S.browse !== my) return;
+    if (S.browse !== my || my.reqSeq !== req) return;
     my.loading = false;
     my.error = ((e && e.message) || 'could not list this folder');
   }
@@ -820,8 +1063,8 @@ async function refreshBrowse() {
 function openBrowse(fieldId) {
   const kind = fieldId === 'f-file' ? 'file' : 'folder';
   const val = fieldId === 'f-file' ? S.build.file : fieldId === 'f-dir' ? S.build.dir : S.build.probe;
-  const start = val && String(val).trim() ? parentPath(String(val).trim()) : (cleanPosix(S.form.export || '/'));
-  S.browse = { field: fieldId, kind, path: start, entries: [], truncated: false, loading: true, error: '' };
+  const start = val ? parentPath(String(val)) : (cleanPosix(S.form.export || '/'));
+  S.browse = { field: fieldId, kind, path: start, entries: [], truncated: false, loading: true, error: '', reqSeq: 0 };
   render();
   refreshBrowse();
 }
@@ -844,22 +1087,33 @@ dialogHost.addEventListener('click', (ev) => {
     return;
   }
   if (action === 'browse-pick' && actionPath) {
+    if (my.loading || my.error) return; // item 19
     applyBrowseValue(actionPath);
     return;
   }
   if (action === 'browse-choose') {
+    if (my.loading || my.error) return; // item 19: Choose is dead until a listing succeeded
     applyBrowseValue(my.path);
     return;
   }
   if (action === 'browse-close') {
-    S.browse = null;
-    render();
+    closeBrowse();
   }
 });
+
+function closeBrowse() {
+  const my = S.browse;
+  if (!my) return;
+  S.browse = null;
+  S.focusId = 'browse-' + my.field; // item 20: focus returns to the opener
+  render();
+}
 
 function applyBrowseValue(path) {
   const my = S.browse;
   if (!my) return;
+  // Item 17: the chosen value is the listing's EXACT characters — Browse
+  // writes back precisely what was pointed at.
   if (my.field === 'f-file') S.build.file = path;
   else if (my.field === 'f-dir') S.build.dir = path;
   else {
@@ -867,14 +1121,34 @@ function applyBrowseValue(path) {
     S.build.probeTouched = true;
   }
   S.browse = null;
+  S.focusId = 'browse-' + my.field;
   render();
 }
 
 document.addEventListener('keydown', (ev) => {
+  if (S.browse && ev.key === 'Tab') {
+    // Item 20's focus trap: while the dialog is up, Tab cycles inside it.
+    const focusables = dialogHost.querySelectorAll('button:not([disabled]), [tabindex="-1"]');
+    if (focusables && focusables.length) {
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (!dialogHost.contains(active)) {
+        ev.preventDefault();
+        first.focus();
+      } else if (ev.shiftKey && active === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && active === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    }
+    return;
+  }
   if (ev.key !== 'Escape') return;
   if (S.browse) {
-    S.browse = null;
-    render();
+    closeBrowse(); // item 20: Escape closes the dialog and restores the opener
     return;
   }
   const open = main.querySelectorAll('details[open]');
@@ -883,8 +1157,10 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
-// A live preview id expires client-side too: re-check the confirm gate on a
-// slow timer so the button says "expired" without waiting for a refusal.
+// A live preview id expires at the BACKEND's deadline (review item 9): this
+// slow tick only keeps the confirm screen's disabled state honest between
+// renders; every decision point (enter-confirm, apply-now) re-checks at its
+// own instant.
 setInterval(() => {
   if (S.flow.preview && S.preview.expiresAt > 0 && applyPhase() === 'confirm' && Date.now() > S.preview.expiresAt) {
     render();
@@ -896,6 +1172,7 @@ setInterval(() => {
 // ---------------------------------------------------------------------
 
 async function boot() {
+  if (S.fatal) return;
   const seqAtBoot = S.scan.latestSeq;
   try {
     const res = await api.lastScan();
@@ -914,5 +1191,7 @@ async function boot() {
 }
 
 render();
-loadExports();
-boot();
+if (!S.fatal) {
+  loadExports();
+  boot();
+}

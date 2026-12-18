@@ -892,13 +892,16 @@ func TestCancelledOutranksEveryGreenVerdict(t *testing.T) {
 	}
 }
 
-// TestApplyCountsDirectoryFixWhenReaddirStillFails (review item 10): the
-// pre-pass fixes a directory by RUNNING the real spec apply on it, then retries
-// the readdir; when the retry still fails, the entry used to vanish without
-// ever being emitted, and the write that had already landed was never counted.
-// The entry must go out anyway so the fix counts exactly once -- and the run
-// still reports the unreadable directory honestly.
-func TestApplyCountsDirectoryFixWhenReaddirStillFails(t *testing.T) {
+// TestApplyDoesNotCountDirectoryFixWhenReaddirStillFails documents the
+// KNOWN LIMITATION of the directory fix (the walk change was reverted on
+// purpose, commit "Revert walk: count a directory fix whose follow-up
+// listing fails"): the pre-pass fixes an unreadable directory by RUNNING the
+// real spec apply on it, then retries the readdir; when the retry still
+// fails, no entry is emitted, so the write that already landed is NOT in
+// Written -- an under-count the report cannot prove up. What must stay
+// honest is the failure: Errors > 0, UnreadableDirs > 0, the run fails, and
+// the verdict is partly-applied -- never applied, never nothing-to-change.
+func TestApplyDoesNotCountDirectoryFixWhenReaddirStillFails(t *testing.T) {
 	tr := buildTree(treeOpts{dirs: 1, files: 1, deniedDir: "/root/d0000"})
 	rep, err := Run(context.Background(), Request{
 		Root: "/root", Spec: mustSpec(t), Mode: ModeApply, Transport: tr, Workers: 1,
@@ -924,21 +927,28 @@ func TestApplyCountsDirectoryFixWhenReaddirStillFails(t *testing.T) {
 	if root != 1 {
 		t.Errorf("SetACL /root called %d times, want exactly 1, ops=%v", root, ops)
 	}
-	if rep.Counts.Written != 2 {
-		t.Errorf("Written = %d, want 2: the successful directory fix must ride in Written exactly once even though its readdir failed AFTER the write landed", rep.Counts.Written)
+	// The known under-count: d0000's entry never reaches the apply worker
+	// (readdir failed after the fix), so only /root rides in Written. If the
+	// walk is ever taught to count the landed fix, this assertion is the line
+	// to flip -- together with the walk change it mirrors.
+	if rep.Counts.Written != 1 {
+		t.Errorf("Written = %d, want 1: the successful directory fix is a documented under-count (its readdir failed after the write landed), ops=%v", rep.Counts.Written, ops)
 	}
-	if rep.Counts.Enumerated != 2 {
-		t.Errorf("Enumerated = %d, want 2 (root and the fixed directory)", rep.Counts.Enumerated)
+	if rep.Counts.Enumerated != 1 {
+		t.Errorf("Enumerated = %d, want 1 (only the root emits)", rep.Counts.Enumerated)
 	}
 	// Honest about the failure: the subtree was still unreachable.
 	if rep.Complete {
 		t.Errorf("Complete = true despite the unreadable directory: %v", rep.Incomplete)
 	}
+	if rep.Counts.Errors < 1 {
+		t.Errorf("Errors = %d, want >= 1", rep.Counts.Errors)
+	}
 	if rep.Counts.UnreadableDirs < 1 {
 		t.Errorf("UnreadableDirs = %d, want >= 1", rep.Counts.UnreadableDirs)
 	}
 	if rep.Verdict != VerdictPartlyApplied {
-		t.Errorf("Verdict = %q, want %q", rep.Verdict, VerdictPartlyApplied)
+		t.Errorf("Verdict = %q, want %q -- a landed-but-uncounted fix must never read as applied or nothing-to-change", rep.Verdict, VerdictPartlyApplied)
 	}
 }
 

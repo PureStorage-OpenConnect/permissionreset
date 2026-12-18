@@ -114,13 +114,21 @@ function details(inner, label) {
 }
 
 // cliBlock is the CLI-equivalent line every screen carries behind Details,
-// marked as an approximation (design section 12, Q8).
+// marked as an approximation (design section 12, Q8). cli.mjs renders BOTH
+// supported shells under explicit labels (review item 24); there is no
+// cmd.exe form. The single-command shape stays accepted for older callers.
 function cliBlock(cli) {
-  if (!cli || !cli.command) return '';
+  if (!cli) return '';
+  if (!cli.posix && !cli.command) return '';
+  const lines = cli.posix
+    ? '<p class="cli__label">CLI equivalent — POSIX sh</p>' +
+      '<pre class="cli__line">' + esc(cli.posix) + '</pre>' +
+      '<p class="cli__label">CLI equivalent — PowerShell</p>' +
+      '<pre class="cli__line">' + esc(cli.powershell || '') + '</pre>'
+    : '<p class="cli__label">CLI equivalent</p>' + '<pre class="cli__line">' + esc(cli.command) + '</pre>';
   return (
     '<div class="cli">' +
-    '<p class="cli__label">CLI equivalent</p>' +
-    '<pre class="cli__line">' + esc(cli.command) + '</pre>' +
+    lines +
     '<p class="cli__note">' + esc(cli.note || 'Approximate. The app runs the same engine in-process; compare with --help.') + '</p>' +
     '</div>'
   );
@@ -194,10 +202,34 @@ export function renderStepBar(flowState) {
 // 1 Connect
 // ---------------------------------------------------------------------
 
+// connectResultBlock is the line a FINISHED connect leaves on the Connect
+// screen (review item 25): the COMMITTED target, the effective identity the
+// backend said it connected as, and the Connect result's warnings in the
+// Warnings block style — never dropped.
+function connectResultBlock(v) {
+  if (!v.connected) return '';
+  const warns = (v.warnings || []).filter(Boolean);
+  const warn = warns.length
+    ? '<section class="warnings"><h2 class="warnings__title">Warnings (' + warns.length + ')</h2><ul class="warnings__list">' +
+      warns.map((w) => '<li class="warnings__item warnings__item--warn">' + esc(w) + '</li>').join('') +
+      '</ul></section>'
+    : '';
+  return (
+    '<p class="screen__line" id="connect-result">Connected to <code>' + esc(v.committedServer || '') +
+    '</code> export <code>' + esc(v.committedExport || '') + '</code>. Running as ' +
+    esc(v.identity || 'an identity the app could not name') + '.</p>' + warn
+  );
+}
+
 export function renderConnect(vm) {
   const v = vm || {};
   const check = v.folderCheck || { ok: false, message: 'choose the folder to repair' };
   const fid = 'f-server';
+  const busy = !!v.busy;
+  // Review item 2: the inputs are frozen while the handshake runs, so the
+  // operator cannot type a different target into a screen whose Connect
+  // request is already in flight.
+  const dis = busy ? ' disabled' : '';
   const exportsList = (v.exports || []).filter(Boolean);
   const dl = exportsList.length
     ? '<datalist id="export-options">' + exportsList.map((x) => '<option value="' + esc(x) + '"></option>').join('') + '</datalist>'
@@ -205,7 +237,7 @@ export function renderConnect(vm) {
   const field = (id, label, value, hint, attrs) =>
     '<div class="field">' +
     '<label class="field__label" for="' + esc(id) + '">' + esc(label) + '</label>' +
-    '<input class="field__input" id="' + esc(id) + '" data-field="' + esc(id) + '" type="text" value="' + esc(value || '') + '"' + (attrs || '') + ' />' +
+    '<input class="field__input" id="' + esc(id) + '" data-field="' + esc(id) + '" type="text" value="' + esc(value || '') + '"' + dis + (attrs || '') + ' />' +
     (hint ? '<p class="field__hint">' + esc(hint) + '</p>' : '') +
     '</div>';
   const feedback = check.ok
@@ -214,37 +246,47 @@ export function renderConnect(vm) {
 
   const adv =
     '<div class="field"><label class="field__label" for="f-gids">Auxiliary gids</label>' +
-    '<input class="field__input" id="f-gids" data-field="f-gids" type="text" value="' + esc(v.gids || '') + '" />' +
-    '<p class="field__hint">Comma-separated, like the CLI --auth-gids. Optional.</p></div>' +
+    '<input class="field__input" id="f-gids" data-field="f-gids" type="text" value="' + esc(v.gids || '') + '"' + dis + ' />' +
+    '<p class="field__hint">Comma-separated, like the CLI --auth-gids. Optional. Left blank, the connection carries NO extra groups — the app never inherits this computer\'s groups behind a typed uid/gid.</p></div>' +
     '<div class="field"><label class="field__label" for="f-timeout">RPC timeout (ms)</label>' +
-    '<input class="field__input" id="f-timeout" data-field="f-timeout" type="text" inputmode="numeric" value="' + esc(v.rpcTimeoutMs || '') + '" placeholder="30000" /></div>' +
+    '<input class="field__input" id="f-timeout" data-field="f-timeout" type="text" inputmode="numeric" value="' + esc(v.rpcTimeoutMs || '') + '"' + dis + ' placeholder="30000" /></div>' +
     '<div class="field"><label class="field__label" for="f-retries">Retry budget</label>' +
-    '<input class="field__input" id="f-retries" data-field="f-retries" type="text" inputmode="numeric" value="' + esc(v.retryBudget || '') + '" placeholder="5" /></div>' +
+    '<input class="field__input" id="f-retries" data-field="f-retries" type="text" inputmode="numeric" value="' + esc(v.retryBudget || '') + '"' + dis + ' placeholder="5" /></div>' +
     '<div class="field"><label class="field__label" for="f-retrydelay">Retry base delay (ms)</label>' +
-    '<input class="field__input" id="f-retrydelay" data-field="f-retrydelay" type="text" inputmode="numeric" value="' + esc(v.retryBaseMs || '') + '" placeholder="100" /></div>' +
+    '<input class="field__input" id="f-retrydelay" data-field="f-retrydelay" type="text" inputmode="numeric" value="' + esc(v.retryBaseMs || '') + '"' + dis + ' placeholder="100" /></div>' +
     '<p class="field__hint">Transport: direct userspace NFSv4.1 (the only one this app uses).</p>';
+
+  // Review item 14: whole-export is a property of the CANONICAL folder vs
+  // export, not of a checkbox that can be ticked against any folder. The box
+  // is available only when the folder IS the export root; every later screen
+  // derives the same fact from the frozen root, not from this flag.
+  const wholeAvailable = !!v.wholeExportAvailable;
+  const wholeHint = wholeAvailable
+    ? ''
+    : '<p class="field__hint">Available when the folder to repair is the export root itself.</p>';
 
   return screen(
     heading('Connect to your FlashBlade') +
     '<p class="screen__line">Connect using this identity, then pick the export and the folder to repair.</p>' +
+    connectResultBlock(v) +
     field(fid, 'Server', v.server, '') +
     '<div class="field"><label class="field__label" for="f-export">Export</label>' +
-    '<input class="field__input" id="f-export" data-field="f-export" type="text" value="' + esc(v.export || '') + '" list="export-options" />' +
+    '<input class="field__input" id="f-export" data-field="f-export" type="text" value="' + esc(v.export || '') + '" list="export-options"' + dis + ' />' +
     '<p class="field__hint">Pick a discovered export or type the path.</p></div>' + dl +
     '<div class="field-row">' +
     '<div class="field"><label class="field__label" for="f-uid">uid</label>' +
-    '<input class="field__input" id="f-uid" data-field="f-uid" type="text" inputmode="numeric" value="' + esc(v.uid || '') + '" /></div>' +
+    '<input class="field__input" id="f-uid" data-field="f-uid" type="text" inputmode="numeric" value="' + esc(v.uid || '') + '"' + dis + ' /></div>' +
     '<div class="field"><label class="field__label" for="f-gid">gid</label>' +
-    '<input class="field__input" id="f-gid" data-field="f-gid" type="text" inputmode="numeric" value="' + esc(v.gid || '') + '" /></div>' +
+    '<input class="field__input" id="f-gid" data-field="f-gid" type="text" inputmode="numeric" value="' + esc(v.gid || '') + '"' + dis + ' /></div>' +
     '</div>' +
     '<p class="field__hint">Both uid and gid are required.</p>' +
     '<div class="field"><label class="field__label" for="f-folder">Folder to repair</label>' +
-    '<input class="field__input" id="f-folder" data-field="f-folder" type="text" value="' + esc(v.folder || '') + '" placeholder="/export/projects" />' +
+    '<input class="field__input" id="f-folder" data-field="f-folder" type="text" value="' + esc(v.folder || '') + '" placeholder="/export/projects"' + dis + ' />' +
     feedback + '</div>' +
-    '<div class="check"><input type="checkbox" id="f-whole" data-field="f-whole"' + (v.wholeExport ? ' checked' : '') + ' />' +
-    '<label for="f-whole">Repair the whole export (needs an extra confirm later)</label></div>' +
+    '<div class="check"><input type="checkbox" id="f-whole" data-field="f-whole"' + (v.wholeExport && wholeAvailable ? ' checked' : '') + (wholeAvailable ? '' : ' disabled') + ' />' +
+    '<label for="f-whole">Repair the whole export (needs an extra confirm later)</label>' + wholeHint + '</div>' +
     details(adv, 'Details — transport, auxiliary gids, timeouts') +
-    actionRow([primary('Connect', 'connect', !!v.busy || !v.canConnect)])
+    actionRow([primary('Connect', 'connect', busy || !v.canConnect)])
   );
 }
 
@@ -254,12 +296,17 @@ export function renderConnect(vm) {
 
 export function renderBuild(vm) {
   const v = vm || {};
+  // Review item 3: while a rebuild runs, the exemplar fields and every
+  // downstream action are frozen — the spec on screen is being replaced, and
+  // Continue/Scan would describe the old one.
+  const busy = !!v.busy;
+  const dis = busy ? ' disabled' : '';
   const pathField = (id, label, value, hint) =>
     '<div class="field">' +
     '<label class="field__label" for="' + esc(id) + '">' + esc(label) + '</label>' +
     '<div class="field__with-btn">' +
-    '<input class="field__input" id="' + esc(id) + '" data-field="' + esc(id) + '" type="text" value="' + esc(value || '') + '" />' +
-    '<button type="button" class="btn btn--sm" data-action="browse" data-field-target="' + esc(id) + '">Browse</button>' +
+    '<input class="field__input" id="' + esc(id) + '" data-field="' + esc(id) + '" type="text" value="' + esc(value || '') + '"' + dis + ' />' +
+    '<button type="button" class="btn btn--sm" id="browse-' + esc(id) + '" data-action="browse" data-field-target="' + esc(id) + '"' + dis + '>Browse</button>' +
     '</div>' + (hint ? '<p class="field__hint">' + esc(hint) + '</p>' : '') +
     '</div>';
 
@@ -272,6 +319,10 @@ export function renderBuild(vm) {
       '<p class="verdict__head">' + icon('i-alert') + '<span class="verdict__tone">Attention</span></p>' +
       '<h2 class="verdict__title">' + esc(v.refusal.sentence) + '</h2>' +
       '<p class="verdict__line" aria-live="polite">' + esc(v.refusal.action) + '</p>' +
+      // Item 16: the refusal screen's "Save spec for CLI" deserves the same
+      // saved-path receipt the ready screen shows — the operator is being
+      // pointed at the command line from HERE.
+      (v.savedPath ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code> (never overwrites an existing file).</p>' : '') +
       '</div>';
     primaryBtn =
       '<button type="button" class="btn btn--primary" data-action="reset-examples">Choose different examples</button>' +
@@ -288,17 +339,26 @@ export function renderBuild(vm) {
     rebuild = ghost('Rebuild spec', 'build');
   } else {
     primaryBtn =
-      '<button type="button" class="btn btn--primary" data-action="build"' + (v.busy || !v.canBuild ? ' disabled' : '') + '>Build spec</button>';
+      '<button type="button" class="btn btn--primary" data-action="build"' + (busy || !v.canBuild ? ' disabled' : '') + '>' +
+      (busy ? 'Building\u2026' : 'Build spec') + '</button>';
   }
 
+  // Review item 15: the real capture refuses a probe at the export root
+  // (session.checkPath), so the default NEVER lands there — the field stays
+  // empty for a whole-export target and Build stays disabled until the
+  // operator picks a folder inside the export.
+  const probeHint = v.probeBlocked
+    ? 'The export root itself cannot hold the probe. Pick a folder inside the export before Build.'
+    : 'Where the app creates and removes one temporary test folder to prove safe reads. Defaults to the folder to repair (never the export root).';
   const probe =
     '<div class="field">' +
     '<label class="field__label" for="f-probe">Probe folder</label>' +
     '<div class="field__with-btn">' +
-    '<input class="field__input" id="f-probe" data-field="f-probe" type="text" value="' + esc(v.probeDir || '') + '" />' +
-    '<button type="button" class="btn btn--sm" data-action="browse" data-field-target="f-probe">Browse</button>' +
+    '<input class="field__input" id="f-probe" data-field="f-probe" type="text" value="' + esc(v.probeDir || '') + '"' + dis + ' />' +
+    '<button type="button" class="btn btn--sm" id="browse-f-probe" data-action="browse" data-field-target="f-probe"' + dis + '>Browse</button>' +
     '</div>' +
-    '<p class="field__hint">Where the app creates and removes one temporary test folder to prove safe reads. Defaults to the folder to repair.</p>' +
+    '<p class="field__hint">' + esc(probeHint) + '</p>' +
+    (v.probeBlocked && !String(v.probeDir || '').trim() ? '<p class="field__msg is-bad" id="probe-feedback">Choose a probe folder: the export root is refused by the capture.</p>' : '') +
     '</div>';
 
   const specText =
@@ -318,7 +378,7 @@ export function renderBuild(vm) {
     pathField('f-file', 'File', v.file) +
     result +
     details(probe + (v.cli ? cliBlock(v.cli) : '') + refuseDetails + errBlock, 'Details — probe folder, CLI equivalent') +
-    actionRow([primaryBtn, v.specReady || v.refusal ? '' : backBtn('connect')])
+    actionRow([primaryBtn, rebuild, v.specReady || v.refusal ? '' : backBtn('connect')])
   );
 }
 
@@ -362,6 +422,12 @@ export function renderScan(vm) {
     } else {
       primaryBtn = primary('Scan again', 'to-step');
     }
+    // The verdict's secondary action (always "Scan again" where the design
+    // defines one) is a REAL control on the row, not just data: a smoke or
+    // manual pass must be able to re-run from the result screen.
+    const secondaryBtn = head.secondaryAction && head.primaryAction
+      ? ghost(head.secondaryAction.label, 'to-step', ' data-step="' + esc(head.secondaryAction.step) + '"')
+      : '';
     const fullReport = v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '';
     return screen(
       heading(head.headline.replace(/\.$/, '')) +
@@ -379,7 +445,7 @@ export function renderScan(vm) {
         cliBlock(v.cli),
         'Details — extra excludes, full report, CLI equivalent'
       ) +
-      actionRow([primaryBtn, backBtn('build')])
+      actionRow([primaryBtn, secondaryBtn, backBtn('build')])
     );
   }
 
@@ -403,12 +469,17 @@ export function renderScan(vm) {
 // 4 Apply (preview -> confirm -> running -> result)
 // ---------------------------------------------------------------------
 
+// applyRootIsExportRoot is the CANONICAL whole-export test (review item 14):
+// does the preview's frozen folder equal the export, after path
+// canonicalization? It never consults a checkbox — the extra acknowledgement
+// and its label belong to the tree the run actually targets, and a checkbox
+// ticked against a subfolder must neither add nor remove it.
 function applyRootIsExportRoot(vm) {
   const t = (vm && vm.target) || {};
   if (!t.export) return false;
-  const root = t.wholeExport ? t.export : t.folder;
+  const root = t.folder;
   if (!root) return false;
-  return cleanPosix(root) === cleanPosix(t.export);
+  return cleanPosix(String(root)) === cleanPosix(String(t.export));
 }
 
 export function renderApply(vm) {
@@ -443,6 +514,10 @@ export function renderApply(vm) {
       (sum.differedLine ? '<p class="screen__line">' + esc(sum.differedLine) + '</p>' : '') +
       noId +
       targetBlock(v) +
+      // Review item 27: the preview screen carries the same Warnings block the
+      // other result screens show (warnings first, then the incomplete
+      // reasons, then the surfaced error text) — words, not raw JSON.
+      warningsList(v.report, '') +
       sample +
       details(
         (v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '') +
@@ -479,6 +554,9 @@ export function renderApply(vm) {
     return screen(
       heading('Apply to this folder') +
       targetBlock(v) +
+      // Review item 27: the preview's warnings are still true at confirm —
+      // carry them onto the screen the operator signs off from.
+      warningsList(v.warningsReport, '') +
       '<p class="warn-sentence">This app cannot undo writes. Written objects can lose SMB inheritance.</p>' +
       '<p class="warn-sentence">Another client can still write to this folder while this run goes.</p>' +
       box('ack-recovery', 'I have a verified snapshot or other recovery point for this file system.', !!acks.ackRecovery) +
@@ -561,6 +639,19 @@ export function renderVerify(vm) {
       primaryBtn = primary('Preview apply again', 'preview-again');
     } else if (head.key === 'all match') {
       primaryBtn = primary('Done', 'finish', false, ' data-done="' + (v.finished ? 'shown' : '') + '"');
+    } else if (head.key === 'nothing-compared') {
+      // Review item 21: after a completed apply, Build is LOCKED (the
+      // applied spec is frozen for this Verify) — routing "Review scope"
+      // there is a dead button. The scope that can still be reviewed at this
+      // point is the SCAN scope: the Scan screen's excludes editor and, for
+      // the folder/export themselves, the Connect screen. Send the operator
+      // to the step where editing actually works.
+      primaryBtn = primary('Review scope', 'to-step', false, ' data-step="scan"');
+    } else if (head.key === 'incomplete' || head.key === 'cancelled' || head.key === 'no-result') {
+      // Review item 21: an unproven Verify needs a re-run of VERIFY, not a
+      // trip to the ordinary Scan screen (whose run would lose the
+      // verify context and the finished-apply story).
+      primaryBtn = primary('Verify again', 'start-verify');
     } else if (head.primaryAction) {
       primaryBtn = primary(head.primaryAction.label, 'to-step', false, ' data-step="' + esc(head.primaryAction.step) + '"');
     } else {
@@ -615,6 +706,20 @@ export function renderError(vm) {
   );
 }
 
+// renderFatalBackend is the startup screen for review item 18: the Wails
+// bindings or the event runtime are missing and this is NOT the explicit
+// ?mock=1 mode, so there is no working backend to talk to at all. It is a
+// blocking screen — no Connect form, no false affordances, no actions that
+// cannot work — saying exactly that.
+export function renderFatalBackend(vm) {
+  const v = vm || {};
+  return screen(
+    heading('The app could not load its backend') +
+    '<p class="screen__line">Close this window and start the app again. If it comes back to this screen, reinstall the app.</p>' +
+    notice(v.detail || 'The desktop bridge (window.go) or its event runtime (window.runtime.EventsOn) is missing.', 'bad')
+  );
+}
+
 // ---------------------------------------------------------------------
 // Browse dialog (one-level directory list; NOT a tree — design Q7)
 // ---------------------------------------------------------------------
@@ -645,15 +750,19 @@ export function renderBrowseDialog(vm) {
     ? '<ul class="browlist">' + rows + '</ul>' + (v.truncated ? '<p class="field__hint">Listing truncated; use the path field to go deeper.</p>' : '')
     : '<p class="field__hint">Empty folder.</p>';
   const canChoose = v.kind !== 'file';
+  // Review item 19: while the listing is loading (or failed), Choose names a
+  // folder the app has not proven it can read — it is disabled until a
+  // successful listing is on screen. The Cancel/Close exits never go away.
+  const chooseOff = v.loading || !!v.error;
   return (
     '<div class="dialog-backdrop">' +
-    '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="browse-title">' +
+    '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="browse-title" tabindex="-1">' +
     '<h2 class="dialog__title" id="browse-title" tabindex="-1">' + esc(v.title || 'Choose a path') + '</h2>' +
     '<p class="dialog__path"><code>' + esc(v.path || '') + '</code></p>' +
     body +
     actionRow([
-      primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close'),
-      v.path && v.path !== '/' ? ghost('Up', 'browse-up') : '',
+      primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close', canChoose ? chooseOff : false),
+      v.path && v.path !== '/' ? ghost('Up', 'browse-up', chooseOff ? ' disabled' : '') : '',
       ghost('Cancel', 'browse-close'),
     ]) +
     '</div></div>'

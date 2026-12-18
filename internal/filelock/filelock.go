@@ -37,14 +37,32 @@ type Lock struct {
 // non-blocking lock. On contention it returns an error wrapping ErrLocked and
 // leaves no file handle behind. The parent directory must already exist: this
 // is a lock, not a directory creator, and silently MkdirAll here would hide a
-// misconfigured state path from the caller that owns it.
+// misconfigured state path from the caller that owns it. A caller that must
+// open the file under stricter rules than this (no symlink following,
+// create-exclusive, verify-the-handle) opens it itself and uses TryLockFile.
 func TryLock(path string) (*Lock, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := lockFile(f); err != nil {
+	l, err := TryLockFile(f)
+	if err != nil {
 		_ = f.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
+// TryLockFile takes an exclusive, non-blocking lock on an ALREADY OPEN file,
+// riding the same open file description the lock would ride if TryLock had
+// opened it. It is the handle-scoped half of TryLock, for callers that own the
+// open (O_NOFOLLOW, create-exclusive, regular-file verification on the
+// handle) and must lock exactly what they verified -- not a path re-opened
+// afterwards, which could name a different file by then. On contention it
+// returns an error wrapping ErrLocked; f is NOT closed here either way, the
+// caller owns it.
+func TryLockFile(f *os.File) (*Lock, error) {
+	if err := lockFile(f); err != nil {
 		return nil, err
 	}
 	return &Lock{f: f}, nil

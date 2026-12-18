@@ -13,10 +13,14 @@
 // never the reverse, and no binding holds a.mu across repairFn.
 //
 // The apply is additionally fenced CROSS-PROCESS by a file lock
-// (internal/filelock) in the state directory, so two build-spec windows on one
-// machine cannot both write. That lock is taken BEFORE the slot is claimed and
-// released only when the apply goroutine ends, and it is deliberately the
-// outermost guard: a contended lock must refuse without burning the preview id.
+// (internal/filelock) in a MACHINE-WIDE directory, so two build-spec windows
+// on one machine -- any user -- cannot both write. That lock is taken BEFORE
+// the slot is claimed and released only when the apply goroutine ends, and it
+// is deliberately the outermost guard: a contended lock must refuse without
+// burning the preview id. There is NO per-user fallback: if the machine-wide
+// lock cannot be verified, the apply refuses ("machine-wide exclusion could
+// not be verified: <why>"), because the confirm screen promises the operator
+// machine-wide exclusion and a narrower lock would be a silent lie about it.
 
 package main
 
@@ -26,6 +30,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -63,23 +68,20 @@ var saveApplyReport = repair.SaveReport
 // a standing permission.
 var previewTTL = 15 * time.Minute
 
-// applyLockFile is the cross-process writer lock's name. It lives in the
+// applyLockFile is the cross-process writer lock's name. It lives ONLY in the
 // MACHINE-wide lock directory (see applyMachineLockDir) so every GUI user on
-// the box contends on one file, and -- only if that is impossible -- in the
-// per-user state dir as a fallback.
+// the box contends on one file. The per-user fallback was removed: a lock
+// that excludes only this user's other windows cannot support the exclusion
+// the confirm screen states, so an unverifiable machine-wide lock refuses the
+// apply instead of quietly narrowing it.
 const applyLockFile = ".permissionreset-apply.lock"
-
-// machineLockWarning accompanies an apply whose machine-wide writer lock could
-// not be taken (into Report.Warnings): the per-user fallback still excludes
-// this user's other windows, but says nothing about anyone else's.
-const machineLockWarning = "machine-wide lock unavailable; only applies by this user are excluded"
 
 // applyMachineLockDir names the machine-wide lock directory: Windows
 // %ProgramData%\permissionreset, unix /var/tmp (world-writable-with-sticky on
 // every unix; the lock file itself is created 0666 so all users can open and
-// contend on it). An error -- or a directory that cannot be created -- sends
-// defaultAcquireApplyLock to the per-user fallback with a warning. A package
-// var so tests can redirect or refuse it.
+// contend on it). An error -- or a lock that cannot be opened or verified --
+// fails the apply closed; see defaultAcquireApplyLock. A package var so tests
+// can redirect or refuse it.
 var applyMachineLockDir = defaultApplyMachineLockDir
 
 func defaultApplyMachineLockDir() (string, error) {
@@ -93,45 +95,55 @@ func defaultApplyMachineLockDir() (string, error) {
 	return "/var/tmp", nil
 }
 
-// acquireApplyLock is the seam over the cross-process writer lock. It returns
-// a release func (nil-safe), a warning to carry into the apply report when the
-// lock fell back to per-user scope ("" when the machine-wide lock was taken),
-// and an error; an error wrapping filelock.ErrLocked is mapped to
-// errApplyLockBusy so the GUI says the machine is busy, not the errno. A test
-// replaces it to force contention and to observe acquire/release.
-var acquireApplyLock = defaultAcquireApplyLock
+// errLockUnverifiedPrefix heads every lock refusal that is NOT contention.
+// The operator must see plainly that the machine-wide exclusion the confirm
+// screen promised could not be verified, and why.
+const errLockUnverifiedPrefix = "machine-wide exclusion could not be verified"
 
-func defaultAcquireApplyLock(userDir string) (func() error, string, error) {
-	if dir, err := applyMachineLockDir(); err == nil {
-		release, lerr := lockInDir(dir, 0o777)
-		if lerr == nil {
-			return release, "", nil
-		}
-		if errors.Is(lerr, errApplyLockBusy) {
-			// Genuine machine-wide contention: another user's apply is
-			// writing. That is a refusal, never a reason to fall back.
-			return nil, "", lerr
-		}
-		// The machine path is unusable (permissions, a read-only volume, a
-		// platform whose lock primitive refuses): a per-user lock is better
-		// than none -- but the operator must see its narrower scope.
-		release, ferr := lockInDir(userDir, 0o700)
-		if ferr != nil {
-			return nil, "", ferr
-		}
-		return release, machineLockWarning, nil
-	}
-	release, ferr := lockInDir(userDir, 0o700)
-	if ferr != nil {
-		return nil, "", ferr
-	}
-	return release, machineLockWarning, nil
+// lockUnverified wraps a non-contention lock failure in the refusal sentence.
+func lockUnverified(cause error) error {
+	return fmt.Errorf("%s: %w", errLockUnverifiedPrefix, cause)
 }
 
-// lockInDir ensures dir, ensures the lock file exists with mode 0666 -- the
-// creation mode below is umask-filtered, so the chmod is explicit: the file's
-// whole purpose is that EVERY user on the machine can open and contend on this
-// one path -- and takes the non-blocking lock.
+// acquireApplyLock is the seam over the cross-process writer lock. It returns
+// a release func (nil-safe) and an error; an error wrapping filelock.ErrLocked
+// is mapped to errApplyLockBusy so the GUI says the machine is busy, not the
+// errno. EVERY other failure -- an unusable machine directory, a permission
+// refusal on the lock file, a symlink or non-regular file at its path, a
+// refusing lock primitive -- fails closed as a refusal wrapped in
+// errLockUnverifiedPrefix; there is no per-user fallback. A test replaces it
+// to force contention and to observe acquire/release.
+var acquireApplyLock = defaultAcquireApplyLock
+
+// defaultAcquireApplyLock takes ONLY the machine-wide lock. The old per-user
+// fallback is gone on purpose: a per-user lock excludes this user's other
+// windows while the success it enables reads like machine-wide exclusion, and
+// the confirm screen's other-client disclosure leans on that exclusion being
+// what it says. Better no write than a wrongly-unlocked write.
+func defaultAcquireApplyLock() (func() error, error) {
+	dir, err := applyMachineLockDir()
+	if err != nil {
+		return nil, lockUnverified(err)
+	}
+	release, lerr := lockInDir(dir, 0o777)
+	if lerr != nil {
+		if errors.Is(lerr, errApplyLockBusy) {
+			// Genuine machine-wide contention: another user's apply is
+			// writing. That is a refusal, never a reason to do anything else.
+			return nil, lerr
+		}
+		return nil, lockUnverified(lerr)
+	}
+	return release, nil
+}
+
+// lockInDir ensures dir, opens the lock file WITHOUT following symlinks and
+// creating only via O_CREAT|O_EXCL (see openApplyLock for the platform rules:
+// the 0666 chmod belongs ONLY to a file this process just created; an
+// existing file opens O_RDWR without O_CREAT and its mode is left exactly as
+// it is), verifies via Stat ON THE OPENED HANDLE that the lock is a regular
+// file (the handle's identity, not a path re-stat that could name something
+// else by then), and takes the non-blocking lock on that handle.
 func lockInDir(dir string, dirMode os.FileMode) (func() error, error) {
 	if dir == "" {
 		return nil, errors.New("no directory is available to hold the apply lock")
@@ -140,19 +152,22 @@ func lockInDir(dir string, dirMode os.FileMode) (func() error, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, applyLockFile)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
+	f, err := openApplyLock(path)
 	if err != nil {
 		return nil, err
 	}
-	// A chmod by a non-owner fails (EPERM) and changes nothing that matters:
-	// a file this user cannot chmod is either already openable by everyone or
-	// not openable by this user at all -- the open below decides.
-	_ = f.Chmod(0o666)
-	if err := f.Close(); err != nil {
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
 		return nil, err
 	}
-	l, err := filelock.TryLock(path)
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("the apply lock path %s is not a regular file", path)
+	}
+	l, err := filelock.TryLockFile(f)
 	if err != nil {
+		_ = f.Close()
 		if errors.Is(err, filelock.ErrLocked) {
 			return nil, errApplyLockBusy
 		}
@@ -295,12 +310,20 @@ type PreviewProgress struct {
 // hand StartApply; it is "" when the preview did not finish usable (an error or
 // an incomplete read), in which case Error carries the reason and no apply can
 // run. DifferedAtLastScan is present on a usable preview. ID is the launch id.
+// ExpiresAt is the BACKEND's deadline for the minted id (zero when no id was
+// issued): the frontend must read the expiry from this frozen instant rather
+// than re-deriving its own copy of the TTL, which drifts whenever the backend's
+// previewTTL changes. Excludes carries the preview's frozen exclude patterns
+// (its root/server/export ride inside Report) so the Confirm screen can render
+// the authorized scope from the backend's data, never from the editable form.
 type PreviewDone struct {
 	ID                 uint64          `json:"id"`
 	PreviewID          string          `json:"previewId,omitempty"`
 	Report             *repair.Report  `json:"report"`
 	DifferedAtLastScan *DifferedAtScan `json:"differedAtLastScan,omitempty"`
 	Error              string          `json:"error,omitempty"`
+	ExpiresAt          time.Time       `json:"expiresAt"`
+	Excludes           []string        `json:"excludes,omitempty"`
 }
 
 // ApplyRequest is StartApply's whole input: the single-use preview id plus three
@@ -421,6 +444,12 @@ func (a *App) PreviewApply(req PreviewRequest) (PreviewStartResult, error) {
 	// and runPreview's store re-check refuses to mint an id into a handshake the
 	// operator has already moved past.
 	rev = a.inputRevision
+	// Claiming the slot for a NEW preview invalidates the outstanding id from
+	// the previous one, in this same critical section. A replacement preview
+	// that then FAILS or is cancelled mints no id and stores none -- without
+	// this clear the first preview's id would still sit in the slot and remain
+	// applyable behind a screen the operator left on a failed second preview.
+	a.applyPreview = nil
 	a.scanSeq++
 	id := a.scanSeq
 	a.scanOp = opPreview
@@ -488,6 +517,8 @@ func (a *App) runPreview(ctx context.Context, cancel context.CancelFunc, g apply
 	errText := surfaceRepairError(&report, runErr)
 	var previewID string
 	var differed *DifferedAtScan
+	var expiresAt time.Time     // the minted id's backend deadline; zero with no id
+	var frozenExcludes []string // the id's frozen scope, for the Confirm screen
 	if runErr == nil && report.Complete && report.SpecSHA256 == g.specDigest && !cancelRequested && ctxClean && genClean && revClean {
 		newID := newPreviewID()
 		pend := &pendingPreview{
@@ -521,13 +552,15 @@ func (a *App) runPreview(ctx context.Context, cancel context.CancelFunc, g apply
 		if stored {
 			previewID = newID
 			differed = &DifferedAtScan{Mismatched: g.mismatched, At: g.scannedAt}
+			expiresAt = pend.expiresAt
+			frozenExcludes = append([]string(nil), pend.excludes...)
 		}
 	}
 	if previewID == "" && errText == "" && (cancelRequested || !ctxClean) {
 		errText = "the preview was cancelled before its apply id was issued"
 	}
 
-	a.emit("apply:preview-done", PreviewDone{ID: id, PreviewID: previewID, Report: &report, DifferedAtLastScan: differed, Error: errText})
+	a.emit("apply:preview-done", PreviewDone{ID: id, PreviewID: previewID, Report: &report, DifferedAtLastScan: differed, Error: errText, ExpiresAt: expiresAt, Excludes: frozenExcludes})
 
 	a.scanMu.Lock()
 	a.scanCancel = nil
@@ -567,9 +600,9 @@ func (a *App) StartApply(req ApplyRequest) (ApplyStartResult, error) {
 	}
 
 	// Acquire the cross-process writer lock BEFORE touching App state, so a
-	// contended lock never burns the single-use id. lockWarn carries the
-	// machine-lock-unavailable warning into the apply report.
-	release, lockWarn, lerr := acquireApplyLock(scanStateDir())
+	// contended lock never burns the single-use id. There is no fallback path:
+	// any non-contention failure here is the fail-closed refusal it returns.
+	release, lerr := acquireApplyLock()
 	if lerr != nil {
 		return ApplyStartResult{}, lerr
 	}
@@ -636,7 +669,7 @@ func (a *App) StartApply(req ApplyRequest) (ApplyStartResult, error) {
 	a.scanDone = make(chan struct{})
 	a.scanMu.Unlock()
 
-	go a.runApply(scanCtx, cancel, p, id, server, export, auth, release, lockWarn)
+	go a.runApply(scanCtx, cancel, p, id, server, export, auth, release)
 	return ApplyStartResult{ID: id}, nil
 }
 
@@ -668,11 +701,7 @@ func (a *App) peekPreviewLocked(id string, gen uint64) (*pendingPreview, error) 
 // apply:progress / apply:done, releases the slot and the writer lock, and clears
 // the gate so a second Apply needs a fresh scan and preview. It takes no App
 // lock across repairFn.
-// lockWarn, when non-empty (machineLockWarning), is appended to the report's
-// Warnings before it is saved and emitted: the operator must see, on the very
-// screen that reports the write, that this apply's cross-process exclusion was
-// only per-user.
-func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pendingPreview, id uint64, server, export string, auth *nfs41.AuthSys, releaseLock func() error, lockWarn string) {
+func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pendingPreview, id uint64, server, export string, auth *nfs41.AuthSys, releaseLock func() error) {
 	defer cancel()
 	// The writer lock is released exactly when the apply goroutine ends -- defer
 	// ordering puts it last, after the slot is closed and the report saved.
@@ -700,9 +729,6 @@ func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pending
 		WholeExport: p.wholeExport,
 	}
 	report, runErr := repairFn(ctx, rep, progress, time.Now)
-	if lockWarn != "" {
-		report.Warnings = append(report.Warnings, lockWarn)
-	}
 
 	a.scanMu.Lock()
 	a.scanPhase = scanFinishing
@@ -808,12 +834,17 @@ func (a *App) closeBlocked() bool {
 // where OnBeforeClose passed on an idle slot while a StartApply was still
 // between its checks and its claim: that claim now refuses instead of
 // launching a write the operator has already closed the window on. When an
-// apply already holds the slot the close is refused (the check and the mark
-// stay atomic either way); the writer finishes, and the next close attempt --
-// nothing new can have started behind it -- succeeds.
+// apply holds the slot the close is refused and NOTHING is marked: the window
+// stays open, the operator keeps working (verify, new scans), and the next
+// close attempt -- after the writer finishes -- is the one that marks and is
+// accepted. Setting the mark on a refused close used to strand the live app
+// behind errAppClosing for the rest of its life.
 func (a *App) beginClose() bool {
 	a.scanMu.Lock()
 	defer a.scanMu.Unlock()
+	if a.scanPhase != scanIdle && a.scanOp == opApply {
+		return true
+	}
 	a.closing = true
-	return a.scanPhase != scanIdle && a.scanOp == opApply
+	return false
 }

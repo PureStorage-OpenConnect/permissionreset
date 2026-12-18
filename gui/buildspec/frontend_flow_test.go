@@ -232,6 +232,56 @@ eq('historical apply does not unlock verify', canEnter(ha, 'verify'), false);
 eq('unknown event is a no-op', reduce(sm, { type: 'exploded' }), sm);
 eq('unknown step is locked', canEnter(sm, 'nowhere'), false);
 
+// --- review item 1: a scope edit (excludes, folder, export, whole-export)
+// voids the finished scan's authorization AND the preview. The spec survives.
+let sc = reduce(sm, { type: 'enter', step: 'apply' });
+sc = reduce(sc, { type: 'previewDone', previewId: 'pS', report: {} });
+sc = reduce(sc, { type: 'scopeChanged' });
+eq('scope change clears the scan', sc.scan, null);
+eq('scope change clears the unlock', sc.scanAuthorized, false);
+eq('scope change clears the preview', sc.preview, null);
+eq('scope change keeps the spec', sc.spec && sc.spec.specYaml, 'protocol: nfsv4');
+eq('scope change closes apply', canEnter(sc, 'apply'), false);
+
+// --- review item 10: a refused StartApply clears the running flag ---
+let af = reduce(sm, { type: 'enter', step: 'apply' });
+af = reduce(af, { type: 'previewDone', previewId: 'pF', report: {} });
+af = reduce(af, { type: 'applyStarted' });
+eq('apply running before the refusal', af.applyRunning, true);
+af = reduce(af, { type: 'applyFailed' });
+eq('applyFailed clears the running flag', af.applyRunning, false);
+eq('applyFailed invents no apply result', af.apply, null);
+eq('applyFailed never finished', af.applyFinished, false);
+// The refusal was a refusal to WRITE — the scan's authorization survives a
+// lock-contention refusal (the backend says so too: the id was not burned),
+// so the operator can Preview again immediately; Apply is enterable but the
+// consumed id is not resurrected.
+eq('applyFailed keeps the scan unlock for a re-preview', canPreview(af), true);
+eq('applyFailed keeps apply enterable', canEnter(af, 'apply'), true);
+
+// --- review items 9/1: previewDone carries the backend's frozen scope ---
+let fz = reduce(sm, { type: 'enter', step: 'apply' });
+fz = reduce(fz, {
+  type: 'previewDone', previewId: 'pZ',
+  report: { mode: 'preview', verdict: 'preview', root: '/data/projects', server: 'a.example', export: '/data' },
+  excludes: ['.snapshot', 'tmp'], expiresAt: '2026-12-18T10:00:00Z',
+});
+eq('preview keeps the frozen excludes', fz.preview.excludes, ['.snapshot', 'tmp']);
+eq('preview keeps the backend expiry', fz.preview.expiresAt, '2026-12-18T10:00:00Z');
+eq('preview keeps the frozen report root', fz.preview.report.root, '/data/projects');
+fz = reduce(fz, { type: 'previewDone', previewId: '', report: { mode: 'preview' } });
+eq('a failed preview stores no frozen scope', [fz.preview, fz.previewReport !== null], [null, true]);
+
+// --- review item 12: same-target reconnect lands on a valid non-write step ---
+let rl = reduce(sm, { type: 'sessionLost' });
+eq('session loss clamps to connect', rl.current, 'connect');
+rl = reduce(rl, { type: 'connected', server: 'a.example', export: '/data', folder: '/data/projects' });
+eq('same-target reconnect moves to Scan (spec exists)', rl.current, 'scan');
+eq('reconnect does not restore the unlock', canPreview(rl), false);
+eq('reconnect keeps Apply locked', canEnter(rl, 'apply'), false);
+const rl2 = reduce({ ...rl, spec: null, current: 'connect' }, { type: 'connected', server: 'a.example', export: '/data', folder: '/data/projects' });
+eq('reconnect without a spec moves to Build', rl2.current, 'build');
+
 report();
 `, url)
 	runNodeDriver(t, "flow_machine.mjs", driver)
@@ -456,6 +506,16 @@ mapped('no session', 'no active session; connect first', 'You are not connected.
 mapped('never overwrites', 'refusing to overwrite existing file /home/op/spec.yaml: build-spec never overwrites',
   'That file already exists, and this app never overwrites files.');
 
+// review item 26: the EXACT production texts, copied from the Go source.
+mapped('disposable probe refused (nfs41 client.go)', 'nfs41: create disposable probe in /data/scratch: NFS4ERR_ACCESS (disposable probing is required; refusing to fall back to a live object)',
+  'The app could not create its test folder in the probe folder.');
+mapped('audit not retained (auditproof)', 'preflight: audit (SACL) ACEs were accepted but the array did not retain them',
+  'The array accepted the test audit entry and then did not keep it.');
+mapped('session lost (session.go)', 'session: connection to the server was lost',
+  'The server stopped answering mid-run.');
+mapped('flasharray file (nfs41 client.go)', '--transport=userspace does not support FlashArray File; use the default kernel transport',
+  'This export is a FlashArray File share, which this app cannot work with.');
+
 // unknown text: generic sentence and action, raw kept whole in details.
 const unknown = plainError('some future engine refusal nobody mapped yet');
 eq('unknown sentence', unknown.sentence, 'Something went wrong.');
@@ -503,6 +563,15 @@ eq('dot-dot escape refused after cleaning', validateFolder('/data/projects/../..
 eq('subfolder of root export ok', validateFolder('/projects', '/', false), { ok: true, code: null, message: '', clean: '/projects', cleaned: false });
 eq('no export given: only structural checks', validateFolder('/x', '', false).ok, true);
 eq('null folder is blank', validateFolder(null, '/data', false).code, 'empty');
+
+// review item 17: paths are never silently trimmed. Leading/trailing
+// whitespace is refused in plain words; a clean path keeps its exact bytes.
+eq('leading space refused', validateFolder(' /data/projects', '/data', false).code, 'padded-path');
+eq('trailing space refused', validateFolder('/data/projects ', '/data', false).code, 'padded-path');
+eq('trailing tab refused', validateFolder('/data/projects\t', '/data', false).code, 'padded-path');
+ok('padding message is plain', validateFolder('/data/projects ', '/data', false).message.indexOf('whitespace') >= 0);
+eq('unpadded path keeps its bytes', validateFolder('/data/projects', '/data', false).clean, '/data/projects');
+eq('internal space stays legal', validateFolder('/data/my projects', '/data', false), { ok: true, code: null, message: '', clean: '/data/my projects', cleaned: false });
 
 report();
 `, url)
@@ -583,6 +652,18 @@ globalThis.window = {};
   }
 }
 
+// 1b) bindings WITHOUT the event runtime: the app is as dead as without the
+// bridge (review item 18) — backendMissing names it, calls reject visibly.
+globalThis.location = { search: '' };
+{
+  globalThis.window = { go: { main: { App: { StartScan: () => Promise.resolve({ id: 1 }) } } } }; // NO runtime
+  const m = await import(%q + '?noevents');
+  eq('backendMissing with bindings but no event runtime', m.backendMissing, BACKEND_MISSING);
+  let msg = 'NO-REJECT';
+  try { await m.api.lastScan(); } catch (e) { msg = e.message; }
+  eq('no runtime: calls reject visibly', msg, BACKEND_MISSING);
+}
+
 // 2) ?mock=1: every new call answers with plausible data.
 globalThis.location = { search: '?mock=1' };
 {
@@ -645,6 +726,35 @@ globalThis.location = { search: '?mock=1' };
   const la = await m.api.lastApply();
   eq('mock lastApply is always historical', [la.found, la.historical], [true, true]);
   ok('mock lastApply carries the report', la.report && la.report.counts.written > 0);
+
+  // Item 9: the mock's preview-done carries the MINT's deadline (ISO string),
+  // like the backend's PreviewDone.expiresAt.
+  ok('mock preview carries expiresAt', typeof pd.expiresAt === 'string' && !isNaN(new Date(pd.expiresAt).getTime()));
+
+  // Items 14/15/23: the mock enforces the SAME canonical whole-export rule,
+  // the same probe-root refusal, and previews the SUBFOLDER (not /data).
+  eq('mock previews the scanned subfolder', pd.report.root, '/data/projects');
+  msg = '';
+  try { await m.api.buildSpec({ folder: '/data/templates', file: '/data/templates/file.txt', probeDir: '/data' }); } catch (e) { msg = e.message; }
+  ok('mock refuses a probe at the export root', msg.indexOf('is the session root') > 0);
+  msg = '';
+  try { await m.api.startScan({ specYaml: 'protocol: nfsv4', root: '/data', total: 105 }); msg = 'NO-REJECT'; } catch (e) { msg = e.message; }
+  ok('mock whole-export scan needs the confirmation', msg === 'repairing the whole export needs its own confirmation');
+  const weDone = new Promise((res) => m.onScanDone(res));
+  await m.api.startScan({ specYaml: 'protocol: nfsv4', root: '/data', wholeExport: true, total: 105 });
+  await weDone;
+  const wePrevDone = new Promise((res) => m.onApplyPreviewDone(res));
+  const wePr = await m.api.previewApply({ wholeExport: true });
+  const wePd = await wePrevDone;
+  eq('mock whole-export preview walks /data', wePd.report.root, '/data');
+  msg = '';
+  try { await m.api.startApply({ previewId: wePd.previewId, ackRecovery: true, ackCanary: true }); } catch (e) { msg = e.message; }
+  ok('mock enforces the whole-export ack', msg.indexOf('this repairs the whole export') === 0);
+  const weApplyDone = new Promise((res) => m.onApplyDone(res));
+  await m.api.startApply({ previewId: wePd.previewId, ackRecovery: true, ackCanary: true, ackWholeExport: true });
+  const weAd = await weApplyDone;
+  eq('mock whole-export apply reports the frozen root', weAd.report.root, '/data');
+
   for (const hook of ['onSessionLost','onBusy','onScanProgress','onScanDone','onApplyPreviewProgress','onApplyPreviewDone','onApplyProgress','onApplyDone','onCloseBlocked']) {
     ok(hook + ' exported', typeof m[hook] === 'function');
   }
@@ -656,13 +766,42 @@ globalThis.location = { search: '' };
 {
   const calls = [];
   const events = [];
+  const handlers = {};
   const App = {};
   for (const go of ['BuildSpec','PreviewApply','InvalidatePreview','StartApply','LastApply','StartScan']) {
     App[go] = (req) => { calls.push([go, req]); return Promise.resolve({ id: 42 }); };
   }
-  globalThis.window = { go: { main: { App } }, runtime: { EventsOn: (name) => events.push(name) } };
+  // Connect answers with the real ConnectResult shape (root, warnings, gen,
+  // identity) so the controller's session-generation bookkeeping is testable.
+  let stubGen = 0;
+  App.Connect = (req) => {
+    calls.push(['Connect', req]);
+    stubGen++;
+    const aux = req.authGids ? String(req.authGids) : '';
+    return Promise.resolve({
+      root: '/x', warnings: [], gen: stubGen,
+      identity: 'uid ' + req.authUid + ', gid ' + req.authGid + ', ' + (aux ? 'extra groups ' + aux : 'no extra groups'),
+    });
+  };
+  globalThis.window = { go: { main: { App } }, runtime: { EventsOn: (name, cb) => { events.push(name); handlers[name] = cb; } } };
   const m = await import(%q + '?stub');
   eq('isMock false with bindings', m.isMock, false);
+  eq('no backendMissing flag when bridge+runtime exist', m.backendMissing, '');
+  {
+    // Item 13: the session:lost payload passes through WHOLE ({reason, gen}).
+    let lost = null;
+    m.onSessionLost((p) => { lost = p; });
+    handlers['session:lost']({ reason: 'connection to the server was lost', gen: 7 });
+    eq('session:lost payload passes through', lost && [lost.reason, lost.gen], ['connection to the server was lost', 7]);
+  }
+  {
+    // Item 13 (real transport): Connect's result reaches the controller with
+    // the generation + effective identity the Go side builds.
+    const c = await m.api.connect({ transport: 'userspace', server: 'x', export: '/data', authUid: 1001, authGid: 1001 });
+    eq('stub connect returns the gen', c.gen, 1);
+    eq('stub connect identity (no aux groups typed)', c.identity, 'uid 1001, gid 1001, no extra groups');
+    ok('App.Connect called with the form', calls.some((x) => x[0] === 'Connect' && x[1].authUid === 1001));
+  }
   for (const name of ['session:lost','busy','scan:progress','scan:done','apply:preview-progress','apply:preview-done','apply:progress','apply:done','app:close-blocked']) {
     ok('hooks event ' + name, events.indexOf(name) >= 0);
   }
@@ -681,6 +820,6 @@ globalThis.location = { search: '' };
 }
 
 report();
-`, url, url, url)
+`, url, url, url, url)
 	runNodeDriver(t, "api_bindings.mjs", driver)
 }
