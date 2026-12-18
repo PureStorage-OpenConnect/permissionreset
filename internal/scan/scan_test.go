@@ -171,10 +171,12 @@ func TestScanCountsMatchRunDirect(t *testing.T) {
 	if err == nil {
 		t.Fatal("Scan of a tree with a mismatch should return a non-nil error")
 	}
-	// Direct run.Run over an identical tree is the "CLI scan" stand-in.
+	// Direct run.Run over an identical tree is the "CLI scan" stand-in -- with
+	// the GUI wrapper's OneFilesystem spelled out (--validate
+	// --one-filesystem), the shape scan.Scan now always runs.
 	res, runErr := run.Run(context.Background(), run.Config{
 		Root: "/root", Spec: sp, TransportInstance: buildTree(treeOpts{dirs: 4, files: 10, mismatchAt: mismatch}),
-		Validate: true, Workers: 2, BatchSize: 4, Quiet: true, ErrOut: io.Discard,
+		Validate: true, OneFilesystem: true, Workers: 2, BatchSize: 4, Quiet: true, ErrOut: io.Discard,
 	}, io.Discard)
 	if runErr == nil {
 		t.Fatal("direct run.Run of a tree with a mismatch should report a non-nil error")
@@ -626,5 +628,39 @@ func TestProbeWarningsRideEveryVerdictAndPersist(t *testing.T) {
 	}
 	if back.Verdict != VerdictCancelled {
 		t.Errorf("saved verdict = %q, want %q", back.Verdict, VerdictCancelled)
+	}
+}
+
+// TestScanSkipsNestedMounts (GUI review item 8): the GUI scan enforces
+// OneFilesystem so its verdict describes exactly the scope Preview and Apply
+// can reach -- a child directory on another filesystem is out of the walk,
+// like an excluded one, never silently "checked".
+func TestScanSkipsNestedMounts(t *testing.T) {
+	tr := &fake{
+		root: "/root",
+		dirs: map[string][]transport.Dirent{
+			"/root": {{Name: "mnt", Ref: transport.Ref{Path: "/root/mnt"},
+				IsDir: true, AttrsKnown: true, Mode: 0o755, FSID: 9}}, // foreign FSID vs root's 7
+			"/root/mnt": {{Name: "f0", Ref: transport.Ref{Path: "/root/mnt/f0"},
+				AttrsKnown: true, Mode: 0o600, FSID: 9}}, // out of spec: it must never be seen
+		},
+		attrs: map[string]transport.Attr{
+			"/root": {Mode: 0o755, IsDir: true, Kind: transport.KindDirectory, FSID: 7},
+		},
+	}
+	rep, err := Scan(context.Background(), Request{
+		Root: "/root", Spec: mustSpec(t), Transport: tr, Workers: 1,
+	}, nil, fixedClock(t))
+	if err != nil {
+		t.Fatalf("scan honoring OneFilesystem: %v (reasons=%v)", err, rep.Incomplete)
+	}
+	if !rep.Complete {
+		t.Errorf("Complete = false on a clean in-scope tree: %v", rep.Incomplete)
+	}
+	if rep.Counts.Enumerated != 1 {
+		t.Errorf("Enumerated = %d, want 1 (only /root is in scope; the nested mount and its files are not)", rep.Counts.Enumerated)
+	}
+	if rep.Counts.Mismatched != 0 {
+		t.Errorf("Mismatched = %d, want 0 -- the mount's out-of-spec file was never in scope", rep.Counts.Mismatched)
 	}
 }

@@ -6,7 +6,9 @@
 // the spec matching and the counting lives in internal/run; scan never
 // reimplements them and never calls anything but run.Run on the tree. The whole
 // point is that a GUI Scan and a CLI --validate produce identical numbers, because
-// they are the same run.
+// they are the same run. One deliberate flag is always on here: OneFilesystem,
+// because the GUI's Scan, Preview and Apply must share one filesystem scope --
+// `--validate --one-filesystem` is the command line's matching shape.
 //
 // Portability: nothing here uses a Unix-only API. A Scan is offline-testable
 // against an in-memory transport and builds for Windows and macOS as the engine
@@ -140,6 +142,14 @@ func Scan(ctx context.Context, req Request, progress func(run.Progress), now fun
 		Log:               logSink,
 		ErrOut:            errSink,
 		Progress:          progress,
+		// OneFilesystem: the GUI's Scan, Preview and Apply must share one
+		// filesystem scope, so the check never certifies a tree the write
+		// would skip (or meet) across a nested mount. This narrows only the
+		// GUI wrapper; the CLI --validate stays as it is. run enforces the
+		// skip by refusing to descend a foreign-FSID child but does not
+		// expose which mount roots it skipped (Prepass drops them silently),
+		// so no "skipped nested mounts" line can ride into Report.Warnings.
+		OneFilesystem: true,
 		// TransportInstance is req.Transport (nil in production, where run builds
 		// and closes a userspace transport from the fields above). Evidence and
 		// Checkpoint are deliberately left nil: a Scan is read-only and stateless.

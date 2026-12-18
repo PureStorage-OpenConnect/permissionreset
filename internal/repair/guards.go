@@ -50,6 +50,10 @@ var (
 	// ErrSpecNotACL: the spec sets owner, group, mode, or audit (sacl:) state
 	// somewhere; v1 writes DACLs only.
 	ErrSpecNotACL = errors.New("repair: spec is not ACL-only")
+	// ErrBothSpecForms: the Request supplies both Spec and SpecYAML. Run
+	// refuses it before any transport use: two specs is an ambiguous request,
+	// and silently preferring one would let a caller believe the other ran.
+	ErrBothSpecForms = errors.New("repair: request supplies both Spec and SpecYAML")
 )
 
 // checkRequest runs every pure guard for req against the parsed spec sp, in
@@ -92,8 +96,16 @@ func checkRequest(req Request, sp *spec.Spec) error {
 		return &GuardError{Reason: err.Error(), Plain: plain, Err: err}
 	}
 
-	// Guard 3: folder == export root needs the deliberate confirmation.
-	if req.Export != "" && path.Clean(req.Root) == path.Clean(req.Export) && !req.WholeExport {
+	// Guard 3: folder == export root needs the deliberate confirmation. An
+	// EMPTY export counts as "/" here, matching the shared guard above and the
+	// transport (nfs41.normalizeConfig defaults an empty export to "/"): the
+	// server root is refused by guard 2 either way, and leaving "" unhandled
+	// would let the two whole-export guards disagree about what the export is.
+	export := req.Export
+	if export == "" {
+		export = "/"
+	}
+	if path.Clean(req.Root) == path.Clean(export) && !req.WholeExport {
 		return &GuardError{
 			Reason: fmt.Sprintf("%s: %s", ErrWholeExportUnconfirmed, req.Root),
 			Plain:  "repairing the whole export needs its own confirmation",

@@ -47,8 +47,16 @@ const maxProblemLines = 200
 const maxErrOutReasons = 5
 
 // maxSampleLines bounds Report.Sample: the GUI shows a handful of concrete
-// would-change lines, not the tree.
+// would-change lines, not the tree. It ALSO bounds the preview's in-memory
+// audit capture: the capture keeps at most this many records and counts the
+// rest, so a big tree cannot grow the preview's memory through its garnish.
 const maxSampleLines = 20
+
+// maxWarnLines bounds how many of the engine's WARNING lines a Report carries.
+// The advisories are few by design (one per rule that trips the size check,
+// a handful at the end of a walk); this is the guard against a chatty future
+// engine flooding the report.
+const maxWarnLines = 16
 
 // defaultBatchSize is the worker batch repair hands to run.Run. A GUI run does
 // not tune it; this is just enough to satisfy run's BatchSize >= 1 requirement
@@ -62,13 +70,21 @@ const defaultBatchSize = 256
 // test rather than a silently empty panel.
 const wouldPrefix = "WOULD:"
 
+// mkPreviewTempDir is the seam over os.MkdirTemp for the preview's scratch
+// directory (its cleanup is registered the instant the call succeeds, so a
+// test can hand Run a directory that breaks the next step and still watch the
+// scratch get removed).
+var mkPreviewTempDir = os.MkdirTemp
+
 // Mode selects which half of the flow Run performs. It is the same run.Config
 // engine either way; only the flags differ.
 type Mode int
 
 const (
 	// ModePreview runs the engine dry: it walks and reports, and writes
-	// nothing. It is what the confirm screen is built from.
+	// nothing. It is what the confirm screen is built from. It shares the
+	// apply's OneFilesystem scope (Run sets it for both modes), so what the
+	// dry run saw is what the write can reach.
 	ModePreview Mode = iota
 	// ModeApply runs the engine for real: Apply true, DryRun false, Compare
 	// true (already-correct objects are skipped, not rewritten), and
@@ -167,10 +183,11 @@ type Counts struct {
 	Errors         int64 `json:"errors"`
 }
 
-// Verdict is the one-word outcome a GUI shows. The five values below are the
-// only ones Run produces for a run that reached the tree; a run refused by a
-// guard or a spec-parse error carries the empty verdict (its Incomplete
-// reasons are the whole story, and none of these five words would be true).
+// Verdict is the one-word outcome a GUI shows. The values below are the only
+// ones Run produces for a run that reached (or tried to reach) the tree; a run
+// refused by a repair guard or a spec-parse error carries the empty verdict
+// (its Incomplete reasons are the whole story, and none of these words would
+// be true).
 const (
 	// VerdictPreview: the dry run finished; Complete says whether the whole
 	// tree was seen.
@@ -178,18 +195,31 @@ const (
 	// VerdictApplied: a real apply finished, wrote at least one object, and
 	// hit no error.
 	VerdictApplied = "applied"
-	// VerdictPartlyApplied: an apply finished or failed with errors, unreadable
-	// directories, walk errors, or a pre-walk refusal -- some objects may have
-	// been written and the tree is not fully known. Never green; it leads the
-	// operator to a fresh diagnostic scan, exactly like design section 4's
-	// transition rules.
+	// VerdictPartlyApplied: an apply that reached the tree and finished or
+	// failed with errors, unreadable directories, or walk errors -- some
+	// objects may have been written and the tree is not fully known. Never
+	// green; it leads the operator to a fresh diagnostic scan, exactly like
+	// design section 4's transition rules. A run the engine refused BEFORE
+	// the walk is VerdictRefused, not this one: no write was ever possible.
 	VerdictPartlyApplied = "partly-applied"
+	// VerdictRefused: the engine refused before enumerating a single object
+	// (an invalid exclude pattern, a refused preflight) and the run failed.
+	// Written is 0 and the refusal reason rides in Incomplete/Problems. It is
+	// deliberately NOT partly-applied: nothing could have been written.
+	VerdictRefused = "refused"
 	// VerdictNothingToChange: a real apply with Compare finished clean and
 	// wrote nothing -- every covered object already matched.
 	VerdictNothingToChange = "nothing-to-change"
+	// VerdictNothingCompared: a real apply finished clean but NOTHING was
+	// ever compared -- every spec-covered path had vanished, or no rule
+	// covered anything the walk reached. It is deliberately not
+	// "nothing-to-change": an unproven tree must not read as an already
+	// correct one (mirrors internal/scan's nothing-compared verdict).
+	VerdictNothingCompared = "nothing-compared"
 	// VerdictInterrupted: the context ended the run (v1 has no Stop button,
-	// but ctx can still arrive: app quit, timeout, OS). Writes may have
-	// completed; the report never claims how many remain.
+	// but ctx can still arrive: app quit, timeout, OS) -- or went done before
+	// the report was finalized, which outranks every other verdict. Writes
+	// may have completed; the report never claims how many remain.
 	VerdictInterrupted = "interrupted"
 )
 
@@ -226,13 +256,15 @@ type Report struct {
 	// Verdict is one of the Verdict* constants, or "" for a run refused
 	// before the tree was reached.
 	Verdict string `json:"verdict"`
-	// Warnings holds advisory lines the GUI must show in warning style: the
-	// probe-leftover warnings the run's transport recorded
-	// (run.Result.ProbeWarnings), which ride with EVERY verdict -- an
-	// interrupted run is exactly when a probe whose CREATE reply was lost
-	// leaves a directory behind, and the operator must still be told the path
-	// -- plus, when the preview's sample capture itself could not be set up,
-	// one line saying so. Empty when neither happened.
+	// Warnings holds advisory lines the GUI must show in warning style, on
+	// EVERY verdict: the probe-leftover warnings the run's transport recorded
+	// (run.Result.ProbeWarnings) -- an interrupted run is exactly when a probe
+	// whose CREATE reply was lost leaves a directory behind, and the operator
+	// must still be told the path -- then the run's own WARNING: lines written
+	// to the engine's error stream (the oversized-ACL advisory, the
+	// end-of-run walk/fix/readdir advisories), and finally, when the preview's
+	// sample capture itself could not be set up, one line saying so. Empty
+	// when none happened.
 	Warnings []string `json:"warnings,omitempty"`
 
 	// Problems carries up to the first maxProblemLines lines from the run's
@@ -273,6 +305,27 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 	if len(req.SpecYAML) > 0 {
 		sum := sha256.Sum256(req.SpecYAML)
 		specDigest = hex.EncodeToString(sum[:])
+	}
+	// Supplying both spec forms is an ambiguous request: refusing it here (a
+	// guard, before any transport exists) beats silently preferring one.
+	if req.Spec != nil && len(req.SpecYAML) > 0 {
+		gErr := &GuardError{
+			Reason: ErrBothSpecForms.Error(),
+			Plain:  "this request carries two specs at once; supply only one",
+			Err:    ErrBothSpecForms,
+		}
+		t := now()
+		return Report{
+			StartedAt:  t,
+			FinishedAt: t,
+			Mode:       req.Mode,
+			Root:       req.Root,
+			Server:     req.Server,
+			Export:     req.Export,
+			SpecSHA256: specDigest,
+			Complete:   false,
+			Incomplete: []string{"refused before any server contact: " + guardPlain(gErr)},
+		}, gErr
 	}
 	sp := req.Spec
 	if sp == nil {
@@ -321,11 +374,16 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 		}, gErr
 	}
 
-	// Both sinks are bounded so a huge or chatty run cannot grow the GUI's
-	// memory. Log holds only failures; ErrOut holds notes, warnings, and the
-	// run's refusal reasons.
+	// All sinks are bounded so a huge or chatty run cannot grow the GUI's
+	// memory. Log holds only failures; ErrOut's lines are split by prefix:
+	// ERROR: lines (refusal reasons -- a bad exclude pattern, a preflight
+	// refusal) feed Problems/Incomplete, WARNING: lines (the oversized-ACL
+	// advisory, the end-of-run walk/fix/readdir advisories) feed Warnings on
+	// EVERY verdict, and the NOTE:/plain chatter is dropped. The split keeps a
+	// warning flood from evicting the refusal lines the cap is sized for.
 	logSink := newLineSink(maxProblemLines)
 	errSink := newLineSink(64)
+	warnSink := newLineSink(maxWarnLines)
 
 	cfg := run.Config{
 		Root:              req.Root,
@@ -341,24 +399,31 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 		Workers:           req.Workers,
 		BatchSize:         defaultBatchSize,
 		Log:               logSink,
-		ErrOut:            errSink,
+		ErrOut:            newPrefixSink(errSink, warnSink),
 		Progress:          progress,
 		// TransportInstance is req.Transport (nil in production, where run
 		// builds and closes a userspace transport from the fields above).
 		TransportInstance: req.Transport,
 	}
+	// OneFilesystem on BOTH modes: Scan, Preview and Apply must share one
+	// filesystem scope, or the dry run promises a tree the write then skips
+	// (or meets) across a nested mount. Note: run does not expose which mount
+	// roots it skipped -- Prepass drops the foreign-FSID child silently -- so
+	// no "skipped nested mounts" line can ride into Report.Warnings; the skip
+	// itself is enforced, its listing is not (same shape as the CLI's
+	// --one-filesystem).
+	cfg.OneFilesystem = true
 	switch req.Mode {
 	case ModeApply:
-		// The CLI's apply-minus-dry-run shape, plus the two flags the GUI's
-		// apply contract requires: Compare so already-correct objects are
-		// skipped rather than rewritten (the only honest way "Candidates seen"
-		// can overstate), and OneFilesystem so nested mounts under the folder
-		// are skipped and listed, never repaired (design section 4). Validate
-		// stays false: this is the write run, not the check run.
+		// The CLI's apply-minus-dry-run shape, plus the flags the GUI's apply
+		// contract requires: Compare so already-correct objects are skipped
+		// rather than rewritten (the only honest way "Candidates seen" can
+		// overstate), and OneFilesystem (set above) so nested mounts under the
+		// folder are skipped, never repaired (design section 4). Validate stays
+		// false: this is the write run, not the check run.
 		cfg.Apply = true
 		cfg.DryRun = false
 		cfg.Compare = true
-		cfg.OneFilesystem = true
 		cfg.SetOwner = false
 	default:
 		// The CLI's dry run exactly: the engine's own defaulting
@@ -366,7 +431,6 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 		cfg.Apply = false
 		cfg.DryRun = true
 		cfg.Compare = false
-		cfg.OneFilesystem = false
 		cfg.SetOwner = false
 	}
 
@@ -379,12 +443,15 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 	var sample []string
 	var sampleWarning string
 	var previewSink *evidence.Sink
-	var previewDir string
 	var mem *memCapture
 	if req.Mode == ModePreview {
 		mem = newMemCapture()
-		dir, err := os.MkdirTemp("", "permissionreset-repair-preview-*")
+		dir, err := mkPreviewTempDir("", "permissionreset-repair-preview-*")
 		if err == nil {
+			// Register the cleanup the instant the directory exists: every
+			// step below can fail, and a scratch directory left behind by a
+			// preview that never started is a leak on the operator's disk.
+			defer func() { _ = os.RemoveAll(dir) }()
 			var sink *evidence.Sink
 			sink, err = evidence.Open(evidence.Options{
 				Dir:        dir,
@@ -394,7 +461,6 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 			if err == nil {
 				cfg.Evidence = sink
 				previewSink = sink
-				previewDir = dir
 			}
 		}
 		if err != nil {
@@ -413,12 +479,11 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 		// The preview wrote nothing, so the manifest may say complete whatever
 		// the walk did; the error is only "the scratch manifest file failed".
 		// Close drains the writer goroutine, so the capture is final when it
-		// returns. Then the scratch directory -- the manifest and nothing else,
-		// the shard lived in memory -- goes away; Run has no other exit path
-		// from here, so no leak window.
+		// returns. The scratch directory -- the manifest and nothing else, the
+		// shard lived in memory -- is removed by the defer registered when it
+		// was created, which also covers the Open-failure path.
 		_, _ = previewSink.Close(true)
-		sample = mem.wouldLines(maxSampleLines)
-		_ = os.RemoveAll(previewDir)
+		sample = mem.wouldLines()
 	}
 
 	// A cancel can land before run.Run ever records one: with the context done
@@ -429,7 +494,7 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 	// mirroring scan.
 	cancelled := ctx.Err() != nil || errors.Is(runErr, context.Canceled)
 
-	rep := buildReport(req, started, finished, res, logSink, errSink, runErr, cancelled)
+	rep := buildReport(req, started, finished, res, logSink, errSink, warnSink, runErr, cancelled)
 	rep.SpecSHA256 = specDigest
 	rep.Sample = sample
 	if sampleWarning != "" {
@@ -440,9 +505,11 @@ func Run(ctx context.Context, req Request, progress func(run.Progress), now func
 
 // buildReport turns one run's Result into the Report. cancelled says the run's
 // context was done when run.Run returned, whether or not the run itself
-// recorded the interruption; it forces "interrupted" for any run that did not
-// finish clean-and-applied.
-func buildReport(req Request, started, finished time.Time, res run.Result, logSink, errSink *lineSink, runErr error, cancelled bool) Report {
+// recorded the interruption; it outranks EVERY verdict: a clean apply result
+// whose context went done before the report was built is reported as
+// interrupted, because "cancelled" is the fact the operator knows and no
+// counter can prove the green reading past it.
+func buildReport(req Request, started, finished time.Time, res run.Result, logSink, errSink, warnSink *lineSink, runErr error, cancelled bool) Report {
 	unreadableDirs := int64(res.DirFixErrors + res.ReaddirErrors)
 	preview := req.Mode != ModeApply
 
@@ -509,10 +576,25 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		switch {
 		case res.Interrupted:
 			verdict = VerdictInterrupted
+		case runErr != nil && res.Stats.Enumerated == 0 && c.Written == 0:
+			// Refused before the walk: a bad exclude pattern or a refused
+			// preflight ends the run with the enumeration never started, so
+			// no object was reached and no write can have landed. Calling
+			// that partly-applied would claim a write progress the run
+			// provably never had.
+			verdict = VerdictRefused
+			complete = false
+			reasons = append(reasons, "refused before the walk: "+runErr.Error())
 		case !complete:
 			// Errors on an apply mean writes may have landed and work is
 			// unproven -- never a green claim.
 			verdict = VerdictPartlyApplied
+		case c.Written+c.AlreadyCorrect == 0:
+			// Nothing was ever compared: every spec-covered path had
+			// vanished (or the spec covered nothing the walk reached). This
+			// is NOT "already correct" -- not one object ever held the
+			// spec's ACL as far as this run can prove.
+			verdict = VerdictNothingCompared
 		case c.Written == 0:
 			verdict = VerdictNothingToChange
 		default:
@@ -521,13 +603,13 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 	}
 
 	// The cancel the run never recorded: the context went done during
-	// transport setup, preflight, or the identity stat, so Run returned
-	// context.Canceled with Interrupted false. Mirror scan's downgrade: any
-	// outcome short of a finished clean apply reports as interrupted. A
-	// completed, clean, written apply keeps VerdictApplied -- its work was
-	// done before the cancel landed, and calling it interrupted would claim
-	// uncertainty the counters disprove.
-	if cancelled && verdict != VerdictApplied && verdict != VerdictInterrupted {
+	// transport setup, preflight or the identity stat -- or after run.Run
+	// returned but before this report was built -- so the run reads clean
+	// while the operator already knows they stopped it. Cancellation
+	// outranks EVERY verdict, green included: the confirmed write counts are
+	// kept (the counters stand), but the verdict says interrupted, because a
+	// green word past a cancel is the one claim the timing can never prove.
+	if cancelled && verdict != VerdictInterrupted {
 		complete = false
 		verdict = VerdictInterrupted
 		reasons = append([]string{cancelSentence}, reasons...)
@@ -539,8 +621,9 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 	// processed -- an all-zero clean-looking nothing-to-change over a refused
 	// run would be the single most dangerous lie this report could tell (an
 	// operator who believed it would stop here). Downgrade: never a green
-	// verdict behind a run error.
-	if runErr != nil && complete && (verdict == VerdictApplied || verdict == VerdictNothingToChange || verdict == VerdictPreview) {
+	// verdict behind a run error. (A refusal that never reached the tree went
+	// to VerdictRefused above; a refusal after it lands here.)
+	if runErr != nil && complete && (verdict == VerdictApplied || verdict == VerdictNothingToChange || verdict == VerdictNothingCompared || verdict == VerdictPreview) {
 		complete = false
 		if !preview {
 			verdict = VerdictPartlyApplied
@@ -574,8 +657,16 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 		}
 	}
 
+	// Warnings ride EVERY verdict -- probe leftovers first, then the run's own
+	// WARNING: lines (the oversized-ACL advisory, the end-of-run walk/fix/
+	// readdir advisories). They name conditions the operator must see even on
+	// a green or interrupted run, so they are not tied to any one verdict.
 	var warnings []string
 	warnings = append(warnings, res.ProbeWarnings...)
+	if warnSink != nil {
+		warnLines, _ := warnSink.snapshot()
+		warnings = append(warnings, warnLines...)
+	}
 
 	return Report{
 		StartedAt:  started,
@@ -598,12 +689,20 @@ func buildReport(req Request, started, finished time.Time, res run.Result, logSi
 // engine's audit records land here via the evidence.Options.Create seam, and
 // wouldLines reads the WOULD records back. It exists so a preview -- a run
 // that must never write -- captures its Sample without creating audit files
-// the operator did not ask for. (The scratch directory evidence.Open insists
-// on holds only the manifest and is removed before Run returns.)
+// the operator did not ask for. (The scratch directory evidence.Open insists on
+// holds only the manifest and is removed before Run returns.)
+//
+// The capture is BOUNDED while it is written, not after: records arrive as
+// arbitrary Write fragments (the evidence writer flushes when it likes), so
+// lines are assembled here with a bounded carry, the first maxSampleLines WOULD
+// records are kept complete, every later WOULD record is counted and discarded,
+// and non-WOULD records are dropped on arrival. A preview over a 10-million-
+// object tree therefore holds ~20 lines of sample, not the tree's audit log.
 type memCapture struct {
-	mu   sync.Mutex
-	buf  bytes.Buffer
-	fail error // always nil: a capture that fails would make the ENGINE stop scheduling writes, so this type must never report a write error
+	mu      sync.Mutex
+	keep    []string
+	dropped int
+	carry   []byte
 }
 
 type memFile struct {
@@ -612,10 +711,11 @@ type memFile struct {
 
 func (m *memCapture) create(string) (evidence.File, error) { return &memFile{c: m}, nil }
 
+// Write never reports an error: a capture that failed would make the ENGINE
+// stop scheduling writes, so this type must never look like a failing file.
 func (f *memFile) Write(p []byte) (int, error) {
-	f.c.mu.Lock()
-	defer f.c.mu.Unlock()
-	return f.c.buf.Write(p)
+	f.c.record(p)
+	return len(p), nil
 }
 
 func (f *memFile) Sync() error  { return nil }
@@ -623,22 +723,104 @@ func (f *memFile) Close() error { return nil }
 
 func newMemCapture() *memCapture { return &memCapture{} }
 
-// wouldLines returns the first max complete audit records carrying the
-// engine's WOULD prefix, oldest first. Called after the sink's Close, so the
-// writer goroutine is finished and the buffer is final.
-func (m *memCapture) wouldLines(max int) []string {
+func (m *memCapture) record(p []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []string
-	for _, line := range strings.Split(m.buf.String(), "\n") {
-		if len(out) == max {
+	data := append(m.carry, p...)
+	for {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
 			break
 		}
-		if strings.HasPrefix(line, wouldPrefix) {
-			out = append(out, line)
+		line := string(data[:i])
+		data = data[i+1:]
+		if !strings.HasPrefix(line, wouldPrefix) {
+			continue // not sample material: drop it now, keep nothing
+		}
+		if len(m.keep) < maxSampleLines {
+			m.keep = append(m.keep, line)
+		} else {
+			m.dropped++
 		}
 	}
-	return out
+	if len(data) > maxCarry {
+		// A runaway unterminated record: keep the tail, count the loss, so
+		// the carry cannot grow with the tree.
+		m.dropped++
+		data = data[len(data)-maxCarry:]
+	}
+	m.carry = data
+}
+
+// wouldLines returns the kept WOULD records, oldest first -- at most
+// maxSampleLines of them. Called after the sink's Close, so the writer
+// goroutine is finished and the capture is final.
+func (m *memCapture) wouldLines() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.keep...)
+}
+
+// droppedCount reports how many WOULD records past the cap were seen and
+// discarded (tests pin that bounding kept counting).
+func (m *memCapture) droppedCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.dropped
+}
+
+// prefixSink assembles complete lines (the run's io.Writer gives no line
+// guarantees) and routes each by its trimmed prefix: "ERROR:" to the error
+// sink, "WARNING:" to the warnings sink, everything else (NOTE: lines and
+// plain chatter that names no failure and no advisory) is dropped. Both sinks
+// are bounded lineSinks, so neither class can evict the other's cap.
+type prefixSink struct {
+	mu    sync.Mutex
+	errW  *lineSink
+	warnW *lineSink
+	carry []byte
+}
+
+func newPrefixSink(errW, warnW *lineSink) *prefixSink { return &prefixSink{errW: errW, warnW: warnW} }
+
+func (s *prefixSink) Write(p []byte) (int, error) {
+	n := len(p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data := append(s.carry, p...)
+	for {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			break
+		}
+		s.route(string(data[:i]))
+		data = data[i+1:]
+	}
+	if len(data) > maxCarry {
+		data = data[len(data)-maxCarry:]
+	}
+	s.carry = data
+	return n, nil
+}
+
+func (s *prefixSink) route(line string) {
+	t := strings.TrimSpace(line)
+	switch {
+	case t == "":
+	case strings.HasPrefix(t, "ERROR:"):
+		_, _ = s.errW.Write([]byte(t + "\n"))
+	case strings.HasPrefix(t, "WARNING:"):
+		_, _ = s.warnW.Write([]byte(t + "\n"))
+	}
+}
+
+// snapshot returns the ERROR: and WARNING: lines routed so far.
+func (s *prefixSink) snapshot() (errs, warns []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, _ := s.errW.snapshot()
+	w, _ := s.warnW.snapshot()
+	return e, w
 }
 
 // lineSink is an io.Writer that keeps at most max complete lines and drops the

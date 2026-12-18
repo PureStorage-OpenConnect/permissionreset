@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/fsync"
 )
@@ -59,8 +60,23 @@ func LoadReport(dir string) (Report, bool, error) {
 	return r, true, nil
 }
 
-// writeAtomic mirrors scan's durable-save idiom with one change: the file is
-// created 0600 because this report describes a write.
+// renameFile is the seam over os.Rename (tests inject a failing first
+// attempt). renameAttempts/renameBackoff bound the replace retry: on Windows a
+// concurrent reader holding last-apply.json open can block the atomic replace
+// for a moment, and one refused rename would otherwise throw away a report the
+// apply just earned. The retry is short and few -- a transient share-violation
+// clears; anything past it is a real problem the caller must see.
+var (
+	renameFile     = os.Rename
+	renameAttempts = 4
+	renameBackoff  = 50 * time.Millisecond
+)
+
+// writeAtomic mirrors scan's durable-save idiom with two changes: the file is
+// created 0600 because this report describes a write, and the replace retries
+// (see renameAttempts). If the replace still fails, the new report is kept
+// beside the target as path+".new" so the run's record survives for the
+// operator, and the error says where it is.
 func writeAtomic(path string, data []byte) error {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -85,9 +101,30 @@ func writeAtomic(path string, data []byte) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	if err := replaceReport(tmp, path); err != nil {
 		return err
 	}
 	return fsync.SyncDir(filepath.Dir(path))
+}
+
+// replaceReport renames tmp over path with a short bounded retry, and on final
+// failure parks the new report at path+".new" rather than deleting it: the
+// write this report describes happened, and losing its record is a worse
+// outcome than an untidy directory.
+func replaceReport(tmp, path string) error {
+	var err error
+	for i := 0; i < renameAttempts; i++ {
+		if i > 0 {
+			time.Sleep(time.Duration(i) * renameBackoff)
+		}
+		if err = renameFile(tmp, path); err == nil {
+			return nil
+		}
+	}
+	keep := path + ".new"
+	if keepErr := renameFile(tmp, keep); keepErr != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("repair: replace %s: %w (and the copy to %s failed: %v)", path, err, keep, keepErr)
+	}
+	return fmt.Errorf("repair: could not replace %s after %d attempts (a reader may hold it open); the new report is kept at %s", path, renameAttempts, keep)
 }

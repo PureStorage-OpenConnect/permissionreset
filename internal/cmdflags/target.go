@@ -54,6 +54,14 @@ func TargetForUserspace(target, export string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrTargetNotAbsolute, target)
 	}
 	clean := path.Clean(target)
+	// An EMPTY export is "/" to the transport: nfs41.normalizeConfig defaults
+	// it there, so the guard must read it the same way or target "/" with an
+	// unset --export walks the whole server while this function believes the
+	// export names something else. (path.Clean("") is ".", which would never
+	// match "/" -- the whole-server refusal would silently not fire.)
+	if export == "" {
+		export = "/"
+	}
 	if clean == "/" && path.Clean(export) == "/" {
 		return "", ErrServerRootExport
 	}

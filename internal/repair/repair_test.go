@@ -41,7 +41,8 @@ const aclSpec = "protocol: nfsv4\ndefault:\n  acl:\n    - \"A::EVERYONE@:rxtncy\
 // internal/run's progress-test fakes) with two additions this package needs:
 // it STORES the ACL a write applies (so a second apply with Compare sees the
 // tree the first one left behind and skips it), and it RECORDS every mutating
-// call by name (so the preview test can pin that none happen). A subdir path
+// call as "op path" (so the preview test can pin that none happen, and a
+// counting test can prove which objects were written). A subdir path
 // present in denied fails its ReadDir with permission denied forever -- even
 // after the prepass chmod "fixes" it -- which is how these tests model an
 // unreadable subtree offline. onRead, if set, fires with the running read
@@ -110,7 +111,7 @@ func (f *fake) noteWrite(op, path string, acl []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes++
-	f.ops = append(f.ops, op)
+	f.ops = append(f.ops, op+" "+path)
 	if acl != nil {
 		if f.acls == nil {
 			f.acls = map[string][]byte{}
@@ -467,6 +468,8 @@ func TestGuardRefusalsNeverTouchTransport(t *testing.T) {
 		{"empty root", Request{Root: "", Export: "/data", Spec: mustSpec(t)}, ErrEmptyRoot, "choose the folder to repair"},
 		{"relative root", Request{Root: "data/sub", Export: "/data", Spec: mustSpec(t)}, ErrRootNotAbsolute, ""},
 		{"whole server even with checkbox", Request{Root: "/", Export: "/", WholeExport: true, Spec: mustSpec(t)}, ErrWholeServerRoot, ""},
+		{"whole server, empty export", Request{Root: "/", Export: "", Spec: mustSpec(t)}, ErrWholeServerRoot, ""},
+		{"whole server, empty export, confirmed", Request{Root: "/", Export: "", WholeExport: true, Spec: mustSpec(t)}, ErrWholeServerRoot, ""},
 		{"whole export unconfirmed", Request{Root: "/root", Export: "/root", Spec: mustSpec(t)}, ErrWholeExportUnconfirmed, "repairing the whole export needs its own confirmation"},
 		{"mode rule", Request{Root: "/root", Spec: mustParseSpec(t, "protocol: posix\ndefault: {}\nrules:\n  - match:\n      type: file\n    mode: \"0644\"\n")}, ErrSpecNotACL, ""},
 		{"owner rule", Request{Root: "/root", Spec: mustParseSpec(t, "protocol: posix\ndefault: {}\nrules:\n  - match:\n      type: file\n    owner: \"root\"\n")}, ErrSpecNotACL, ""},
@@ -476,7 +479,11 @@ func TestGuardRefusalsNeverTouchTransport(t *testing.T) {
 	}
 	for _, c := range cases {
 		tr := buildTree(treeOpts{dirs: 2, files: 3})
-		rep, err := Run(context.Background(), c.req, nil, fixedClock(t))
+		// Inject the recording transport: without it the zero-call assertions
+		// below inspect a fake nothing ever saw, and the test passes vacuously.
+		req := c.req
+		req.Transport = tr
+		rep, err := Run(context.Background(), req, nil, fixedClock(t))
 		var ge *GuardError
 		if !errors.As(err, &ge) {
 			t.Errorf("%s: error = %v, want a *GuardError", c.name, err)
@@ -527,7 +534,9 @@ func TestWholeExportConfirmationLiftsGuard(t *testing.T) {
 
 // TestBadExcludePassesThroughRun: an invalid exclude pattern is NOT a guard --
 // the engine refuses with its own words, and the refusal surfaces in Problems
-// and Incomplete like scan's. The apply verdict must not read green.
+// and Incomplete like scan's. The run never reached the tree, so the apply
+// verdict is the new "refused" state -- never partly-applied, which would
+// claim a write progress that was impossible.
 func TestBadExcludePassesThroughRun(t *testing.T) {
 	rep, err := Run(context.Background(), Request{
 		Root: "/root", Spec: mustSpec(t), Mode: ModeApply,
@@ -541,8 +550,20 @@ func TestBadExcludePassesThroughRun(t *testing.T) {
 	if rep.Verdict == VerdictApplied || rep.Verdict == VerdictNothingToChange {
 		t.Errorf("green verdict %q behind a refused run", rep.Verdict)
 	}
-	if rep.Verdict != VerdictPartlyApplied {
-		t.Errorf("Verdict = %q, want %q", rep.Verdict, VerdictPartlyApplied)
+	if rep.Verdict != VerdictRefused {
+		t.Errorf("Verdict = %q, want %q", rep.Verdict, VerdictRefused)
+	}
+	if rep.Counts.Written != 0 {
+		t.Errorf("Written = %d on a refused run, want 0", rep.Counts.Written)
+	}
+	var saidRefused bool
+	for _, r := range rep.Incomplete {
+		if strings.Contains(r, "refused before the walk") {
+			saidRefused = true
+		}
+	}
+	if !saidRefused {
+		t.Errorf("Incomplete does not name the pre-walk refusal: %v", rep.Incomplete)
 	}
 	var inReasons, inProblems bool
 	for _, r := range rep.Incomplete {
@@ -627,7 +648,7 @@ func TestProbeWarningsRideEveryVerdict(t *testing.T) {
 	for _, c := range cases {
 		res := c.res
 		res.ProbeWarnings = []string{warn}
-		r := buildReport(c.req, now(), now(), res, newLineSink(8), newLineSink(8), c.runErr, c.cancelled)
+		r := buildReport(c.req, now(), now(), res, newLineSink(8), newLineSink(8), newLineSink(8), c.runErr, c.cancelled)
 		if r.Verdict != c.verdict {
 			t.Errorf("%s: verdict = %q, want %q", c.name, r.Verdict, c.verdict)
 		}
@@ -805,5 +826,347 @@ func TestReportCarriesSpecSHA256(t *testing.T) {
 	}
 	if noBytes.SpecSHA256 != "" {
 		t.Errorf("a *Spec run (no bytes) reported SpecSHA256 = %q, want empty", noBytes.SpecSHA256)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Review-regression tests (Apply-backend review items 2, 8, 9, 10, 11, 12,
+// 16, 17, 18, 19).
+// ---------------------------------------------------------------------------
+
+// TestRunRejectsBothSpecForms (review item 12): Spec AND SpecYAML is an
+// ambiguous request; Run refuses it as a guard error before any transport use.
+func TestRunRejectsBothSpecForms(t *testing.T) {
+	tr := buildTree(treeOpts{dirs: 2, files: 3})
+	rep, err := Run(context.Background(), Request{
+		Root: "/root", Spec: mustSpec(t), SpecYAML: []byte(aclSpec),
+		Mode: ModePreview, Transport: tr,
+	}, nil, fixedClock(t))
+	var ge *GuardError
+	if !errors.As(err, &ge) || !errors.Is(err, ErrBothSpecForms) {
+		t.Fatalf("Run with both spec forms = %v, want a *GuardError wrapping ErrBothSpecForms", err)
+	}
+	if rep.Complete || rep.Verdict != "" {
+		t.Errorf("both-forms refusal report: verdict=%q complete=%v, want the empty verdict and incomplete", rep.Verdict, rep.Complete)
+	}
+	if len(rep.Incomplete) == 0 || !strings.Contains(rep.Incomplete[0], "two specs at once") {
+		t.Errorf("Incomplete does not name the two-specs refusal: %v", rep.Incomplete)
+	}
+	if ops := tr.mutating(); len(ops) != 0 || tr.readCount() != 0 {
+		t.Errorf("both-forms refusal touched the transport: ops=%v reads=%d", ops, tr.readCount())
+	}
+}
+
+// TestCancelledOutranksEveryGreenVerdict (review item 9): a cancel that lands
+// after the engine returned a clean result must downgrade the verdict to
+// interrupted -- applied, nothing-to-change AND a complete preview alike --
+// while keeping the counters the run confirmed.
+func TestCancelledOutranksEveryGreenVerdict(t *testing.T) {
+	now := time.Now
+	const cancelSentence = "stopped before finishing; some changes may already be written; scan again"
+
+	// A clean, written apply whose context went done before finalization.
+	res := run.Result{Stats: stats.Snapshot{Enumerated: 6, Applied: 4}}
+	rep := buildReport(Request{Mode: ModeApply}, now(), now(), res, newLineSink(8), newLineSink(8), newLineSink(8), nil, true)
+	if rep.Verdict != VerdictInterrupted || rep.Complete {
+		t.Errorf("clean written apply past a cancel: verdict=%q complete=%v, want %q/false", rep.Verdict, rep.Complete, VerdictInterrupted)
+	}
+	if rep.Counts.Written != 4 {
+		t.Errorf("Written = %d, want the confirmed 4 kept -- only the verdict downgrades", rep.Counts.Written)
+	}
+	if len(rep.Incomplete) == 0 || rep.Incomplete[0] != cancelSentence {
+		t.Errorf("Incomplete must lead with the honest cancel sentence, got %v", rep.Incomplete)
+	}
+
+	// A Compare-skipped clean apply is no greener past a cancel.
+	rep = buildReport(Request{Mode: ModeApply}, now(), now(), run.Result{Stats: stats.Snapshot{Enumerated: 6, Skipped: 6}}, newLineSink(8), newLineSink(8), newLineSink(8), nil, true)
+	if rep.Verdict != VerdictInterrupted {
+		t.Errorf("nothing-to-change verdict past a cancel = %q, want %q", rep.Verdict, VerdictInterrupted)
+	}
+
+	// A complete preview loses its green too (no id should ever be minted from
+	// it -- apply.go re-checks ctx, and the report itself says interrupted).
+	rep = buildReport(Request{Mode: ModePreview}, now(), now(), run.Result{Stats: stats.Snapshot{Enumerated: 6, Applied: 4}}, newLineSink(8), newLineSink(8), newLineSink(8), nil, true)
+	if rep.Verdict != VerdictInterrupted || rep.Complete {
+		t.Errorf("clean preview past a cancel: verdict=%q complete=%v, want %q/false", rep.Verdict, rep.Complete, VerdictInterrupted)
+	}
+}
+
+// TestApplyCountsDirectoryFixWhenReaddirStillFails (review item 10): the
+// pre-pass fixes a directory by RUNNING the real spec apply on it, then retries
+// the readdir; when the retry still fails, the entry used to vanish without
+// ever being emitted, and the write that had already landed was never counted.
+// The entry must go out anyway so the fix counts exactly once -- and the run
+// still reports the unreadable directory honestly.
+func TestApplyCountsDirectoryFixWhenReaddirStillFails(t *testing.T) {
+	tr := buildTree(treeOpts{dirs: 1, files: 1, deniedDir: "/root/d0000"})
+	rep, err := Run(context.Background(), Request{
+		Root: "/root", Spec: mustSpec(t), Mode: ModeApply, Transport: tr, Workers: 1,
+	}, nil, fixedClock(t))
+	if err == nil {
+		t.Fatal("apply with an unreadable directory = nil error, want a run failure")
+	}
+	// The fix wrote d0000's ACL exactly once (the worker must not rewrite it),
+	// and root's apply wrote once more.
+	ops := tr.mutating()
+	fixed, root := 0, 0
+	for _, op := range ops {
+		switch op {
+		case "SetACL /root/d0000":
+			fixed++
+		case "SetACL /root":
+			root++
+		}
+	}
+	if fixed != 1 {
+		t.Errorf("SetACL /root/d0000 called %d times, want exactly 1 (the fix wrote; the worker must not reprocess), ops=%v", fixed, ops)
+	}
+	if root != 1 {
+		t.Errorf("SetACL /root called %d times, want exactly 1, ops=%v", root, ops)
+	}
+	if rep.Counts.Written != 2 {
+		t.Errorf("Written = %d, want 2: the successful directory fix must ride in Written exactly once even though its readdir failed AFTER the write landed", rep.Counts.Written)
+	}
+	if rep.Counts.Enumerated != 2 {
+		t.Errorf("Enumerated = %d, want 2 (root and the fixed directory)", rep.Counts.Enumerated)
+	}
+	// Honest about the failure: the subtree was still unreachable.
+	if rep.Complete {
+		t.Errorf("Complete = true despite the unreadable directory: %v", rep.Incomplete)
+	}
+	if rep.Counts.UnreadableDirs < 1 {
+		t.Errorf("UnreadableDirs = %d, want >= 1", rep.Counts.UnreadableDirs)
+	}
+	if rep.Verdict != VerdictPartlyApplied {
+		t.Errorf("Verdict = %q, want %q", rep.Verdict, VerdictPartlyApplied)
+	}
+}
+
+// TestApplyNothingComparedIsItsOwnState (review item 11): an apply that
+// reached the tree but compared NOTHING (every spec-covered object had
+// vanished / no rule covered anything) must say its own state, not read as
+// the already-correct nothing-to-change claim.
+func TestApplyNothingComparedIsItsOwnState(t *testing.T) {
+	noopSpec := "protocol: nfsv4\ndefault: {}\nrules:\n  - match:\n      type: file\n      pattern: \"nomatch-zqx*\"\n    acl:\n      - \"A::EVERYONE@:rxtncy\"\n"
+	tr := buildTree(treeOpts{dirs: 2, files: 3})
+	rep, err := Run(context.Background(), Request{
+		Root: "/root", SpecYAML: []byte(noopSpec), Mode: ModeApply, Transport: tr, Workers: 2,
+	}, nil, fixedClock(t))
+	if err != nil {
+		t.Fatalf("a zero-comparison apply is not a failure: %v (reasons=%v)", err, rep.Incomplete)
+	}
+	if rep.Verdict != VerdictNothingCompared {
+		t.Errorf("Verdict = %q, want %q (an unproven tree must not read as already correct)", rep.Verdict, VerdictNothingCompared)
+	}
+	if rep.Counts.Written != 0 || rep.Counts.AlreadyCorrect != 0 {
+		t.Errorf("Written/AlreadyCorrect = %d/%d, want 0/0", rep.Counts.Written, rep.Counts.AlreadyCorrect)
+	}
+	if rep.Counts.Enumerated == 0 {
+		t.Error("the tree was walked (Enumerated should count it) even though nothing compared")
+	}
+	if !rep.Complete {
+		t.Errorf("Complete = false on a full walk that just had nothing to check: %v", rep.Incomplete)
+	}
+}
+
+// nestedMountTree: a child directory on a different filesystem (FSID 9 against
+// the root's 7) with content that would count if it were ever descended.
+func nestedMountTree() *fake {
+	return &fake{
+		root: "/root",
+		dirs: map[string][]transport.Dirent{
+			"/root": {{Name: "mnt", Ref: transport.Ref{Path: "/root/mnt"},
+				IsDir: true, AttrsKnown: true, Mode: 0o755, FSID: 9}},
+			"/root/mnt": {{Name: "f0", Ref: transport.Ref{Path: "/root/mnt/f0"},
+				AttrsKnown: true, Mode: 0o644, FSID: 9}},
+		},
+		attrs: map[string]transport.Attr{
+			"/root": {Mode: 0o755, IsDir: true, Kind: transport.KindDirectory, FSID: 7},
+		},
+	}
+}
+
+// TestPreviewSharesTheAppliesFilesystemScope (review item 8): the preview runs
+// with OneFilesystem like Scan and Apply, so a nested mount under the folder is
+// out of the dry run's view exactly as it is out of the write's.
+func TestPreviewSharesTheAppliesFilesystemScope(t *testing.T) {
+	f := nestedMountTree()
+	rep, err := Run(context.Background(), Request{
+		Root: "/root", Spec: mustSpec(t), Mode: ModePreview, Transport: f, Workers: 1,
+	}, nil, fixedClock(t))
+	if err != nil {
+		t.Fatalf("preview over a one-filesystem tree: %v (reasons=%v)", err, rep.Incomplete)
+	}
+	if !rep.Complete {
+		t.Errorf("Complete = false: %v", rep.Incomplete)
+	}
+	if rep.Counts.Enumerated != 1 || rep.Counts.Candidates != 1 {
+		t.Errorf("Enumerated/Candidates = %d/%d, want 1/1 -- the foreign-FSID child and its files are outside the run's scope", rep.Counts.Enumerated, rep.Counts.Candidates)
+	}
+	if ops := f.mutating(); len(ops) != 0 {
+		t.Errorf("preview mutated: %v", ops)
+	}
+}
+
+// bigACLSpec: an ACL-only nfsv4 spec whose default ACL carries n ACEs -- past
+// the 128-ACE FlashArray advisory line, the engine answers a dry run with one
+// WARNING per oversized rule. The first ACE keeps traverse (EVERYONE@ rxtncy)
+// so the pre-walk traverse-lockout guard lets the run reach the warning.
+func bigACLSpec(n int) string {
+	var b strings.Builder
+	b.WriteString("protocol: nfsv4\ndefault:\n  acl:\n    - \"A::EVERYONE@:rxtncy\"\n")
+	for i := 1; i < n; i++ {
+		fmt.Fprintf(&b, "    - \"A::%d:rxtncy\"\n", 20000+i)
+	}
+	b.WriteString("rules:\n")
+	return b.String()
+}
+
+func containsLine(hay []string, needle string) bool {
+	for _, h := range hay {
+		if strings.Contains(h, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPrefixSinkSplitsByPrefix (review item 19): the ErrOut router assembles
+// lines across Write boundaries and gives ERROR: and WARNING: their OWN bounded
+// sinks (a warning flood can no longer evict the refusal lines, and vice
+// versa); NOTE/other chatter is dropped.
+func TestPrefixSinkSplitsByPrefix(t *testing.T) {
+	errS, warnS := newLineSink(8), newLineSink(8)
+	s := newPrefixSink(errS, warnS)
+	fmt.Fprint(s, "NOTE: audit bypass proven (dropped)\nWARNING: advis") // line split mid-Write
+	fmt.Fprint(s, "ory line\nERROR: refusal one\n  ERROR: indented refusal\n")
+	errs, warns := s.snapshot()
+	if len(errs) != 2 || errs[0] != "ERROR: refusal one" || errs[1] != "ERROR: indented refusal" {
+		t.Errorf("error sink = %q, want the two trimmed ERROR lines", errs)
+	}
+	if len(warns) != 1 || warns[0] != "WARNING: advisory line" {
+		t.Errorf("warning sink = %q, want the reassembled split WARNING line", warns)
+	}
+}
+
+// TestEngineWarningsRideEveryVerdict (review item 19): engine WARNING lines
+// reach Report.Warnings on EVERY verdict, not just alongside probe warnings --
+// green applies included, which is where they used to vanish.
+func TestEngineWarningsRideEveryVerdict(t *testing.T) {
+	now := time.Now
+	warn := "WARNING: 1 directory fix errors - subtrees under unfixed directories were not walked"
+	cases := []struct {
+		name    string
+		req     Request
+		res     run.Result
+		runErr  error
+		verdict string
+	}{
+		{"applied (green)", Request{Mode: ModeApply}, run.Result{Stats: stats.Snapshot{Enumerated: 4, Applied: 4}}, nil, VerdictApplied},
+		{"preview (green)", Request{Mode: ModePreview}, run.Result{Stats: stats.Snapshot{Enumerated: 4}}, nil, VerdictPreview},
+		{"interrupted", Request{Mode: ModeApply}, run.Result{Interrupted: true}, nil, VerdictInterrupted},
+		{"partly", Request{Mode: ModeApply}, run.Result{ReaddirErrors: 1}, nil, VerdictPartlyApplied},
+		{"refused", Request{Mode: ModeApply}, run.Result{}, errors.New("exclude pattern refused"), VerdictRefused},
+	}
+	for _, c := range cases {
+		warnSink := newLineSink(8)
+		fmt.Fprintln(warnSink, warn)
+		r := buildReport(c.req, now(), now(), c.res, newLineSink(8), newLineSink(8), warnSink, c.runErr, false)
+		if r.Verdict != c.verdict {
+			t.Errorf("%s: verdict = %q, want %q", c.name, r.Verdict, c.verdict)
+		}
+		if !containsLine(r.Warnings, warn) {
+			t.Errorf("%s: Warnings = %v, want the engine WARNING line", c.name, r.Warnings)
+		}
+	}
+}
+
+// TestPreviewCarriesEngineOversizeWarning (review item 19, end to end): the
+// oversized-ACL advisory the dry-run engine writes to ErrOut lands in
+// Report.Warnings of an otherwise clean, complete preview.
+func TestPreviewCarriesEngineOversizeWarning(t *testing.T) {
+	tr := buildTree(treeOpts{dirs: 1, files: 1})
+	rep, err := Run(context.Background(), Request{
+		Root: "/root", SpecYAML: []byte(bigACLSpec(129)), Mode: ModePreview, Transport: tr, Workers: 1,
+	}, nil, fixedClock(t))
+	if err != nil {
+		t.Fatalf("preview: %v (reasons=%v)", err, rep.Incomplete)
+	}
+	if !rep.Complete {
+		t.Errorf("Complete = false: %v", rep.Incomplete)
+	}
+	if !containsLine(rep.Warnings, "more than 128") {
+		t.Errorf("Warnings = %v, want the oversized-ACL advisory from the engine", rep.Warnings)
+	}
+}
+
+// TestMemCaptureStaysBoundedWhileWriting (review item 17): the preview's
+// in-memory audit capture keeps the first maxSampleLines WOULD records and
+// counts (never stores) the rest, assembling records split across arbitrary
+// Write fragments.
+func TestMemCaptureStaysBoundedWhileWriting(t *testing.T) {
+	m := newMemCapture()
+	f, err := m.create("shard0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload strings.Builder
+	for i := 0; i < 25; i++ {
+		fmt.Fprintf(&payload, "WOULD: setxattr nfs4_acl /root/f%03d (would change)\n", i)
+	}
+	for i := 0; i < 6; i++ {
+		fmt.Fprintf(&payload, "EXCLUDE: /root/e%03d\n", i)
+	}
+	data := []byte(payload.String())
+	for off := 0; off < len(data); off += 7 { // fragment the stream hard
+		end := off + 7
+		if end > len(data) {
+			end = len(data)
+		}
+		if n, werr := f.Write(data[off:end]); werr != nil || n != end-off {
+			t.Fatalf("Write(%d bytes) = (%d, %v)", end-off, n, werr)
+		}
+	}
+	lines := m.wouldLines()
+	if len(lines) != maxSampleLines {
+		t.Fatalf("kept %d sample lines, want the cap %d", len(lines), maxSampleLines)
+	}
+	if lines[0] != "WOULD: setxattr nfs4_acl /root/f000 (would change)" {
+		t.Errorf("first kept line = %q, want the oldest record", lines[0])
+	}
+	if got := m.droppedCount(); got != 25-maxSampleLines {
+		t.Errorf("dropped = %d, want %d -- past-the-cap records must be counted, not silently lost", got, 25-maxSampleLines)
+	}
+}
+
+// TestPreviewScratchRemovedWhenOpenFails (review item 18): the MkdirTemp
+// directory must be cleaned up even when the very NEXT step (evidence.Open)
+// fails -- cleanup is registered the moment the directory exists.
+func TestPreviewScratchRemovedWhenOpenFails(t *testing.T) {
+	orig := mkPreviewTempDir
+	scratch := filepath.Join(t.TempDir(), "scratch")
+	if err := os.Mkdir(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// evidence.Open refuses a non-empty directory: a deterministic failure of
+	// the step that runs right after MkdirTemp.
+	if err := os.WriteFile(filepath.Join(scratch, "planted"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mkPreviewTempDir = func(string, string) (string, error) { return scratch, nil }
+	t.Cleanup(func() { mkPreviewTempDir = orig })
+
+	tr := buildTree(treeOpts{dirs: 1, files: 1})
+	rep, err := Run(context.Background(), Request{
+		Root: "/root", Spec: mustSpec(t), Mode: ModePreview, Transport: tr, Workers: 1,
+	}, nil, fixedClock(t))
+	if err != nil {
+		t.Fatalf("a preview without its sample still previews: %v", err)
+	}
+	if !containsLine(rep.Warnings, "preview sample capture unavailable") {
+		t.Errorf("Warnings = %v, want the capture-unavailable sentence", rep.Warnings)
+	}
+	if _, statErr := os.Stat(scratch); !os.IsNotExist(statErr) {
+		t.Errorf("preview scratch %s survived a failed evidence.Open (stat = %v): its removal must be registered when it is created, not only on the success path", scratch, statErr)
 	}
 }
