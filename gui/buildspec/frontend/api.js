@@ -1,9 +1,25 @@
 // api.js — thin adapter over window.go.main.App.* (Wails v2 bindings).
-// When window.go is absent (plain-browser preview) or ?mock=1 is present,
-// falls back to an in-memory mock so the page renders and every scenario
-// (idle / captured / captured-with-sacl / sacl-plan / err-mount /
-// err-reversed / err-non-replayable) is
-// reachable for visual review without a Go backend.
+//
+// Three transports, chosen once at load (docs/design-gui-linear-flow.md
+// section 11: "production must fail visibly without the Go bindings"):
+//   - window.go present and ?mock=1 absent -> the real Wails bindings.
+//   - ?mock=1 present                      -> the in-memory mock below, for
+//     driving the page visually with no backend. The mock is DEV-ONLY and is
+//     reached only behind that explicit flag.
+//   - window.go absent and no ?mock=1      -> every call rejects with
+//     BACKEND_MISSING. No silent mock: a packaged app whose bindings failed to
+//     load must say so, not pretend.
+//
+// Request/response field names mirror the Go structs exactly (build.go,
+// scan.go, apply.go): BuildSpec(BuildRequest{folder,file,probeDir}) ->
+// BuildResult{yaml,...,daclOnly,refusal}; StartScan(ScanRequest{specYaml,root,
+// excludes,wholeExport}) -> {id}; PreviewApply(PreviewRequest{wholeExport}) ->
+// {id}; StartApply(ApplyRequest{previewId,ackRecovery,ackCanary,ackWholeExport})
+// -> {id}; LastApply() -> {found,historical,report}. Events: scan:progress /
+// scan:done, apply:preview-progress / apply:preview-done (PreviewDone:
+// {id,previewId,report,differedAtLastScan,error}), apply:progress / apply:done
+// (ApplyDone: {id,report,error,saveError}), app:close-blocked, session:lost,
+// busy.
 
 const params = new URLSearchParams(location.search);
 const forceMock = params.get('mock') === '1';
@@ -13,6 +29,11 @@ let sessionLostHandlers = [];
 let busyHandlers = [];
 let scanProgressHandlers = [];
 let scanDoneHandlers = [];
+let applyPreviewProgressHandlers = [];
+let applyPreviewDoneHandlers = [];
+let applyProgressHandlers = [];
+let applyDoneHandlers = [];
+let closeBlockedHandlers = [];
 
 function fireSessionLost(reason) {
   for (const cb of sessionLostHandlers) cb(reason);
@@ -26,6 +47,21 @@ function fireScanProgress(p) {
 function fireScanDone(d) {
   for (const cb of scanDoneHandlers) cb(d);
 }
+function fireApplyPreviewProgress(p) {
+  for (const cb of applyPreviewProgressHandlers) cb(p);
+}
+function fireApplyPreviewDone(d) {
+  for (const cb of applyPreviewDoneHandlers) cb(d);
+}
+function fireApplyProgress(p) {
+  for (const cb of applyProgressHandlers) cb(p);
+}
+function fireApplyDone(d) {
+  for (const cb of applyDoneHandlers) cb(d);
+}
+function fireCloseBlocked(reason) {
+  for (const cb of closeBlockedHandlers) cb(reason);
+}
 
 // ---------------------------------------------------------------------
 // Real (Wails) transport
@@ -38,6 +74,11 @@ function realApi() {
     window.runtime.EventsOn('busy', (phase) => fireBusy(phase));
     window.runtime.EventsOn('scan:progress', (p) => fireScanProgress(p));
     window.runtime.EventsOn('scan:done', (d) => fireScanDone(d));
+    window.runtime.EventsOn('apply:preview-progress', (p) => fireApplyPreviewProgress(p));
+    window.runtime.EventsOn('apply:preview-done', (d) => fireApplyPreviewDone(d));
+    window.runtime.EventsOn('apply:progress', (p) => fireApplyProgress(p));
+    window.runtime.EventsOn('apply:done', (d) => fireApplyDone(d));
+    window.runtime.EventsOn('app:close-blocked', (r) => fireCloseBlocked(r));
   }
   return {
     capabilities: () => App.Capabilities(),
@@ -46,14 +87,18 @@ function realApi() {
     listDir: (path, limit) => App.ListDir(path, limit),
     capture: (dir, file, withDacl, acceptUnproven) => App.Capture(dir, file, !!withDacl, !!acceptUnproven),
     verify: (scratch, dir, file, withDacl) => App.Verify(scratch, dir, file, !!withDacl),
+    buildSpec: (req) => App.BuildSpec(req), // BuildRequest{folder,file,probeDir}
     saveSpec: (yaml, suggestedName) => App.SaveSpec(yaml, suggestedName),
     saclPlan: () => App.SaclPlan(),
     savePlan: (json, suggestedName) => App.SavePlan(json, suggestedName),
     chooseScratch: () => App.ChooseScratch(),
     chooseSpec: () => App.ChooseSpec(),
-    startScan: (req) => App.StartScan(req),
+    startScan: (req) => App.StartScan(req), // ScanRequest{specYaml,root,excludes,wholeExport}
     cancelScan: () => App.CancelScan(),
     lastScan: () => App.LastScan(),
+    previewApply: (req) => App.PreviewApply(req), // PreviewRequest{wholeExport} -> {id}
+    startApply: (req) => App.StartApply(req), // ApplyRequest{previewId,ack*} -> {id}
+    lastApply: () => App.LastApply(),
     disconnect: () => App.Disconnect(),
     openRunbook: () => {
       if (window.runtime && window.runtime.BrowserOpenURL) {
@@ -66,7 +111,39 @@ function realApi() {
 }
 
 // ---------------------------------------------------------------------
-// Mock transport
+// No backend, no ?mock=1: visible failure on every call.
+// ---------------------------------------------------------------------
+
+const BACKEND_MISSING = 'The app could not load its backend';
+
+function unavailableApi() {
+  const fail = () => Promise.reject(new Error(BACKEND_MISSING));
+  return {
+    capabilities: fail,
+    connect: fail,
+    exports: fail,
+    listDir: fail,
+    capture: fail,
+    verify: fail,
+    buildSpec: fail,
+    saveSpec: fail,
+    saclPlan: fail,
+    savePlan: fail,
+    chooseScratch: fail,
+    chooseSpec: fail,
+    startScan: fail,
+    cancelScan: fail,
+    lastScan: fail,
+    previewApply: fail,
+    startApply: fail,
+    lastApply: fail,
+    disconnect: fail,
+    openRunbook: () => {},
+  };
+}
+
+// ---------------------------------------------------------------------
+// Mock transport (explicit ?mock=1 only)
 // ---------------------------------------------------------------------
 
 function delay(ms) {
@@ -221,16 +298,47 @@ function replayError() {
   );
 }
 
+// Texts copied verbatim from the Go side so the mock refuses with the SAME
+// words production will (errors.mjs maps them to screen sentences).
+const ERR_NO_SESSION = 'no active session; connect first';
+const ERR_SCAN_RUNNING = 'a scan is already running; wait for it or cancel it';
+const ERR_PREVIEW_RUNNING = 'a preview is already running; wait for it or cancel it';
+const ERR_APPLY_RUNNING = 'an apply is already running; wait for it to finish';
+const ERR_PROBE_REQUIRED =
+  'pick a probe folder: an existing folder on the export where a temporary test folder can be created and removed';
+const REFUSAL_SACL_UNSUPPORTED =
+  'These examples carry audit entries (SACL). Applying audit entries is not supported in the app yet: choose different examples, or save the spec and use the command line.';
+const ERR_NO_PREVIEW_GATE = 'scan first: only a complete scan that finds differences can be previewed';
+const ERR_PREVIEW_INVALID = 'this preview is no longer valid: preview again';
+const ERR_ACS_REQUIRED =
+  'confirm both acknowledgements before applying: a verified recovery point for this file system, and a canary you ran and checked from a client';
+
+function mockHex32() {
+  let s = '';
+  for (let i = 0; i < 32; i++) s += '0123456789abcdef'[Math.floor(Math.random() * 16)];
+  return s;
+}
+
 function mockApi() {
   let session = null; // {transport, mountPath}
 
   // --- scan mock: a fake walk with timed progress ticks, cancellable, and a
   // last-report store so lastScan() has something to return after a "restart".
   // Ids mirror the backend: StartScan resolves with {id}, and every progress
-  // and done payload carries the launching scan's id.
+  // and done payload carries the launching scan's id. Scan, preview and apply
+  // share ONE mockScanSeq, exactly like the backend shares scanSeq, so ids
+  // distinguish operations across the whole event stream.
   let mockScan = null; // {id, root, n, total, timer, startedAt, running}
   let lastScanReport = null;
   let mockScanSeq = 0;
+
+  // --- apply mocks: the preview gate (a finished complete-mismatches scan),
+  // the pending one-time preview id, and the last persisted apply report.
+  let mockGate = null; // {mismatched, scannedAt} while a scan authorizes a preview
+  let mockPendingPreview = null; // {id} consumed by startApply
+  let mockPreviewOp = null; // preview in flight {id, root, timer}
+  let mockApplyOp = null; // apply in flight {id, root, timer}
+  let lastApplyReport = null;
 
   function mockFinish(verdict) {
     const sc = mockScan;
@@ -241,6 +349,7 @@ function mockApi() {
     const finishedAt = new Date().toISOString();
     let report;
     if (verdict === 'cancelled') {
+      mockGate = null;
       report = {
         startedAt: sc.startedAt,
         finishedAt,
@@ -262,7 +371,7 @@ function mockApi() {
         root: sc.root,
         server: '192.0.2.50',
         export: '/data',
-        counts: { enumerated, matched: enumerated - 5, mismatched: 3, unreadableDirs: 0, excluded, symlinks: 2, objectErrors: 0, walkErrors: 0, errors: 3 },
+        counts: { enumerated, matched: enumerated - 5, mismatched: 3, noConstraint: 2, unreadableDirs: 0, excluded, symlinks: 2, objectErrors: 0, walkErrors: 0, errors: 3 },
         complete: true,
         verdict: 'mismatches',
         problems: [
@@ -271,6 +380,8 @@ function mockApi() {
           'MISMATCH: /data/templates/archive mode=0700 want=0755',
         ],
       };
+      // A complete mismatches scan authorizes a preview (apply.go's gate).
+      mockGate = { mismatched: report.counts.mismatched, scannedAt: finishedAt, root: sc.root };
     }
     lastScanReport = report;
     fireScanDone({ id: sc.id, report, error: '', saveError: '' });
@@ -328,6 +439,52 @@ function mockApi() {
     }));
   }
 
+  function mockBusyError() {
+    if (mockApplyOp) return ERR_APPLY_RUNNING;
+    if (mockPreviewOp) return ERR_PREVIEW_RUNNING;
+    if (mockScan && mockScan.running) return ERR_SCAN_RUNNING;
+    return null;
+  }
+
+  function mockRepairReport(mode, root, candidates, written) {
+    const now = new Date().toISOString();
+    const preview = mode === 'preview';
+    return {
+      startedAt: now,
+      finishedAt: now,
+      elapsedNs: 2e9,
+      mode,
+      root,
+      server: '192.0.2.50',
+      export: '/data',
+      specSHA256: mockHex32() + mockHex32(),
+      counts: {
+        enumerated: candidates + 40,
+        candidates,
+        written,
+        alreadyCorrect: preview ? 0 : 40,
+        noRule: 2,
+        excluded: 10,
+        symlinks: 1,
+        failed: 0,
+        walkErrors: 0,
+        unreadableDirs: 0,
+        errors: 0,
+      },
+      complete: true,
+      verdict: preview ? 'preview' : 'applied',
+      warnings: [],
+      problems: [],
+      sample: preview
+        ? [
+            'WOULD: /data/projects/alpha/notes.txt',
+            'WOULD: /data/templates/legacy-smb.dat',
+            'WOULD: /data/templates/archive',
+          ]
+        : undefined,
+    };
+  }
+
   return {
     capabilities: () =>
       delay(80).then(() => ({
@@ -341,6 +498,10 @@ function mockApi() {
       return delay(300).then(() => {
         fireBusy('');
         session = { transport: req.transport, mountPath: req.mountPath };
+        // Any reconnect invalidates the preview gate and any issued id: the
+        // backend binds both to the connection generation.
+        mockGate = null;
+        mockPendingPreview = null;
         return { root: '/data', warnings: [] };
       });
     },
@@ -362,6 +523,22 @@ function mockApi() {
       fireBusy('verifying');
       return captureLike(dir, file, true, withDacl).finally(() => fireBusy(''));
     },
+    // Build spec: the linear flow's probe-first capture. Mirrors build.go:
+    // no probeDir is refused outright, and an audit-carrying exemplar comes
+    // back as a Refusal (with the spec still handed back), never a stripped
+    // DACL-only spec.
+    buildSpec: (req) => {
+      if (!session) return Promise.reject(new Error(ERR_NO_SESSION));
+      if (!req || !String(req.probeDir || '').trim()) return Promise.reject(new Error(ERR_PROBE_REQUIRED));
+      fireBusy('capturing');
+      return captureLike(req.folder, req.file, true, false)
+        .then((res) => ({
+          ...res,
+          daclOnly: !res.hasSacl,
+          refusal: res.hasSacl ? REFUSAL_SACL_UNSUPPORTED : '',
+        }))
+        .finally(() => fireBusy(''));
+    },
     saclPlan: () => delay(200).then(() => ({ ...MOCK_PLAN })),
     savePlan: (json, suggestedName) => delay(150).then(() => ({ path: '/Users/mock/specs/' + suggestedName })),
     saveSpec: (yaml, suggestedName) => {
@@ -375,10 +552,18 @@ function mockApi() {
     chooseSpec: () =>
       delay(200).then(() => ({ path: '/Users/mock/specs/audit-sacl.yaml', yaml: mockSaclYaml(false) })),
     startScan: (req) => {
-      if (!session) return Promise.reject(new Error('no active session; connect first'));
-      if (mockScan && mockScan.running) return Promise.reject(new Error('a scan is already running; wait for it or cancel it'));
+      if (!session) return Promise.reject(new Error(ERR_NO_SESSION));
+      const busy = mockBusyError();
+      if (busy) return Promise.reject(new Error(busy));
       if (!req || !String(req.specYaml || '').trim()) return Promise.reject(new Error('scan needs a spec: capture one in this window or load a spec file'));
-      mockScan = { id: ++mockScanSeq, root: req.root || '/data', n: 0, total: 840, timer: null, startedAt: new Date().toISOString(), running: true };
+      // A new scan supersedes the old gate and any issued preview (apply.go /
+      // scan.go clear both in the claim).
+      mockGate = null;
+      mockPendingPreview = null;
+      // req.total is a mock-only knob (the real backend ignores unknown JSON
+      // fields) so a scripted drive can finish a scan fast.
+      const total = typeof req.total === 'number' && req.total > 0 ? req.total : 840;
+      mockScan = { id: ++mockScanSeq, root: req.root || '/data', n: 0, total, timer: null, startedAt: new Date().toISOString(), running: true };
       mockScan.timer = setTimeout(mockScanTick, 450);
       return Promise.resolve({ id: mockScan.id });
     },
@@ -393,8 +578,85 @@ function mockApi() {
     // -- the exact race a real slow disk or cold config dir produces.
     lastScan: () =>
       delay(900).then(() => (lastScanReport ? { found: true, report: lastScanReport } : { found: false })),
+    // Preview: the dry run. Like apply.go, it needs the session and a live
+    // gate a complete mismatches scan set; it resolves with the launch id and
+    // reports through apply:preview-progress / apply:preview-done.
+    previewApply: (req) => {
+      if (!session) return Promise.reject(new Error(ERR_NO_SESSION));
+      const busy = mockBusyError();
+      if (busy) return Promise.reject(new Error(busy));
+      if (!mockGate) return Promise.reject(new Error(ERR_NO_PREVIEW_GATE));
+      const id = ++mockScanSeq;
+      const g = mockGate;
+      const wholeExport = !!(req && req.wholeExport);
+      const root = wholeExport ? '/data' : g.root;
+      const candidates = g.mismatched + 4; // dry run counts already-correct objects too
+      mockPreviewOp = { id, root };
+      delay(200).then(() => {
+        if (!mockPreviewOp || mockPreviewOp.id !== id) return;
+        fireApplyPreviewProgress({ id, enumerated: Math.floor(candidates / 2), excluded: 5, symlinks: 1, errors: 0, elapsedMs: 200 });
+      });
+      delay(600).then(() => {
+        const op = mockPreviewOp;
+        if (!op || op.id !== id) return;
+        mockPreviewOp = null;
+        const previewId = mockHex32();
+        // The id lives until consumed, invalidated by a new scan/reconnect, or
+        // expired — like pendingPreview in apply.go.
+        mockPendingPreview = { id: previewId };
+        fireApplyPreviewDone({
+          id,
+          previewId,
+          report: mockRepairReport('preview', root, candidates, 0),
+          differedAtLastScan: { mismatched: g.mismatched, at: g.scannedAt },
+          error: '',
+        });
+      });
+      return Promise.resolve({ id });
+    },
+    // StartApply: both recovery acks first, then the one-time id (consumed on
+    // success), then the write, reported through apply:progress / apply:done.
+    startApply: (req) => {
+      if (!req || !req.ackRecovery || !req.ackCanary) return Promise.reject(new Error(ERR_ACS_REQUIRED));
+      if (!session) return Promise.reject(new Error(ERR_NO_SESSION));
+      const busy = mockBusyError();
+      if (busy) return Promise.reject(new Error(busy));
+      const pend = mockPendingPreview;
+      if (!req.previewId || !pend || pend.id !== req.previewId) {
+        return Promise.reject(new Error(ERR_PREVIEW_INVALID));
+      }
+      mockPendingPreview = null; // single use: consumed at claim, like apply.go
+      const id = ++mockScanSeq;
+      const candidates = mockGate ? mockGate.mismatched + 4 : 7;
+      const root = '/data/projects';
+      mockApplyOp = { id, root };
+      delay(200).then(() => {
+        if (!mockApplyOp || mockApplyOp.id !== id) return;
+        fireApplyProgress({ id, enumerated: Math.floor(candidates / 2), excluded: 5, symlinks: 1, errors: 0, elapsedMs: 200 });
+      });
+      delay(600).then(() => {
+        const op = mockApplyOp;
+        if (!op || op.id !== id) return;
+        mockApplyOp = null;
+        mockGate = null; // the apply consumed the authorization it was built on
+        const report = mockRepairReport('apply', root, candidates, candidates);
+        lastApplyReport = report;
+        fireApplyDone({ id, report, error: '', saveError: '' });
+      });
+      return Promise.resolve({ id });
+    },
+    // The persisted last-apply view after a "restart": always historical, and
+    // a historical report never unlocks anything.
+    lastApply: () =>
+      delay(80).then(() =>
+        lastApplyReport
+          ? { found: true, historical: true, report: lastApplyReport }
+          : { found: false, historical: false }
+      ),
     disconnect: () => {
       if (mockScan && mockScan.running) mockFinish('cancelled');
+      mockGate = null;
+      mockPendingPreview = null;
       session = null;
       return delay(80).then(() => ({}));
     },
@@ -405,7 +667,7 @@ function mockApi() {
   };
 }
 
-export const api = hasGo && !forceMock ? realApi() : mockApi();
+export const api = hasGo && !forceMock ? realApi() : forceMock ? mockApi() : unavailableApi();
 export const isMock = !(hasGo && !forceMock);
 
 export function onSessionLost(cb) {
@@ -419,4 +681,19 @@ export function onScanProgress(cb) {
 }
 export function onScanDone(cb) {
   scanDoneHandlers.push(cb);
+}
+export function onApplyPreviewProgress(cb) {
+  applyPreviewProgressHandlers.push(cb);
+}
+export function onApplyPreviewDone(cb) {
+  applyPreviewDoneHandlers.push(cb);
+}
+export function onApplyProgress(cb) {
+  applyProgressHandlers.push(cb);
+}
+export function onApplyDone(cb) {
+  applyDoneHandlers.push(cb);
+}
+export function onCloseBlocked(cb) {
+  closeBlockedHandlers.push(cb);
 }

@@ -1,0 +1,283 @@
+// errors.mjs — one plain sentence + one suggested action for the engine's real
+// error texts, with the raw text always kept for Details
+// (docs/design-gui-linear-flow.md section 8: "one plain sentence + one
+// suggested action + full text under Details"). Pure: string in, plain object
+// out, so `node` can pin every mapping (see frontend_flow_test.go).
+//
+// The patterns below are matched against the EXACT strings the Go side
+// produces (gui/buildspec/{build.go,scan.go,apply.go,app.go},
+// internal/repair/guards.go, internal/cmdflags/target.go,
+// internal/speccapture/{verify.go,capture.go}, internal/session/session.go,
+// internal/nfs41). Match order is specific-before-general. A text nothing
+// matches still gets a sentence, an action, and — never dropped — the raw
+// string in `details`.
+
+// AUDIT_BYPASS_REMEDY is TO CONFIRM with the engineering owner before this
+// ships (design section 8, example 1: "the exact grant wording is TO CONFIRM
+// with the engineering owner"). The identity here is the uid/gid the operator
+// entered plus the export's server-side settings, so the remedy is a
+// server-side grant, not a client permission.
+const AUDIT_BYPASS_REMEDY =
+  'Ask the storage administrator to grant the audit bypass to this identity on the export, then reconnect and run this step again.';
+
+// entries are evaluated top to bottom; first match wins.
+const RULES = [
+  // build.go errProbeRequired — probe folder is mandatory in the linear flow.
+  {
+    name: 'probe-required',
+    test: /pick a probe folder/,
+    sentence: 'The app needs a probe folder before it can build the spec.',
+    action: 'Enter an existing folder on the export where a temporary test folder can be created and removed, then Build spec again.',
+  },
+  // speccapture verify.go "create probe directory under %q" — design §8.1 stage 1.
+  {
+    name: 'probe-create-failed',
+    test: /create probe (directory|file) under/,
+    sentence: 'The app could not create its test folder in the probe folder.',
+    action: 'Check write permission there, or point the probe at another folder you own.',
+  },
+  // speccapture ErrVerifyAuditPrivilege — design §8.1 stage 2.
+  {
+    name: 'audit-bypass-refused',
+    test: /lacks the array's audit bypass/,
+    sentence: 'The identity you connected as is not allowed to write audit entries on this export.',
+    action: AUDIT_BYPASS_REMEDY,
+  },
+  // speccapture verify.go "the server kept N of ... audit (U) ACEs" — design
+  // §8.1 stage 3: accepted then dropped. Not a "Back to Scan" case.
+  {
+    name: 'audit-entry-dropped',
+    test: /kept \d+ of the .*audit \(U\) ACEs|needs the array's audit bypass/,
+    sentence: 'The array accepted the test audit entry and then did not keep it.',
+    action: "Check the export's audit settings with your administrator, then reconnect.",
+  },
+  // speccapture ErrUnprovenRead — no unproven-read fallback in v1.
+  {
+    name: 'unproven-read',
+    test: /needs a proven audit bypass first/,
+    sentence: 'The app will not read the examples before it proves it can write audit entries safely.',
+    action: 'Enter a probe folder on the Build spec screen, then Build spec again.',
+  },
+  // session.ErrExpired and app.go's idle-timeout session:lost reason.
+  {
+    name: 'session-expired',
+    test: /expired after idle timeout|^idle timeout$/,
+    sentence: 'The connection closed after sitting idle.',
+    action: 'Reconnect on the Connect screen; your fields are still filled in.',
+  },
+  // nfs41 ErrConnClosed — network loss mid-run (design §8.2).
+  {
+    name: 'connection-lost',
+    test: /connection closed|stopped answering/,
+    sentence: 'The server stopped answering mid-run.',
+    action: 'Reconnect, then run this step again. A finished result is not lost.',
+  },
+  // Transport dial failures — design §8.3. The raw text carries the OS words
+  // (connection refused, no such host, i/o timeout, context deadline
+  // exceeded, network is unreachable).
+  {
+    name: 'server-unreachable',
+    test: /connection refused|no such host|network is unreachable|i\/o timeout|context deadline exceeded|dial tcp|timed out/,
+    sentence: null, // built from context.server — see plainError
+    action: 'Check the address and your network, then try again. If the address is right, the export may be offline.',
+  },
+  // nfs41 ErrNotPureServer — product gate, refuse at connect (design §7 table).
+  {
+    name: 'not-flashblade',
+    test: /requires a FlashBlade/,
+    sentence: 'This server is not a FlashBlade, and this app only works with FlashBlade.',
+    action: 'Check the address and connect to a FlashBlade.',
+  },
+  // scan.go Incomplete reasons — design §8.4. The run is not clean until
+  // every directory can be read.
+  {
+    name: 'unreadable-directory',
+    test: /directories could not be read|directory could not be read/,
+    sentence: 'One or more directories could not be read, so their contents were not checked.',
+    action: 'Confirm you have read access, or exclude them, then Scan again. The run is not clean until every directory can be read.',
+  },
+  // scan.go nothing-compared warning — design §8.5.
+  {
+    name: 'nothing-compared',
+    test: /No objects were compared|no rule in the spec applied/,
+    sentence: 'No object matched a rule, so nothing was checked.',
+    action: 'Check that the spec applies to this folder and file type, or that the folder has objects to check, then Scan again.',
+  },
+  // build.go refusalSaclUnsupported — design §8.7 (a Refusal string, not an
+  // error, but the UI renders it through the same block).
+  {
+    name: 'sacl-refused',
+    test: /carry audit entries \(SACL\)|audit \(SACL\) entries/,
+    sentence: 'These examples carry audit (SACL) entries, which this flow cannot scan or apply.',
+    action: 'Save the spec and use the command line, or choose different exemplars.',
+  },
+  // apply.go errWholeExportAck, scan.go whole-export refusal,
+  // repair guards ErrWholeExportUnconfirmed.
+  {
+    name: 'whole-export-confirm',
+    test: /whole.export confirmation|whole-export repair not confirmed|whole export needs its own confirmation/,
+    sentence: 'Repairing the whole export needs its own confirmation.',
+    action: 'Tick the whole-export confirmation to continue, or choose a folder inside the export.',
+  },
+  // scan.go "choose the folder to repair", repair guards ErrEmptyRoot.
+  {
+    name: 'no-folder',
+    test: /choose the folder to repair|no folder chosen/,
+    sentence: 'No folder is chosen to repair.',
+    action: 'Enter the folder to repair on the Connect screen, then try again. It is never picked for you.',
+  },
+  // repair guards ErrSpecNotACL — ACL-only v1 (design section 7).
+  {
+    name: 'spec-not-acl-only',
+    test: /spec is not ACL-only/,
+    sentence: 'This app applies ACL rules only, and this spec sets more than that.',
+    action: 'Rebuild the spec from DACL exemplars, or save the spec and use the command line.',
+  },
+  // cmdflags ErrServerRootExport and scan.go's GUI sentence — the shared root
+  // guard (the GUI refuses what the CLI refuses).
+  {
+    name: 'server-root',
+    test: /entire server root export|repair the server itself/,
+    sentence: 'That folder is the server itself, not a folder inside an export.',
+    action: 'Choose a folder under an export.',
+  },
+  // cmdflags ErrTargetNotAbsolute and scan.go's GUI sentence.
+  {
+    name: 'folder-not-absolute',
+    test: /absolute server-side path/,
+    sentence: 'The folder must be an absolute server-side path.',
+    action: 'Enter a full path that starts with /, like /export/projects.',
+  },
+  // apply.go errPreviewInvalid — the single answer for any unusable id.
+  {
+    name: 'preview-invalid',
+    test: /this preview is no longer valid/,
+    sentence: 'This preview is no longer valid.',
+    action: 'Run the preview again, then confirm from the new preview.',
+  },
+  // apply.go errApplyLockBusy — the cross-process writer lock. Before the
+  // general apply-running rule: this one names the other process.
+  {
+    name: 'apply-other-process',
+    test: /another permissionreset apply is running/,
+    sentence: 'Another apply is already running on this machine.',
+    action: 'Wait for it to finish, then try again.',
+  },
+  // apply.go errNoPreviewGate.
+  {
+    name: 'scan-first',
+    test: /scan first: only a complete scan/,
+    sentence: 'No finished scan has authorized an apply yet.',
+    action: 'Go back to Scan and run a scan that checks the whole folder.',
+  },
+  // apply.go errGateStale.
+  {
+    name: 'gate-stale',
+    test: /connection changed after the scan/,
+    sentence: 'The connection changed after the scan.',
+    action: 'Scan again before previewing.',
+  },
+  // apply.go errAcksRequired — the recovery gate.
+  {
+    name: 'acks-required',
+    test: /confirm both acknowledgements/,
+    sentence: 'Both confirmations are needed before applying.',
+    action: 'Tick the recovery-point box and the canary box on the confirm screen.',
+  },
+  // scan.go errStopNotDuringApply — no bounded stop yet (design section 7).
+  {
+    name: 'stop-not-available',
+    test: /Stop is not available while applying/,
+    sentence: 'Stop is not available while applying in this version.',
+    action: 'Wait for the apply to finish. Already-written changes are not rolled back.',
+  },
+  // errApplyRunning + apply.go's busy text + main.go's close-blocked text —
+  // one truth: the write cannot be interrupted, so session traffic waits.
+  {
+    name: 'apply-running',
+    test: /an apply is (already )?running|apply is running; the window/,
+    sentence: 'An apply is running and cannot be stopped in this version.',
+    action: 'Wait for the apply to finish. Connect, disconnect and window close stay blocked until it does.',
+  },
+  // apply.go busyErrLocked preview text.
+  {
+    name: 'preview-running',
+    test: /preview is already running/,
+    sentence: 'A preview is already running.',
+    action: 'Wait for it, or cancel it.',
+  },
+  // scan.go errScanRunning / errNoScanRunning / errScanFinishing.
+  {
+    name: 'scan-running',
+    test: /scan is already running/,
+    sentence: 'A scan is already running.',
+    action: 'Wait for it, or cancel it.',
+  },
+  {
+    name: 'scan-not-running',
+    test: /no scan is running|scan is already finishing/,
+    sentence: 'There is no scan to stop.',
+    action: 'If a scan just finished, read its result.',
+  },
+  // scan.go StartScan kernel-transport refusal.
+  {
+    name: 'userspace-only',
+    test: /needs the userspace transport/,
+    sentence: 'This step needs the direct (userspace) connection.',
+    action: 'Reconnect with the userspace transport, then try again.',
+  },
+  // scan.go launchScan spec check.
+  {
+    name: 'scan-needs-spec',
+    test: /scan needs a spec/,
+    sentence: 'The scan has no spec to check against.',
+    action: 'Build the spec on the Build spec screen, then Scan.',
+  },
+  // scan.go launchScan generation race.
+  {
+    name: 'connection-changed-starting',
+    test: /connection changed while the scan was starting/,
+    sentence: 'The connection changed while the scan was starting.',
+    action: 'Connect again, then scan again.',
+  },
+  // app.go errNoSession.
+  {
+    name: 'no-session',
+    test: /no active session/,
+    sentence: 'You are not connected.',
+    action: 'Reconnect on the Connect screen, then try again.',
+  },
+  // app.go SaveSpec overwrite refusal.
+  {
+    name: 'no-overwrite',
+    test: /refusing to overwrite existing file|never overwrites/,
+    sentence: 'That file already exists, and this app never overwrites files.',
+    action: 'Choose a different name or location for the file.',
+  },
+];
+
+const GENERIC_SENTENCE = 'Something went wrong.';
+const GENERIC_ACTION = 'Try again; open Details for the full message.';
+
+// plainError turns a raw Go error text into what the screen shows:
+//   {sentence, action, details}
+// context is optional and may carry {server}; the unreachable-server sentence
+// names the server the operator typed. details is ALWAYS the raw text (empty
+// string when there was none) — the full message must survive to Details.
+export function plainError(rawText, context) {
+  const raw = rawText === undefined || rawText === null ? '' : String(rawText);
+  const base = { sentence: GENERIC_SENTENCE, action: GENERIC_ACTION, details: raw };
+  if (!raw) return base;
+  for (const rule of RULES) {
+    if (!rule.test.test(raw)) continue;
+    let sentence = rule.sentence;
+    if (sentence === null) {
+      // server-unreachable: "server.example did not answer." with the typed
+      // address when the caller has one (design §8.3).
+      const server = context && context.server ? String(context.server) : '';
+      sentence = (server ? server : 'The server') + ' did not answer.';
+    }
+    return { sentence, action: rule.action, details: raw };
+  }
+  return base;
+}

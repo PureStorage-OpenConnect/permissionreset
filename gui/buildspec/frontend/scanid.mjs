@@ -38,3 +38,19 @@ export function cancelReplyIsCurrent(idAtClick, currentId) {
 export function launchReplyIsCurrent(seqAtLaunch, latestSeq) {
   return seqAtLaunch === latestSeq;
 }
+
+// opEventIsCurrent is scanEventIsCurrent for the linear flow's other
+// slot-owning operations: preview (apply:preview-progress / apply:preview-
+// done) and apply (apply:progress / apply:done) are tagged with their launch
+// id exactly like scan events are, and the same drop rule applies — an event
+// from an operation the UI no longer tracks must not move the state.
+export function opEventIsCurrent(currentId, eventId) {
+  return scanEventIsCurrent(currentId, eventId);
+}
+
+// opReplyIsCurrent is launchReplyIsCurrent for those same preview/apply
+// launches: only the reply of the most recent launch may fill in the tracked
+// operation id.
+export function opReplyIsCurrent(seqAtLaunch, latestSeq) {
+  return launchReplyIsCurrent(seqAtLaunch, latestSeq);
+}
