@@ -111,6 +111,8 @@ type fakeSess struct {
 	verifyRes  *speccapture.Result
 	verifyErr  error
 	gotOpts    speccapture.Options
+	gotDir     string // exemplar args last passed to Capture
+	gotFile    string
 	expired    bool
 	closeCalls atomic.Int32  // counted atomically: Close can land from any goroutine
 	listGate   chan struct{} // when non-nil, ListDir blocks until it is closed
@@ -129,6 +131,7 @@ func (f *fakeSess) ListDir(p string, limit int) ([]session.Entry, bool, error) {
 func (f *fakeSess) Exports(ctx context.Context) ([]string, bool, error) { return nil, false, nil }
 func (f *fakeSess) Capture(dir, file string, opts speccapture.Options) (*speccapture.Result, error) {
 	f.gotOpts = opts
+	f.gotDir, f.gotFile = dir, file
 	return f.captureRes, f.captureErr
 }
 func (f *fakeSess) Verify(scratch, dir, file string, opts speccapture.Options) (*speccapture.Result, error) {

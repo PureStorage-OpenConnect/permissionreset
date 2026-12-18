@@ -706,6 +706,10 @@ func toCaptureResult(r *speccapture.Result) CaptureResult {
 // acceptUnprovenRead is build-spec's --accept-unproven-read: without it a
 // plain Capture refuses, because only Verify has a scratch folder to prove the
 // audit bypass in before the exemplars are read.
+//
+// The linear-flow UI's Build spec step uses BuildSpec (build.go) instead: it
+// makes the probe proof mandatory and refuses audit-carrying exemplars. This
+// binding stays for today's single-screen UI.
 func (a *App) Capture(dir, file string, withDACL, acceptUnprovenRead bool) (CaptureResult, error) {
 	s := a.session()
 	if s == nil {
@@ -724,6 +728,11 @@ func (a *App) Capture(dir, file string, withDACL, acceptUnprovenRead bool) (Capt
 // Verify captures dir and file, then replays the result through scratch.
 // withDACL is as for Capture. scratch is also where the audit bypass is
 // proven before the exemplars are read.
+//
+// The linear-flow UI's Build spec step supersedes this with BuildSpec
+// (build.go), which proves the bypass on an on-export probe folder and never
+// replays through a local scratch directory. This binding stays for today's
+// single-screen UI.
 func (a *App) Verify(scratch, dir, file string, withDACL bool) (CaptureResult, error) {
 	s := a.session()
 	if s == nil {
