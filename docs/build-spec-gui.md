@@ -1,10 +1,18 @@
 # build-spec desktop GUI
 
-A desktop application front end for `build-spec`, capturing the same NFSv4 ACLs from a directory and file and emitting the same YAML spec as the CLI. The output is byte-identical to the command-line tool.
+A desktop application that walks a guided five-step flow — connect, build the spec, scan, apply,
+verify — over the same engine the command line runs. The captured spec is byte-identical to the
+CLI's, and the scan and apply go through the same in-process code, so what the CLI refuses the app
+refuses.
 
 ## What it is
 
-The GUI connects to a FlashBlade export over NFSv4, browses the filesystem, marks one directory and one file, and runs the capture through the same internal code path as the CLI. Outputs match exactly — there is no transcription, no serialization difference, no GUI-specific quirks. The interface handles server connection, export discovery, filtering, and path navigation; the capture backend is reused from the CLI.
+The GUI connects to a FlashBlade export over the userspace NFSv4.1 transport, captures the ACLs of
+one example folder and one example file into a spec (after proving safe reads on a probe folder),
+checks a whole folder against that spec without changing anything, applies it behind a preview and
+a confirmation screen, and verifies the result by scanning again. Everything runs through
+`internal/run`, `internal/scan` and `internal/speccapture` — the same code paths as the CLI. The
+full design is `docs/design-gui-linear-flow.md`.
 
 ## Prerequisites
 
@@ -53,15 +61,33 @@ Output is `gui/buildspec/build/bin/buildspec.exe`. Building natively on Windows 
 
 ## Using it
 
-1. Start the app
-2. Enter server hostname or IP, export path, and on Windows (where the userspace transport has no kernel identity), uid and gid
-3. Click "Connect" — the export list is populated from the NFSv4 pseudo-root READDIR; if the server lists no exports, a free-text "Export" field appears for manual entry
-4. Browse the export filesystem using the directory tree and filter box (2000 entry cap per directory, 5000 maximum)
-5. Click on a directory to mark it for capture
-6. Click on a file to mark it for capture
-7. Click "Capture" to emit the YAML spec to stdout. To check round-trip fidelity instead, turn on "Verify by replay", click "Pick folder…" and choose a scratch directory from the same tree — the ACLs are written into two temporary probes there, read back, and the probes removed. The scratch directory must be writable by the AUTH_SYS credential and must not be either exemplar
-8. Click "Save" to write the output to a file — never overwrites an existing file
-9. The footer displays the equivalent CLI command
+The app is one screen at a time with a fixed step bar at the top — `1 Connect > 2 Build spec > 3
+Scan > 4 Apply > 5 Verify`. Each screen has a headline, one plain sentence, one primary button, and
+a collapsed "Details" disclosure for everything longer (full text, the report, the extra options,
+and an approximation of the equivalent CLI command).
+
+1. **Connect.** Enter the server, the export, and the uid and gid both required by this app, and
+   name the folder to repair — it is never chosen for you and a blank field keeps the later steps
+   locked. Tick "Repair the whole export" only to target the export root itself; that choice asks
+   for its own extra confirmation at Apply. Auxiliary gids and timeouts live under Details.
+2. **Build spec.** Give one example folder and one example file (path fields, each with a
+   one-level Browse dialog). The app first creates and removes a temporary test folder in the
+   probe folder — defaulting to the folder to repair, changeable under Details — and only reads
+   the exemplars after that proof. Exemplars carrying audit (SACL) entries are refused, never
+   silently stripped: save the spec and use the command line, or choose different examples.
+3. **Scan.** A read-only walk of the folder against the spec (plus any extra excludes under
+   Details). The verdict decides what unlocks next: differences open the Apply preview; a clean,
+   nothing-compared, incomplete or cancelled run does not. A running scan can be cancelled.
+4. **Apply.** A dry-run preview first — it counts candidates, says they are the most that could
+   change, and issues a single-use confirmation id. The confirm screen names the folder, states
+   that writes cannot be undone and another client can still write, and needs both acknowledgement
+   boxes (recovery point, canary) before the Apply button lights. While applying there is no Stop
+   in this version, and the window cannot be closed until the write finishes.
+5. **Verify.** The same scan run again after the apply. A clean result is done; drift sends you
+   back through a fresh preview and a fresh confirmation.
+
+Saving the spec to a file never overwrites an existing file. Reports from a previous run are
+history: they stay readable but never unlock Apply.
 
 ## Scan
 
@@ -79,36 +105,33 @@ including `cancelled` and `incomplete`, and `last-scan.json` persists it: delete
 hand if it is an empty directory with a probe name (`.permissionreset-probe-…`). Probe creates
 whose reply was received are still cleaned up automatically, and that cleanup first confirms the
 name still resolves to a directory: a probe name that has come to belong to something else is left
-alone and reported the same way. The result banner shows these warnings in its warning style under
+alone and reported the same way. The result screen shows these warnings in its warning style under
 every verdict, `all match` included, so a leftover directory is never read as part of a green
 result.
 
-## Audit ACEs (SACL)
+## Audit ACEs (SACL) — not in the app flow
 
-When either exemplar carries audit (`U`) ACEs, the capture routes them to `sacl:`, exactly as the CLI
-does, and the inspector says which kind of spec it produced:
-
-- **SACL only, DACLs kept** (the default): the rules are `sacl:` with no `acl:`, so applying the spec
-  replaces each object's SACL and leaves its own DACL in place.
-- **SACL and DACL**: turn on "Also write the DACL" in the footer (`--with-dacl`) before capturing. The
-  rules then carry the exemplars' DACLs as `acl:` too, and applying the spec replaces every object's DACL.
-
-Either kind is applied with `permissionreset --sacl` as an identity that has the array's audit bypass. A
-DACL-keeping spec can also be applied over SMB with `tools/set-saclonly/Set-SaclOnly.ps1 -Spec`. The
-switch has no effect when neither exemplar has an audit ACE, and changing it clears the last result.
-
-"SACL plan from spec…" in the title bar is `build-spec --sacl-plan`. It opens a permissionreset spec, validates
-it, and shows the JSON plan that `Set-SaclOnly.ps1 -Plan` reads, with Copy and Save. If any rule carries
-`acl:` or `dacl:`, the banner names it, since Set-SaclOnly refuses such a spec. The plan reads only the spec
-file, so it works without connecting.
+The linear flow applies DACLs only. When either exemplar carries audit (`U`) ACEs, Build spec
+refuses and says why, and offers "Choose different examples" or "Save spec for CLI": the spec with
+its `sacl:` rules is handed back whole and is never silently stripped. Audit work stays on the
+command line — `permissionreset --sacl` as an identity with the array's audit bypass, or over SMB
+with `tools/set-saclonly/Set-SaclOnly.ps1`, whose `--sacl-plan` JSON is likewise produced by the
+CLI, not the app. A `sacl:` spec is not scannable yet (design question Q6).
 
 ## Windows notes
 
-The kernel NFSv4 transport is not available on Windows; the userspace transport is the only option. Both `uid` and `gid` are required fields and have no defaults — the kernel provides the authenticated identity on Linux, but Windows must supply it explicitly.
+The app always uses the userspace transport (the kernel NFSv4 transport is not available on
+Windows, and v1 does not offer the choice). Both `uid` and `gid` are required fields on every
+platform and have no defaults — this is a GUI policy; the CLI would fall back to the process
+identity where the platform provides one.
 
 ## Limits
 
-Directory listings are capped at 2000 entries with a filter box for navigation. The hard maximum is 5000 entries. A session expires after 15 minutes of idle time; the UI returns to the connection rail with server, export, uid and gid fields intact so the user can reconnect.
+The Browse dialog lists one directory level at a time, capped at 2000 entries (hard maximum
+5000); a truncated listing says so and the path fields take the rest. A session expires after
+15 minutes of idle time; the app shows a reconnect banner and returns to the Connect screen with
+server, export, uid, gid and folder intact. A preview's confirmation id lasts 15 minutes, is used
+once, and dies with any new scan, reconnect or Back from the confirm screen.
 
 ## Not in this phase
 

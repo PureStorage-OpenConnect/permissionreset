@@ -5,22 +5,61 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 // TestFrontendScanIDGuard exercises frontend/scanid.mjs -- the pure scan-id
-// guard behind the Scan and Cancel buttons and the scan events -- with node,
-// including the gated-promise sequence where a scan's own done event is
-// delivered before its StartScan reply and a later reply must not overwrite
-// the scan now on screen. It also syntax-checks the frontend's scripts
-// (node --check on app.js and api.js,
-// per the GUI review). When node is absent the test skips and prints the
-// manual check: `node --check frontend/app.js frontend/api.js
-// frontend/scanid.mjs`, then drive the mock UI (index.html?mock=1) through a
-// scan, a Cancel click (the button must flip to "Cancelling" immediately,
-// before the mock's drain), and a stale Cancel reply (a cancel clicked for
-// one scan must not disable Cancel on the next).
+// guard behind the Scan and Cancel buttons and the scan, preview and apply
+// event streams -- with node, including the gated-promise sequence where a
+// scan's own done event is delivered before its StartScan reply and a later
+// reply must not overwrite the scan now on screen. It also syntax-checks every
+// frontend script (node --check, per the GUI review) and checks the wiring
+// the linear-flow UI relies on: app.js still routes every scan/preview/apply
+// event and reply through the scanid guards, and neither the controller nor
+// the screens module says "Remaining" (the counter cannot prove what changed,
+// so the word never appears). When node is absent the test skips and prints
+// the manual check: `node --check frontend/app.js frontend/screens.mjs
+// frontend/cli.mjs frontend/api.js frontend/scanid.mjs`, then drive the mock
+// UI (index.html?mock=1) through a scan, a Cancel click (the button must flip
+// to "Cancelling" immediately, before the mock's drain), and a stale Cancel
+// reply (a cancel clicked for one scan must not disable Cancel on the next).
 func TestFrontendScanIDGuard(t *testing.T) {
+	// Wiring checks run without node: they only read files.
+	appJS, err := os.ReadFile(filepath.Join("frontend", "app.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	appStr := string(appJS)
+	for _, want := range []string{
+		// Every guard from scanid.mjs is imported and called by the
+		// controller: a late event or reply must never move the screen.
+		"scanEventIsCurrent",
+		"opEventIsCurrent",
+		"launchReplyIsCurrent",
+		"opReplyIsCurrent",
+		"cancelReplyIsCurrent",
+		// Plain-language errors and the flow machine the UI is driven by.
+		"plainError",
+		"reduce(",
+	} {
+		if !strings.Contains(appStr, want) {
+			t.Errorf("app.js does not mention %q: the linear-flow controller must route events through it", want)
+		}
+	}
+	screensJS, err := os.ReadFile(filepath.Join("frontend", "screens.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Remaining", "Read without proof", "SACL plan"} {
+		if strings.Contains(appStr, name) {
+			t.Errorf("app.js contains %q: this wording is banned from the linear flow (design sections 6 and 9)", name)
+		}
+		if strings.Contains(string(screensJS), name) {
+			t.Errorf("screens.mjs contains %q: this wording is banned from the linear flow (design sections 6 and 9)", name)
+		}
+	}
+
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed; run the manual check described in this test's comment")
@@ -29,7 +68,7 @@ func TestFrontendScanIDGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"app.js", "api.js", "scanid.mjs", "reportlines.mjs", "flow.mjs", "verdicts.mjs", "errors.mjs", "folder.mjs", "apply-gate-ui.mjs"} {
+	for _, f := range []string{"app.js", "api.js", "screens.mjs", "cli.mjs", "scanid.mjs", "reportlines.mjs", "flow.mjs", "verdicts.mjs", "errors.mjs", "folder.mjs", "apply-gate-ui.mjs"} {
 		out, err := exec.Command(node, "--check", filepath.Join(frontend, f)).CombinedOutput()
 		if err != nil {
 			t.Fatalf("node --check %s: %v\n%s", f, err, out)

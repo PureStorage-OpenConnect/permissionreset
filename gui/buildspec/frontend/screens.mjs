@@ -1,0 +1,661 @@
+// screens.mjs — every byte of markup the linear-flow app shows, as HTML
+// strings. Pure: plain view-model objects in, strings out. No DOM, no window,
+// no timers, so `node` can import every screen and assert its exact shape
+// (see frontend_screens_test.go). app.js owns state and side effects; it
+// assigns these strings to container.innerHTML.
+//
+// Rules this file keeps (docs/design-gui-linear-flow.md sections 3, 5, 10):
+//   - EVERY interpolated value goes through esc(): server names, paths, spec
+//     text, error details and warnings are all untrusted server/operator text
+//     and must never reach the DOM as markup.
+//   - Exactly one .btn--primary per screen (the apply-running screen is the
+//     one honest exception: it has no action at all and says why).
+//   - One headline, one plain sentence; everything longer lives behind a
+//     collapsed "Details" disclosure.
+//   - The step bar is an <ol> whose current step carries aria-current="step".
+//   - Verdicts announce through a polite live region, and every tone carries
+//     an icon AND a word — never colour alone.
+//   - The screen heading is focusable (tabindex="-1") so app.js can move
+//     focus to it after each render.
+
+import { STEPS, stepStatus } from './flow.mjs';
+import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './verdicts.mjs';
+import { confirmState } from './apply-gate-ui.mjs';
+import { cleanPosix } from './folder.mjs';
+
+// esc is the ONE escaping helper; every interpolation in this file uses it.
+export function esc(v) {
+  if (v === undefined || v === null) return '';
+  return String(v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtInt(n) {
+  const x = typeof n === 'number' && isFinite(n) ? Math.trunc(n) : 0;
+  return x.toLocaleString('en-US');
+}
+
+// icon draws from the svg sprite in index.html; only ids this file uses are
+// kept there.
+function icon(name) {
+  return (
+    '<svg class="icon" width="15" height="15" aria-hidden="true" focusable="false">' +
+    '<use href="#' + esc(name) + '"></use></svg>'
+  );
+}
+
+function heading(text) {
+  return '<h1 class="screen__title" id="screen-heading" tabindex="-1">' + esc(text) + '</h1>';
+}
+
+function screen(inner) {
+  return '<section class="screen">' + inner + '</section>';
+}
+
+// toneMeta pairs each verdict tone with an icon and a word. Colour is never
+// the only signal (design section 10, accessibility).
+const TONE_META = {
+  ok: { icon: 'i-check', word: 'OK' },
+  warn: { icon: 'i-alert', word: 'Warning' },
+  bad: { icon: 'i-alert', word: 'Attention' },
+  neutral: { icon: 'i-refresh', word: 'Info' },
+};
+
+// verdictBlock draws the tone badge and the counts. The headline itself is the
+// screen's <h1> (the design makes the verdict THE headline), and the one-line
+// sentence is rendered next to it, so the block carries no duplicate text —
+// just the icon+word tone marker and the counts with their scope labels.
+function verdictBlock(head) {
+  const tone = TONE_META[head.tone] ? head.tone : 'neutral';
+  const meta = TONE_META[tone];
+  const counts = head.counts && head.counts.length
+    ? '<ul class="counts">' +
+      head.counts
+        .map((c) => '<li class="count"><span class="count__value">' + esc(fmtInt(c.value)) + '</span><span class="count__label">' + esc(c.label) + '</span></li>')
+        .join('') +
+      '</ul>'
+    : '';
+  return (
+    '<div class="verdict verdict--' + tone + '">' +
+    '<p class="verdict__head">' + icon(meta.icon) + '<span class="verdict__tone">' + esc(meta.word) + '</span></p>' +
+    '<p class="verdict__line" aria-live="polite">' + esc(head.line) + '</p>' +
+    counts +
+    '</div>'
+  );
+}
+
+// warningsList renders the ONE block every result screen shows (probe
+// leftovers lead it under every verdict, green included — verdicts.warningsBlock
+// keeps that ordering). Lines flagged warn get the warn class.
+function warningsList(report, errorText) {
+  const lines = warningsBlock(report, errorText);
+  if (!lines.length) return '';
+  const warnCount = lines.filter((l) => l.warn).length;
+  const title = warnCount > 0 ? 'Warnings (' + warnCount + ')' : 'Notes from this run';
+  return (
+    '<section class="warnings"><h2 class="warnings__title">' + esc(title) + '</h2><ul class="warnings__list">' +
+    lines
+      .map((l) => '<li class="warnings__item' + (l.warn ? ' warnings__item--warn' : '') + '">' + esc(l.text) + '</li>')
+      .join('') +
+    '</ul></section>'
+  );
+}
+
+function details(inner, label) {
+  if (!inner) return '';
+  return (
+    '<details class="details"><summary class="details__summary">' + esc(label || 'Details') + '</summary>' +
+    '<div class="details__body">' + inner + '</div></details>'
+  );
+}
+
+// cliBlock is the CLI-equivalent line every screen carries behind Details,
+// marked as an approximation (design section 12, Q8).
+function cliBlock(cli) {
+  if (!cli || !cli.command) return '';
+  return (
+    '<div class="cli">' +
+    '<p class="cli__label">CLI equivalent</p>' +
+    '<pre class="cli__line">' + esc(cli.command) + '</pre>' +
+    '<p class="cli__note">' + esc(cli.note || 'Approximate. The app runs the same engine in-process; compare with --help.') + '</p>' +
+    '</div>'
+  );
+}
+
+function targetBlock(vm) {
+  const t = vm.target || {};
+  const excludes = (t.excludes || []).filter(Boolean);
+  const row = (label, value) =>
+    '<div class="target__row"><dt class="target__label">' + esc(label) + '</dt><dd class="target__value"><code>' + esc(value || '') + '</code></dd></div>';
+  return (
+    '<dl class="target">' +
+    row('Server', t.server) +
+    row('Export', t.export) +
+    row('Folder', t.wholeExport ? t.export + ' (whole export)' : t.folder) +
+    row('Excludes', excludes.length ? excludes.join(', ') : 'none') +
+    '</dl>'
+  );
+}
+
+function actionRow(items) {
+  const html = items.filter(Boolean).join('');
+  return html ? '<div class="actions">' + html + '</div>' : '';
+}
+
+function primary(label, action, disabled, attrs) {
+  return (
+    '<button type="button" class="btn btn--primary" data-action="' + esc(action) + '"' +
+    (disabled ? ' disabled' : '') + (attrs || '') + '>' + esc(label) + '</button>'
+  );
+}
+
+function ghost(label, action, attrs) {
+  return '<button type="button" class="btn btn--ghost" data-action="' + esc(action) + '"' + (attrs || '') + '>' + esc(label) + '</button>';
+}
+
+function backBtn(to) {
+  return ghost('Back', 'back', ' data-step="' + esc(to) + '"');
+}
+
+function notice(text, kind) {
+  if (!text) return '';
+  return '<div class="notice notice--' + esc(kind || 'info') + '" role="status">' + esc(text) + '</div>';
+}
+
+// renderNotice stacks the app-level banners (session lost, close blocked)
+// above the step's own screen. vm.items: [{text, kind}]
+export function renderNotice(vm) {
+  const items = (vm && vm.items) || [];
+  return items.filter((i) => i && i.text).map((i) => notice(i.text, i.kind)).join('');
+}
+
+export function renderStepBar(flowState) {
+  const status = stepStatus(flowState);
+  const items = STEPS.map(function (step, i) {
+    const st = status[step.key] ? status[step.key].status : 'locked';
+    const aria = st === 'current' ? ' aria-current="step"' : '';
+    const mark = st === 'done' ? ' ' + icon('i-check') : '';
+    const lockedWord = st === 'locked' ? '<span class="steps__locked">locked</span>' : '';
+    return (
+      '<li class="steps__item steps__item--' + esc(st) + '"' + aria + '>' +
+      '<span class="steps__num">' + esc(i + 1) + '</span>' +
+      '<span class="steps__label">' + esc(step.label) + '</span>' + mark + lockedWord +
+      '</li>'
+    );
+  });
+  return '<nav class="steps"><ol class="steps__list" aria-label="Progress">' + items.join('') + '</ol></nav>';
+}
+
+// ---------------------------------------------------------------------
+// 1 Connect
+// ---------------------------------------------------------------------
+
+export function renderConnect(vm) {
+  const v = vm || {};
+  const check = v.folderCheck || { ok: false, message: 'choose the folder to repair' };
+  const fid = 'f-server';
+  const exportsList = (v.exports || []).filter(Boolean);
+  const dl = exportsList.length
+    ? '<datalist id="export-options">' + exportsList.map((x) => '<option value="' + esc(x) + '"></option>').join('') + '</datalist>'
+    : '';
+  const field = (id, label, value, hint, attrs) =>
+    '<div class="field">' +
+    '<label class="field__label" for="' + esc(id) + '">' + esc(label) + '</label>' +
+    '<input class="field__input" id="' + esc(id) + '" data-field="' + esc(id) + '" type="text" value="' + esc(value || '') + '"' + (attrs || '') + ' />' +
+    (hint ? '<p class="field__hint">' + esc(hint) + '</p>' : '') +
+    '</div>';
+  const feedback = check.ok
+    ? '<p class="field__msg is-ok" id="folder-feedback">Folder looks well formed; the server confirms it exists.</p>'
+    : '<p class="field__msg is-bad" id="folder-feedback">' + esc(check.message) + '</p>';
+
+  const adv =
+    '<div class="field"><label class="field__label" for="f-gids">Auxiliary gids</label>' +
+    '<input class="field__input" id="f-gids" data-field="f-gids" type="text" value="' + esc(v.gids || '') + '" />' +
+    '<p class="field__hint">Comma-separated, like the CLI --auth-gids. Optional.</p></div>' +
+    '<div class="field"><label class="field__label" for="f-timeout">RPC timeout (ms)</label>' +
+    '<input class="field__input" id="f-timeout" data-field="f-timeout" type="text" inputmode="numeric" value="' + esc(v.rpcTimeoutMs || '') + '" placeholder="30000" /></div>' +
+    '<div class="field"><label class="field__label" for="f-retries">Retry budget</label>' +
+    '<input class="field__input" id="f-retries" data-field="f-retries" type="text" inputmode="numeric" value="' + esc(v.retryBudget || '') + '" placeholder="5" /></div>' +
+    '<div class="field"><label class="field__label" for="f-retrydelay">Retry base delay (ms)</label>' +
+    '<input class="field__input" id="f-retrydelay" data-field="f-retrydelay" type="text" inputmode="numeric" value="' + esc(v.retryBaseMs || '') + '" placeholder="100" /></div>' +
+    '<p class="field__hint">Transport: direct userspace NFSv4.1 (the only one this app uses).</p>';
+
+  return screen(
+    heading('Connect to your FlashBlade') +
+    '<p class="screen__line">Connect using this identity, then pick the export and the folder to repair.</p>' +
+    field(fid, 'Server', v.server, '') +
+    '<div class="field"><label class="field__label" for="f-export">Export</label>' +
+    '<input class="field__input" id="f-export" data-field="f-export" type="text" value="' + esc(v.export || '') + '" list="export-options" />' +
+    '<p class="field__hint">Pick a discovered export or type the path.</p></div>' + dl +
+    '<div class="field-row">' +
+    '<div class="field"><label class="field__label" for="f-uid">uid</label>' +
+    '<input class="field__input" id="f-uid" data-field="f-uid" type="text" inputmode="numeric" value="' + esc(v.uid || '') + '" /></div>' +
+    '<div class="field"><label class="field__label" for="f-gid">gid</label>' +
+    '<input class="field__input" id="f-gid" data-field="f-gid" type="text" inputmode="numeric" value="' + esc(v.gid || '') + '" /></div>' +
+    '</div>' +
+    '<p class="field__hint">Both uid and gid are required.</p>' +
+    '<div class="field"><label class="field__label" for="f-folder">Folder to repair</label>' +
+    '<input class="field__input" id="f-folder" data-field="f-folder" type="text" value="' + esc(v.folder || '') + '" placeholder="/export/projects" />' +
+    feedback + '</div>' +
+    '<div class="check"><input type="checkbox" id="f-whole" data-field="f-whole"' + (v.wholeExport ? ' checked' : '') + ' />' +
+    '<label for="f-whole">Repair the whole export (needs an extra confirm later)</label></div>' +
+    details(adv, 'Details — transport, auxiliary gids, timeouts') +
+    actionRow([primary('Connect', 'connect', !!v.busy || !v.canConnect)])
+  );
+}
+
+// ---------------------------------------------------------------------
+// 2 Build spec
+// ---------------------------------------------------------------------
+
+export function renderBuild(vm) {
+  const v = vm || {};
+  const pathField = (id, label, value, hint) =>
+    '<div class="field">' +
+    '<label class="field__label" for="' + esc(id) + '">' + esc(label) + '</label>' +
+    '<div class="field__with-btn">' +
+    '<input class="field__input" id="' + esc(id) + '" data-field="' + esc(id) + '" type="text" value="' + esc(value || '') + '" />' +
+    '<button type="button" class="btn btn--sm" data-action="browse" data-field-target="' + esc(id) + '">Browse</button>' +
+    '</div>' + (hint ? '<p class="field__hint">' + esc(hint) + '</p>' : '') +
+    '</div>';
+
+  let result = '';
+  let primaryBtn;
+  let rebuild = '';
+  if (v.refusal) {
+    result =
+      '<div class="verdict verdict--bad">' +
+      '<p class="verdict__head">' + icon('i-alert') + '<span class="verdict__tone">Attention</span></p>' +
+      '<h2 class="verdict__title">' + esc(v.refusal.sentence) + '</h2>' +
+      '<p class="verdict__line" aria-live="polite">' + esc(v.refusal.action) + '</p>' +
+      '</div>';
+    primaryBtn =
+      '<button type="button" class="btn btn--primary" data-action="reset-examples">Choose different examples</button>' +
+      '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button>';
+  } else if (v.specReady) {
+    result =
+      '<div class="verdict verdict--ok">' +
+      '<p class="verdict__head">' + icon('i-check') + '<span class="verdict__tone">OK</span></p>' +
+      '<h2 class="verdict__title">Spec ready</h2>' +
+      '<p class="verdict__line" aria-live="polite">Two rules: folders and files throughout the selected target.</p>' +
+      (v.savedPath ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code> (never overwrites an existing file).</p>' : '') +
+      '</div>';
+    primaryBtn = '<button type="button" class="btn btn--primary" data-action="continue-scan">Continue to Scan</button>';
+    rebuild = ghost('Rebuild spec', 'build');
+  } else {
+    primaryBtn =
+      '<button type="button" class="btn btn--primary" data-action="build"' + (v.busy || !v.canBuild ? ' disabled' : '') + '>Build spec</button>';
+  }
+
+  const probe =
+    '<div class="field">' +
+    '<label class="field__label" for="f-probe">Probe folder</label>' +
+    '<div class="field__with-btn">' +
+    '<input class="field__input" id="f-probe" data-field="f-probe" type="text" value="' + esc(v.probeDir || '') + '" />' +
+    '<button type="button" class="btn btn--sm" data-action="browse" data-field-target="f-probe">Browse</button>' +
+    '</div>' +
+    '<p class="field__hint">Where the app creates and removes one temporary test folder to prove safe reads. Defaults to the folder to repair.</p>' +
+    '</div>';
+
+  const specText =
+    v.specReady && v.specText
+      ? '<div class="spec"><p class="spec__label">Spec text</p><pre class="spec__pre">' + esc(v.specText) + '</pre>' +
+        '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec</button></div>'
+      : '';
+
+  const refuseDetails = v.refusal && v.refusal.details ? '<pre class="pre--raw">' + esc(v.refusal.details) + '</pre>' : '';
+  const errBlock = v.error ? '<pre class="pre--raw">' + esc(v.error.details || v.error.sentence) + '</pre>' : '';
+
+  return screen(
+    heading('Build the spec') +
+    '<p class="screen__line">Mark one folder and one file. Their permissions become the rules.</p>' +
+    '<p class="screen__line">Their ACLs are read only after a safe-read proof on a probe folder.</p>' +
+    pathField('f-dir', 'Folder', v.dir) +
+    pathField('f-file', 'File', v.file) +
+    result +
+    details(probe + (v.cli ? cliBlock(v.cli) : '') + refuseDetails + errBlock, 'Details — probe folder, CLI equivalent') +
+    actionRow([primaryBtn, v.specReady || v.refusal ? '' : backBtn('connect')])
+  );
+}
+
+// ---------------------------------------------------------------------
+// 3 Scan
+// ---------------------------------------------------------------------
+
+export function renderScan(vm) {
+  const v = vm || {};
+  const t = v.target || {};
+
+  if (v.phase === 'running') {
+    return screen(
+      heading('Scanning ' + (t.wholeExport ? t.export : t.folder || '')) +
+      '<p class="screen__line">Checks existing ACLs without changing them. Creates a temporary test folder.</p>' +
+      '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' found so far</p>' +
+      actionRow([
+        primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling),
+      ])
+    );
+  }
+
+  if (v.phase === 'result') {
+    const head = scanHeadline(v.report);
+    const known =
+      v.report && Array.isArray(v.report.problems) && v.report.problems.length
+        ? '<p class="known">' +
+          esc(String(v.report.problems[0])) +
+          (v.report.problems.length > 1 ? ' (' + esc(v.report.problems.length - 1) + ' more in Details)' : '') +
+          '</p>'
+        : '';
+    const hist = v.historical
+      ? '<p class="badge badge--hist">This report is history from a previous run. It never unlocks Apply.</p>'
+      : '';
+    const saveErr = v.saveError ? '<p class="field__msg is-bad">' + esc(v.saveError) + '</p>' : '';
+    let primaryBtn;
+    if (head.primaryAction) {
+      primaryBtn = primary(head.primaryAction.label, 'to-step', false, ' data-step="' + esc(head.primaryAction.step) + '"');
+    } else if (head.secondaryAction) {
+      primaryBtn = primary(head.secondaryAction.label, 'to-step', false, ' data-step="' + esc(head.secondaryAction.step) + '"');
+    } else {
+      primaryBtn = primary('Scan again', 'to-step');
+    }
+    const fullReport = v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '';
+    return screen(
+      heading(head.headline.replace(/\.$/, '')) +
+      verdictBlock(head) +
+      hist +
+      targetBlock(v) +
+      known +
+      warningsList(v.report, v.errorText) +
+      saveErr +
+      details(
+        '<div class="field"><label class="field__label" for="excludes-text">Extra excludes</label>' +
+        '<textarea class="field__input" id="excludes-text" data-field="excludes-text" rows="2">' + esc(v.excludesText || '') + '</textarea>' +
+        '<p class="field__hint">Comma- or newline-separated patterns, on top of the spec’s own excludes.</p></div>' +
+        fullReport +
+        cliBlock(v.cli),
+        'Details — extra excludes, full report, CLI equivalent'
+      ) +
+      actionRow([primaryBtn, backBtn('build')])
+    );
+  }
+
+  // ready
+  const again = v.hasResult ? 'Scan again' : 'Scan';
+  return screen(
+    heading('Scan the folder') +
+    '<p class="screen__line">Checks existing ACLs without changing them. Creates a temporary test folder.</p>' +
+    targetBlock(v) +
+    details(
+      '<div class="field"><label class="field__label" for="excludes-text">Extra excludes</label>' +
+      '<textarea class="field__input" id="excludes-text" data-field="excludes-text" rows="2">' + esc(v.excludesText || '') + '</textarea></div>' +
+      cliBlock(v.cli),
+      'Details — extra excludes, CLI equivalent'
+    ) +
+    actionRow([primary(again, 'start-scan', v.busy || !v.canRun), backBtn('build')])
+  );
+}
+
+// ---------------------------------------------------------------------
+// 4 Apply (preview -> confirm -> running -> result)
+// ---------------------------------------------------------------------
+
+function applyRootIsExportRoot(vm) {
+  const t = (vm && vm.target) || {};
+  if (!t.export) return false;
+  const root = t.wholeExport ? t.export : t.folder;
+  if (!root) return false;
+  return cleanPosix(root) === cleanPosix(t.export);
+}
+
+export function renderApply(vm) {
+  const v = vm || {};
+  const t = v.target || {};
+  const phase = v.phase || 'preview';
+
+  if (phase === 'preview-running') {
+    return screen(
+      heading('Previewing the apply') +
+      '<p class="screen__line">A dry run reads no current permissions and writes nothing.</p>' +
+      '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' seen so far</p>' +
+      actionRow([primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling)])
+    );
+  }
+
+  if (phase === 'preview') {
+    const sum = previewSummary(v.report, v.differedAtLastScan);
+    const sample =
+      v.report && Array.isArray(v.report.sample) && v.report.sample.length
+        ? '<p class="known">Sample paths (bounded, first ' + esc(v.report.sample.length) + '): ' +
+          esc(v.report.sample.slice(0, 2).join(', ')) +
+          (v.report.sample.length > 2 ? ' (' + esc(v.report.sample.length - 2) + ' more in Details)' : '') +
+          '</p>'
+        : '';
+    const noId = v.errorText
+      ? '<p class="field__msg is-bad">' + esc(v.errorText) + '</p>'
+      : '';
+    return screen(
+      heading('Preview the apply') +
+      '<p class="screen__line">' + esc(sum.candidatesLine) + ' ' + esc(sum.upperBound) + ' ' + esc(sum.driftNote) + '</p>' +
+      (sum.differedLine ? '<p class="screen__line">' + esc(sum.differedLine) + '</p>' : '') +
+      noId +
+      targetBlock(v) +
+      sample +
+      details(
+        (v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '') +
+        (v.report && Array.isArray(v.report.sample) ? '<ul class="pathlist">' + v.report.sample.map((p) => '<li><code>' + esc(p) + '</code></li>').join('') + '</ul>' : '') +
+        cliBlock(v.cli),
+        'Details — sample report, CLI equivalent'
+      ) +
+      actionRow([
+        v.canConfirm
+          ? primary('Continue to confirm', 'enter-confirm')
+          : primary('Preview again', 'preview'),
+        backBtn('scan'),
+      ])
+    );
+  }
+
+  if (phase === 'confirm') {
+    const wholeExportRoot = applyRootIsExportRoot(v);
+    const acks = v.acks || {};
+    const cs = confirmState({
+      previewId: v.previewId,
+      previewExpired: !!v.previewExpired,
+      ackRecovery: !!acks.ackRecovery,
+      ackCanary: !!acks.ackCanary,
+      wholeExportRoot: wholeExportRoot,
+      ackWholeExport: !!acks.ackWholeExport,
+    });
+    const reasons = cs.reasons.length
+      ? '<ul class="reasons">' + cs.reasons.map((r) => '<li class="reasons__item">' + esc(r) + '</li>').join('') + '</ul>'
+      : '';
+    const box = (id, label, checked) =>
+      '<div class="check"><input type="checkbox" id="' + esc(id) + '" data-field="' + esc(id) + '"' + (checked ? ' checked' : '') + ' />' +
+      '<label for="' + esc(id) + '">' + esc(label) + '</label></div>';
+    return screen(
+      heading('Apply to this folder') +
+      targetBlock(v) +
+      '<p class="warn-sentence">This app cannot undo writes. Written objects can lose SMB inheritance.</p>' +
+      '<p class="warn-sentence">Another client can still write to this folder while this run goes.</p>' +
+      box('ack-recovery', 'I have a verified snapshot or other recovery point for this file system.', !!acks.ackRecovery) +
+      box('ack-canary', 'I ran a canary subtree and checked it from a client.', !!acks.ackCanary) +
+      (wholeExportRoot
+        ? box('ack-whole', 'I confirm repairing the whole export, every folder in it, not just one folder.', !!acks.ackWholeExport)
+        : '') +
+      reasons +
+      actionRow([
+        '<button type="button" class="btn btn--primary" data-action="apply-now"' + (cs.canApply ? '' : ' disabled') + '>Apply to this folder</button>',
+        backBtn('scan'),
+      ])
+    );
+  }
+
+  if (phase === 'running') {
+    // No Stop button: the bounded engine stop does not exist in this version,
+    // and a fake control would be a lie (design section 7, Q2). The screen
+    // says so instead.
+    return screen(
+      heading('Applying to ' + (t.wholeExport ? t.export : t.folder || '')) +
+      '<p class="screen__line">Writing ACLs. A completed ACL write is not rolled back by Stop.</p>' +
+      '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' objects seen so far</p>' +
+      '<p class="stop-note">Stop is not available in this version, and the window cannot be closed until this apply finishes.</p>'
+    );
+  }
+
+  // result
+  const head = applyHeadline(v.report);
+  const hist = v.historical
+    ? '<p class="badge badge--hist">This report is history from a previous run.</p>'
+    : '';
+  const saveErr = v.saveError ? '<p class="field__msg is-bad">' + esc(v.saveError) + '</p>' : '';
+  let primaryBtn;
+  if (head.primaryAction) {
+    primaryBtn = primary(head.primaryAction.label, 'to-step', false, ' data-step="' + esc(head.primaryAction.step) + '"');
+  } else {
+    primaryBtn = primary('Scan again', 'to-step', false, ' data-step="scan"');
+  }
+  return screen(
+    heading(head.headline.replace(/[.—-]+$/, '').trim()) +
+    verdictBlock(head) +
+    hist +
+    targetBlock(v) +
+    warningsList(v.report, v.errorText) +
+    saveErr +
+    details(
+      (v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '') +
+      cliBlock(v.cli),
+      'Details — full report, CLI equivalent'
+    ) +
+    actionRow([primaryBtn, backBtn('scan')])
+  );
+}
+
+// ---------------------------------------------------------------------
+// 5 Verify
+// ---------------------------------------------------------------------
+
+export function renderVerify(vm) {
+  const v = vm || {};
+  const t = v.target || {};
+
+  if (v.phase === 'running') {
+    return screen(
+      heading('Verifying ' + (t.wholeExport ? t.export : t.folder || '')) +
+      '<p class="screen__line">Checks existing ACLs without changing them. Creates a temporary test folder.</p>' +
+      '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' found so far</p>' +
+      actionRow([primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling)])
+    );
+  }
+
+  if (v.phase === 'result') {
+    const head = scanHeadline(v.report);
+    const drift = v.report && v.report.verdict === 'mismatches' && v.report.complete === true;
+    const saveErr = v.saveError ? '<p class="field__msg is-bad">' + esc(v.saveError) + '</p>' : '';
+    let primaryBtn;
+    if (drift) {
+      // Drift needs a NEW preview and confirmation — never the old id.
+      primaryBtn = primary('Preview apply again', 'preview-again');
+    } else if (head.key === 'all match') {
+      primaryBtn = primary('Done', 'finish', false, ' data-done="' + (v.finished ? 'shown' : '') + '"');
+    } else if (head.primaryAction) {
+      primaryBtn = primary(head.primaryAction.label, 'to-step', false, ' data-step="' + esc(head.primaryAction.step) + '"');
+    } else {
+      primaryBtn = primary('Verify again', 'start-verify');
+    }
+    const doneNote = v.finished && head.key === 'all match'
+      ? '<p class="badge badge--done">Done. You can close this window when you are ready.</p>'
+      : '';
+    return screen(
+      heading(head.headline.replace(/\.$/, '')) +
+      verdictBlock(head) +
+      doneNote +
+      targetBlock(v) +
+      warningsList(v.report, v.errorText) +
+      saveErr +
+      details(
+        (v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '') +
+        cliBlock(v.cli),
+        'Details — full report, CLI equivalent'
+      ) +
+      actionRow([primaryBtn, backBtn('apply')])
+    );
+  }
+
+  return screen(
+    heading('Verify the repair') +
+    '<p class="screen__line">Runs the same scan again, after the apply, to confirm the result.</p>' +
+    targetBlock(v) +
+    details(cliBlock(v.cli), 'Details — CLI equivalent') +
+    actionRow([primary('Verify', 'start-verify', v.busy), backBtn('apply')])
+  );
+}
+
+// ---------------------------------------------------------------------
+// Error (design section 8: one plain sentence + one action + raw under Details)
+// ---------------------------------------------------------------------
+
+export function renderError(vm) {
+  const v = vm || {};
+  const err = v.error || { sentence: 'Something went wrong.', action: 'Try again; open Details for the full message.', details: '' };
+  const action = v.action || {};
+  return screen(
+    heading(err.sentence) +
+    '<p class="screen__line">' + esc(err.action) + '</p>' +
+    (v.stage ? '<p class="badge badge--stage">Stage: ' + esc(v.stage) + '</p>' : '') +
+    details(
+      '<pre class="pre--raw">' + esc(err.details || '(no further text)') + '</pre>' +
+      '<button type="button" class="btn btn--sm" data-action="open-runbook">Open runbook</button>',
+      'Details — full technical message, runbook'
+    ) +
+    actionRow([primary(action.label || 'Back', action.id || 'dismiss-error')])
+  );
+}
+
+// ---------------------------------------------------------------------
+// Browse dialog (one-level directory list; NOT a tree — design Q7)
+// ---------------------------------------------------------------------
+
+export function renderBrowseDialog(vm) {
+  const v = vm || {};
+  const entries = v.entries || [];
+  const rows = entries
+    .map(function (e) {
+      const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
+      const selectable = kind === 'dir' || (kind === 'file' && v.kind === 'file');
+      const act = kind === 'dir' ? 'browse-enter' : 'browse-pick';
+      return (
+        '<li class="browerow">' +
+        '<button type="button" class="browerow__name' + (selectable ? '' : ' is-disabled') + '" data-action="' + esc(act) + '" data-path="' + esc(e.path) + '"' +
+        (selectable ? '' : ' disabled') + '>' +
+        icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +
+        (e.isSymlink ? ' <span class="browerow__tag">symlink</span>' : '') +
+        '</button></li>'
+      );
+    })
+    .join('');
+  const body = v.loading
+    ? '<p class="field__hint">Loading…</p>'
+    : v.error
+    ? '<p class="field__msg is-bad">' + esc(v.error) + '</p>'
+    : rows
+    ? '<ul class="browlist">' + rows + '</ul>' + (v.truncated ? '<p class="field__hint">Listing truncated; use the path field to go deeper.</p>' : '')
+    : '<p class="field__hint">Empty folder.</p>';
+  const canChoose = v.kind !== 'file';
+  return (
+    '<div class="dialog-backdrop">' +
+    '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="browse-title">' +
+    '<h2 class="dialog__title" id="browse-title" tabindex="-1">' + esc(v.title || 'Choose a path') + '</h2>' +
+    '<p class="dialog__path"><code>' + esc(v.path || '') + '</code></p>' +
+    body +
+    actionRow([
+      primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close'),
+      v.path && v.path !== '/' ? ghost('Up', 'browse-up') : '',
+      ghost('Cancel', 'browse-close'),
+    ]) +
+    '</div></div>'
+  );
+}

@@ -12,6 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The build-spec desktop app (Stage 3b) now runs the guided linear flow from
+  `docs/design-gui-linear-flow.md`: Connect (server, export, uid/gid, and the required folder to
+  repair with its whole-export opt-in) → Build spec (two exemplar paths with one-level Browse, a
+  mandatory safe-read probe, and an audit-ACE (SACL) refusal offering "Choose different examples"
+  or "Save spec for CLI") → Scan → Apply (dry-run preview, then a confirm screen carrying the
+  recovery-point and canary acknowledgements, the whole-export acknowledgement, and the
+  cannot-undo and other-client disclosures; no Stop in this version, and the window stays open
+  until the write finishes) → Verify, with drift requiring a fresh preview and confirmation. Every
+  screen is one headline, one sentence, one primary button, and a Details disclosure carrying the
+  full report and an approximation of the CLI-equivalent command. The single crowded capture screen
+  (tree explorer, inspector, footer toggles, SACL plan view, CLI footer) is removed; the markup now
+  lives in a pure renderer (`frontend/screens.mjs`) with a thin controller (`frontend/app.js`), and
+  the flow, escaping, confirm-gating and CLI-line rules are tested through node in `go test`,
+  including a full mock-driven walk of the journey in `frontend_smoke_test.go`. No live
+  FlashBlade run has been made from this build yet; qualification is still pending.
 - The Go repair engine (`internal/walk`, `internal/apply`, `internal/run`, and the packages they
   are built from) now builds and vets for Windows in CI as a cross-compile, so a GUI can call
   `run.Run` in-process on a Windows client with the userspace NFSv4.1 transport. There is no

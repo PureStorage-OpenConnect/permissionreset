@@ -10,21 +10,26 @@ import (
 )
 
 // TestFrontendReportBannerLines exercises frontend/reportlines.mjs -- the rule
-// behind which lines a finished scan's banner shows and which of them are
-// warnings -- with node, and then checks that app.js actually styles on the flag.
+// behind which lines a finished scan's result shows and which of them are
+// warnings -- with node, and then checks that the linear-flow screens actually
+// style on the flag.
 //
 // The rule exists because a report's warnings arrive under EVERY verdict,
 // including "all match": today they name a disposable probe directory the client
-// left in the tree because it could not prove the directory was its own. Shown in
-// the same style as the server/export header line, that notice inside a green
-// success banner reads as part of the success. The banner's own colour belongs to
-// the verdict, so the warning carries the style on the line instead -- the same
-// amber nothing-compared uses for its whole banner.
+// left in the tree because it could not prove the directory was its own. Shown
+// in the same style as the server/export header line, that notice inside a green
+// success banner reads as part of the success. So verdicts.mjs keeps ONE
+// warningsBlock (ordering by reportlines.mjs) and screens.mjs styles a flagged
+// line with the warning class instead of the plain note class.
 //
 // When node is absent the driven half skips and prints the manual check; the
 // wiring half still runs, because it only reads files.
 func TestFrontendReportBannerLines(t *testing.T) {
-	appJS, err := os.ReadFile(filepath.Join("frontend", "app.js"))
+	verdictsJS, err := os.ReadFile(filepath.Join("frontend", "verdicts.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	screensJS, err := os.ReadFile(filepath.Join("frontend", "screens.mjs"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,20 +37,24 @@ func TestFrontendReportBannerLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The banner draws its lines from the module, and styles a flagged line with
-	// the warning class rather than the plain body class. Either half missing is
-	// the same bug as the other: a warning that renders as ordinary text.
+	// verdicts.mjs derives the one list from reportlines.mjs; screens.mjs draws
+	// every result screen's warnings through verdicts.warningsBlock and styles a
+	// flagged line with the warning class rather than the plain note class.
+	// Either half missing is the same bug as the other: a warning that renders
+	// as ordinary text.
+	if !strings.Contains(string(verdictsJS), "reportBannerLines(report, errorText)") {
+		t.Error("verdicts.mjs does not derive warningsBlock from reportBannerLines: the warning order would have two definitions")
+	}
 	for _, want := range []string{
-		"reportBannerLines(rep, d.error)",
-		"verifybanner__warn",
-		"verifybanner__body",
+		"warningsBlock(",
+		"warnings__item--warn",
 	} {
-		if !strings.Contains(string(appJS), want) {
-			t.Errorf("app.js does not mention %q: the scan banner must build its lines through reportBannerLines and style the warned ones", want)
+		if !strings.Contains(string(screensJS), want) {
+			t.Errorf("screens.mjs does not mention %q: result screens must build their warnings block through verdicts.warningsBlock and style the warned lines", want)
 		}
 	}
-	if !strings.Contains(string(appCSS), ".verifybanner__warn") {
-		t.Error("app.css defines no .verifybanner__warn style, so the warning class would render as plain text")
+	if !strings.Contains(string(appCSS), ".warnings__item--warn") {
+		t.Error("app.css defines no .warnings__item--warn style, so the warning class would render as plain text")
 	}
 
 	node, err := exec.LookPath("node")

@@ -360,7 +360,58 @@ function mockApi() {
     const excluded = Math.floor(enumerated / 42);
     const finishedAt = new Date().toISOString();
     let report;
-    if (verdict === 'cancelled') {
+    if (verdict === 'all match') {
+      // Every compared object matched: done, nothing to apply, no gate.
+      mockGate = null;
+      report = {
+        startedAt: sc.startedAt,
+        finishedAt,
+        elapsedNs: 4e9,
+        root: sc.root,
+        server: '192.0.2.50',
+        export: '/data',
+        counts: { enumerated, matched: enumerated - 2, mismatched: 0, noConstraint: 2, unreadableDirs: 0, excluded, symlinks: 1, objectErrors: 0, walkErrors: 0, errors: 0 },
+        complete: true,
+        verdict: 'all match',
+        // One leftover-probe warning on purpose: it must render in the
+        // warning style under the GREEN verdict too (design section 6).
+        warnings: ['WARNING: probe directory /data/.permissionreset-probe-0f0f may have been left behind by an interrupted probe; inspect the reported path'],
+        problems: [],
+      };
+    } else if (verdict === 'nothing-compared') {
+      mockGate = null;
+      report = {
+        startedAt: sc.startedAt,
+        finishedAt,
+        elapsedNs: 1e9,
+        root: sc.root,
+        server: '192.0.2.50',
+        export: '/data',
+        counts: { enumerated, matched: 0, mismatched: 0, noConstraint: enumerated, unreadableDirs: 0, excluded: 0, symlinks: 0, objectErrors: 0, walkErrors: 0, errors: 0 },
+        complete: true,
+        verdict: 'nothing-compared',
+        warnings: [],
+        problems: [],
+      };
+    } else if (verdict === 'incomplete') {
+      // Known mismatches stay visible, but an incomplete run never unlocks
+      // Apply (design section 4).
+      mockGate = null;
+      report = {
+        startedAt: sc.startedAt,
+        finishedAt,
+        elapsedNs: 2e9,
+        root: sc.root,
+        server: '192.0.2.50',
+        export: '/data',
+        counts: { enumerated, matched: 4, mismatched: 3, noConstraint: 1, unreadableDirs: 1, excluded, symlinks: 1, objectErrors: 0, walkErrors: 0, errors: 0 },
+        complete: false,
+        verdict: 'incomplete',
+        incomplete: ['could not read /data/ediscovery: permission denied'],
+        warnings: [],
+        problems: ['MISMATCH: /data/projects/alpha/notes.txt mode=0600 want=0644'],
+      };
+    } else if (verdict === 'cancelled') {
       mockGate = null;
       report = {
         startedAt: sc.startedAt,
@@ -404,7 +455,7 @@ function mockApi() {
     if (!sc || !sc.running) return;
     sc.n += 105;
     if (sc.n >= sc.total) {
-      mockFinish('mismatches');
+      mockFinish(sc.verdict || 'mismatches');
       return;
     }
     fireScanProgress({
@@ -574,14 +625,30 @@ function mockApi() {
       mockGate = null;
       mockPendingPreview = null;
       mockPreviewRev++;
-      // req.total is a mock-only knob (the real backend ignores unknown JSON
-      // fields) so a scripted drive can finish a scan fast.
+      // req.total and req.mockVerdict are mock-only knobs (the real backend
+      // ignores unknown JSON fields) so a scripted drive can finish a scan
+      // fast and reach every verdict screen.
       const total = typeof req.total === 'number' && req.total > 0 ? req.total : 840;
-      mockScan = { id: ++mockScanSeq, root: req.root || '/data', n: 0, total, timer: null, startedAt: new Date().toISOString(), running: true };
+      const knownVerdicts = ['mismatches', 'all match', 'nothing-compared', 'incomplete'];
+      const verdict = knownVerdicts.indexOf(req.mockVerdict) >= 0 ? req.mockVerdict : 'mismatches';
+      mockScan = { id: ++mockScanSeq, root: req.root || '/data', n: 0, total, verdict, timer: null, startedAt: new Date().toISOString(), running: true };
       mockScan.timer = setTimeout(mockScanTick, 450);
       return Promise.resolve({ id: mockScan.id });
     },
     cancelScan: () => {
+      // The real CancelScan stops whichever operation owns the slot — scan or
+      // preview — and refuses during an apply (no bounded stop yet).
+      if (mockApplyOp) return Promise.reject(new Error('Stop is not available while applying in this version'));
+      if (mockPreviewOp && mockPreviewOp.id) {
+        const op = mockPreviewOp;
+        mockPreviewOp = null; // the pending done ticks see the gone op and stop
+        fireApplyPreviewDone({
+          id: op.id,
+          report: { mode: 'preview', verdict: '', complete: false, counts: {} },
+          error: 'the preview was cancelled before its apply id was issued',
+        });
+        return Promise.resolve();
+      }
       if (!mockScan || !mockScan.running) return Promise.reject(new Error('no scan is running'));
       mockFinish('cancelled');
       return Promise.resolve();
@@ -656,6 +723,10 @@ function mockApi() {
       const candidates = mockGate ? mockGate.mismatched + 4 : 7;
       const root = '/data/projects';
       mockApplyOp = { id, root };
+      // Let a human driving ?mock=1 see the close-blocked notice once mid-
+      // write, the way main.go's OnBeforeClose emits it for a real refused
+      // window close while a writer holds the slot.
+      delay(400).then(() => fireCloseBlocked('an apply is running; the window stays open until it finishes'));
       delay(200).then(() => {
         if (!mockApplyOp || mockApplyOp.id !== id) return;
         fireApplyProgress({ id, enumerated: Math.floor(candidates / 2), excluded: 5, symlinks: 1, errors: 0, elapsedMs: 200 });

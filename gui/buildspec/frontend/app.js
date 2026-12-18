@@ -1,1670 +1,918 @@
-import { api, isMock, onSessionLost, onBusy, onScanProgress, onScanDone } from './api.js';
-import { scanEventIsCurrent, cancelReplyIsCurrent, launchReplyIsCurrent } from './scanid.mjs';
-import { reportBannerLines } from './reportlines.mjs';
+// app.js — the thin controller of the linear-flow app. ALL markup lives in
+// screens.mjs (pure, node-testable); this file owns:
+//   - state (flow.mjs machine + form fields + per-operation tracking),
+//   - the api.js calls and the event listeners, with the id guards from
+//     scanid.mjs deciding which event may move the screen,
+//   - one delegated click/change/submit path on the main container,
+//   - focus: after each render the screen heading (tabindex="-1") gets focus;
+//     checkbox changes restore focus to the clicked control,
+//   - errors through errors.plainError: sentence + one action + raw under
+//     Details (rendered by screens.renderError).
+//
+// Keyboard contract (design section 10): there is no <form>, so Enter never
+// submits a page; the confirm screen focuses the heading, never Apply. Escape
+// closes the browse dialog or an open Details disclosure.
+//
+// The old single-screen UI (tree explorer, inspector, footer toggles, SACL
+// plan view, mark slots, cliline) is deleted with this file's rewrite; the
+// removed controls and their new homes are listed in
+// docs/design-gui-linear-flow.md section 9.
 
-// ---------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------
+import {
+  api,
+  isMock,
+  onBusy,
+  onScanProgress,
+  onScanDone,
+  onApplyPreviewProgress,
+  onApplyPreviewDone,
+  onApplyProgress,
+  onApplyDone,
+  onSessionLost,
+  onCloseBlocked,
+} from './api.js';
+import { initialFlow, reduce, canPreview } from './flow.mjs';
+import {
+  scanEventIsCurrent,
+  cancelReplyIsCurrent,
+  launchReplyIsCurrent,
+  opEventIsCurrent,
+  opReplyIsCurrent,
+} from './scanid.mjs';
+import { plainError } from './errors.mjs';
+import { validateFolder, cleanPosix } from './folder.mjs';
+import { scanHeadline, applyHeadline } from './verdicts.mjs';
+import { acksFor, ackKey } from './apply-gate-ui.mjs';
+import * as screens from './screens.mjs';
+import { cliBlock } from './cli.mjs';
 
-const state = {
-  caps: { os: '', kernelTransport: true, credentialFromProcess: true, version: '' },
-  // server/export snapshot what the LIVE connection was made to (empty on the
-  // kernel transport, which names a mount path instead). A persisted scan
-  // report is compared against them: a report from another array is never
-  // shown as if it described the current connection.
-  session: { connected: false, root: '', server: '', export: '', transport: '', warnings: [], lostReason: '' },
-  rail: {
-    server: '192.0.2.50',
-    export: '/data',
-    mountPath: '/mnt/fb',
-    transport: 'userspace',
-    uid: '',
-    gid: '',
-    gids: '',
-    rpcTimeoutMs: 30000,
-    retryBudget: 5,
-    retryBaseMs: 100,
-    advancedOpen: false,
-    exportCustom: false,
+// previewTTL mirrors the backend's (apply.go) so the UI can say "expired"
+// before asking; the backend refuses regardless.
+const PREVIEW_TTL_MS = 15 * 60 * 1000;
+
+const S = {
+  flow: initialFlow(),
+  form: {
+    server: '', export: '', uid: '', gid: '', gids: '',
+    folder: '', wholeExport: false,
+    rpcTimeoutMs: '', retryBudget: '', retryBaseMs: '',
   },
-  exports: { list: [], supported: false },
-  tree: { nodes: {} }, // path -> {entries, truncated, expanded, loaded}
-  marks: { dir: null, file: null },
-  filter: '',
-  result: null, // {yaml, dirAces, fileAces, dirSacl, fileSacl, hasSacl, keepsDacl, notes, identity}
-  error: null, // Error
-  busy: '',
-  verify: { enabled: false, scratch: '', picking: false },
-  withDacl: false, // build-spec --with-dacl
-  acceptUnproven: false, // build-spec --accept-unproven-read
-  plan: null, // {specPath, json, rules, refused} from build-spec --sacl-plan
-  outputName: 'permissionreset-spec.yaml',
-  scan: {
-    running: false,
-    cancelling: false,
-    // id: the scan the backend launched (StartScan's return), null while none
-    // is tracked. Scan events and settled CancelScan replies are compared
-    // against it so a late reply for an old scan cannot move a new scan's
-    // state (see scanid.mjs).
-    id: null,
-    live: null, // {enumerated, excluded, symlinks, errors, elapsedMs} while walking
-    done: null, // {report, error, saveError} from scan:done or LastScan
-    fromRestart: false, // done came from the persisted report, not this session
-    error: '', // synchronous StartScan/LastScan refusal, shown in the panel
-    root: '',
-    excludes: '',
-    specFile: null, // {path, yaml} chosen via ChooseSpec
-    useFile: false, // scan the chosen file instead of the captured spec
-  },
+  exports: [],
+  build: { dir: '', file: '', probe: '', probeTouched: false, busy: false, refusal: null, refusalYaml: '', savedPath: '' },
+  scan: { running: false, asVerify: false, id: null, latestSeq: 0, progress: null, cancelling: false, errorText: '', saveError: '' },
+  preview: { running: false, id: null, latestSeq: 0, progress: null, cancelling: false, errorText: '', expiresAt: 0 },
+  applyOp: { running: false, id: null, latestSeq: 0, progress: null, errorText: '', saveError: '', shownResult: false },
+  acksStored: null,
+  applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
+  err: null, // {error, stage, action:{id,label}}
+  banner: '',
+  closeBlocked: '',
+  browse: null, // {field, kind, path, entries, truncated, loading, error}
+  finished: false,
+  announce: '',
+  focusId: null,
+  busyPhase: '',
 };
 
-// scanGeneration counts scan launches and scan completions. The startup
-// LastScan fetch records it before awaiting; if the count moved while the
-// fetch was in flight, a scan started or finished after startup and its
-// result — or the absence of one yet — owns the panel, so the stale persisted
-// report is dropped rather than overwriting it.
-let scanGeneration = 0;
-
-// launchSequence numbers StartScan launches. Every click takes a number, and a
-// settled reply may fill in state.scan.id only while its own number is still
-// the latest one. A scan id alone cannot decide that: an earlier scan's done
-// event can be delivered before that scan's own StartScan reply, and applying
-// the late reply would overwrite the id of the scan running now, dropping its
-// completion (see launchReplyIsCurrent in scanid.mjs).
-let launchSequence = 0;
+const main = document.getElementById('main');
+const dialogHost = document.getElementById('dialog-host');
+const live = document.getElementById('live');
 
 // ---------------------------------------------------------------------
-// DOM helpers
+// small helpers
 // ---------------------------------------------------------------------
 
-function el(tag, props, children) {
-  const node = document.createElement(tag);
-  props = props || {};
-  for (const key in props) {
-    if (key === 'class') node.className = props[key];
-    else if (key === 'html') node.innerHTML = props[key]; // only used for trusted inline svg use-refs
-    else if (key.slice(0, 2) === 'on') node.addEventListener(key.slice(2), props[key]);
-    else if (key === 'value' && (tag === 'input' || tag === 'select')) node.value = props[key];
-    else if (key === 'checked') node.checked = props[key];
-    else if (key === 'disabled') node.disabled = props[key];
-    else node.setAttribute(key, props[key]);
+function id32(s) {
+  const t = String(s === undefined || s === null ? '' : s).trim();
+  if (!/^\d+$/.test(t)) return false;
+  return Number(t) <= 4294967295;
+}
+
+function folderCheck() {
+  return validateFolder(S.form.folder, S.form.export, S.form.wholeExport);
+}
+
+function excludesList() {
+  return String(S.form.excludesText || '')
+    .split(/[\n,]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function targetVm() {
+  const c = folderCheck();
+  return {
+    server: S.form.server.trim(),
+    export: S.form.export.trim(),
+    folder: c.ok && c.clean ? c.clean : S.form.folder.trim(),
+    wholeExport: !!S.form.wholeExport,
+    excludes: excludesList(),
+  };
+}
+
+function cliVm(kindExtra) {
+  const t = targetVm();
+  return Object.assign({ server: t.server, export: t.export, folder: t.folder, excludes: t.excludes, uid: S.form.uid, gid: S.form.gid, gids: S.form.gids }, kindExtra || {});
+}
+
+function joinPath(p, name) {
+  return p === '/' ? '/' + name : p.replace(/\/+$/, '') + '/' + name;
+}
+
+function parentPath(p) {
+  const clean = cleanPosix(p);
+  if (clean === '/') return '/';
+  const i = clean.lastIndexOf('/');
+  return i <= 0 ? '/' : clean.slice(0, i);
+}
+
+function showError(stage, raw) {
+  const err = plainError(raw, { server: S.form.server.trim() });
+  const labels = {
+    connect: 'Back to Connect',
+    build: 'Back to Build spec',
+    scan: 'Back to Scan',
+    apply: 'Back to Apply',
+    verify: 'Back to Verify',
+  };
+  S.err = { error: err, stage, action: { id: 'dismiss-error', label: labels[stage] || 'Back' } };
+}
+
+// ---------------------------------------------------------------------
+// render
+// ---------------------------------------------------------------------
+
+function applyPhase() {
+  if (S.applyOp.running) return 'running';
+  if (S.preview.running) return 'preview-running';
+  if (S.applyOp.shownResult && S.flow.apply) return 'result';
+  if (S.applySub === 'confirm' && S.flow.preview) return 'confirm';
+  return 'preview';
+}
+
+function buildVm() {
+  return {
+    dir: S.build.dir,
+    file: S.build.file,
+    probeDir: S.build.probe,
+    busy: S.build.busy,
+    canBuild: !!(S.build.dir.trim() && S.build.file.trim() && S.build.probe.trim()),
+    refusal: S.build.refusal,
+    specReady: !!S.flow.spec && !S.build.refusal,
+    specText: S.flow.spec ? S.flow.spec.specYaml : '',
+    savedPath: S.build.savedPath,
+    cli: cliBlock('build', cliVm({ file: S.build.file })),
+  };
+}
+
+function scanVm() {
+  const t = targetVm();
+  if (S.scan.running && !S.scan.asVerify) {
+    return { phase: 'running', target: t, progress: S.scan.progress, cancelling: S.scan.cancelling };
   }
-  (children || []).forEach((c) => {
-    if (c === null || c === undefined) return;
-    node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
-  });
-  return node;
+  if (S.flow.scan && S.flow.scan.report) {
+    return {
+      phase: 'result',
+      target: t,
+      report: S.flow.scan.report,
+      historical: !!S.flow.scan.historical,
+      errorText: S.scan.errorText,
+      saveError: S.scan.saveError,
+      excludesText: S.form.excludesText,
+      cli: cliBlock('scan', cliVm()),
+    };
+  }
+  return {
+    phase: 'ready',
+    target: t,
+    excludesText: S.form.excludesText,
+    cli: cliBlock('scan', cliVm()),
+    canRun: !!S.flow.spec,
+    busy: false,
+    hasResult: false,
+  };
 }
 
-function icon(name, size) {
-  size = size || 14;
-  const span = document.createElement('span');
-  span.className = 'svgicon';
-  const svgNS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNS, 'svg');
-  svg.setAttribute('width', size);
-  svg.setAttribute('height', size);
-  svg.setAttribute('viewBox', '0 0 24 24');
-  const use = document.createElementNS(svgNS, 'use');
-  use.setAttributeNS('http://www.w3.org/1999/xlink', 'href', '#i-' + name);
-  use.setAttribute('href', '#i-' + name);
-  svg.appendChild(use);
-  span.appendChild(svg);
-  return span;
+function applyVm() {
+  const t = targetVm();
+  const phase = applyPhase();
+  const vm = {
+    phase,
+    target: t,
+    progress: phase === 'running' ? S.applyOp.progress : S.preview.progress,
+    cancelling: S.preview.cancelling,
+    errorText: S.preview.errorText,
+    cli: cliBlock('apply', cliVm()),
+  };
+  if (phase === 'preview') {
+    vm.report = S.flow.preview ? S.flow.preview.report : S.flow.previewReport;
+    vm.differedAtLastScan = S.flow.preview ? S.flow.preview.differedAtLastScan : null;
+    vm.canConfirm = !!S.flow.preview;
+  } else if (phase === 'confirm' && S.flow.preview) {
+    vm.previewId = S.flow.preview.previewId;
+    vm.previewExpired = S.preview.expiresAt > 0 && Date.now() > S.preview.expiresAt;
+    vm.acks = acksFor(S.acksStored, S.flow.preview.previewId);
+  } else if (phase === 'result' && S.flow.apply) {
+    vm.report = S.flow.apply.report;
+    vm.historical = !!S.flow.apply.historical;
+    vm.errorText = S.applyOp.errorText;
+    vm.saveError = S.applyOp.saveError;
+  }
+  return vm;
 }
 
-function clear(node) {
-  while (node.firstChild) node.removeChild(node.firstChild);
+function verifyVm() {
+  const t = targetVm();
+  if (S.scan.running && S.scan.asVerify) {
+    return { phase: 'running', target: t, progress: S.scan.progress, cancelling: S.scan.cancelling };
+  }
+  if (S.flow.verify && S.flow.verify.report) {
+    return {
+      phase: 'result',
+      target: t,
+      report: S.flow.verify.report,
+      historical: !!S.flow.verify.historical,
+      errorText: S.scan.errorText,
+      saveError: S.scan.saveError,
+      finished: S.finished,
+      cli: cliBlock('scan', cliVm()),
+    };
+  }
+  return { phase: 'ready', target: t, cli: cliBlock('scan', cliVm()), busy: false };
 }
 
-function mount(id, children) {
-  const node = document.getElementById(id);
-  clear(node);
-  children.forEach((c) => c && node.appendChild(c));
-}
-
-// ---------------------------------------------------------------------
-// Derived helpers
-// ---------------------------------------------------------------------
-
-function identityReady() {
-  if (state.caps.credentialFromProcess) return true;
-  return state.rail.uid !== '' && state.rail.gid !== '' && !isNaN(Number(state.rail.uid)) && !isNaN(Number(state.rail.gid));
-}
-
-function connectDisabled() {
-  if (state.rail.transport === 'kernel' && !state.rail.mountPath) return true;
-  if (state.rail.transport === 'userspace' && (!state.rail.server || !state.rail.export)) return true;
-  if (!identityReady()) return true;
-  return false;
-}
-
-function runDisabled() {
-  if (!state.session.connected) return true;
-  if (!state.marks.dir || !state.marks.file) return true;
-  if (state.verify.enabled && (!state.verify.scratch || scratchCollides())) return true;
-  if (state.busy) return true;
-  return false;
-}
-
-// The backend rejects a scratch directory that is also one of the exemplars,
-// which a tree pick makes easy to land on.
-function scratchCollides() {
-  const p = state.verify.scratch;
-  return !!p && (p === state.marks.dir || p === state.marks.file);
-}
-
-// The spec a Scan checks against: the file chosen through ChooseSpec when the
-// operator switched to it, otherwise the spec captured in this window.
-function scanSpecText() {
-  if (state.scan.useFile && state.scan.specFile) return state.scan.specFile.yaml;
-  return state.result ? state.result.yaml : '';
-}
-
-function scanRunDisabled() {
-  if (!state.session.connected) return true;
-  if (!scanSpecText()) return true;
-  if (state.scan.running) return true;
-  return false;
-}
-
-function classifyError(err) {
-  const msg = err ? String(err.message || err) : '';
-  if (/4\.1|minorversion/.test(msg)) return 'mount';
-  if (/reversed|is a directory|is not a directory/.test(msg)) return 'reversed';
-  if (/cannot be replayed|replayable|identity/.test(msg)) return 'replay';
-  return 'other';
-}
-
-// ---------------------------------------------------------------------
-// Actions
-// ---------------------------------------------------------------------
-
-function setState(patch) {
-  Object.assign(state, patch);
-  render(state);
-}
-
-async function loadCapabilities() {
-  try {
-    const caps = await api.capabilities();
-    state.caps = caps;
-    if (!caps.kernelTransport && state.rail.transport === 'kernel') state.rail.transport = 'userspace';
-    render(state);
-  } catch (e) {
-    render(state);
+function screenFor() {
+  if (S.err) {
+    return { html: screens.renderError(S.err), announce: S.err.error.sentence };
+  }
+  switch (S.flow.current) {
+    case 'connect':
+      return { html: screens.renderConnect(connectVm()), announce: 'Connect to your FlashBlade' };
+    case 'build':
+      return { html: screens.renderBuild(buildVm()), announce: 'Build the spec' };
+    case 'scan': {
+      const vm = scanVm();
+      const head = vm.phase === 'result' ? scanHeadline(vm.report) : null;
+      return { html: screens.renderScan(vm), announce: head ? head.headline : 'Scan' };
+    }
+    case 'apply': {
+      const vm = applyVm();
+      const head = vm.phase === 'result' && vm.report ? applyHeadline(vm.report) : null;
+      return { html: screens.renderApply(vm), announce: head ? head.headline : 'Apply' };
+    }
+    case 'verify': {
+      const vm = verifyVm();
+      const head = vm.phase === 'result' ? scanHeadline(vm.report) : null;
+      return { html: screens.renderVerify(vm), announce: head ? head.headline : 'Verify' };
+    }
+    default:
+      return { html: screens.renderConnect(connectVm()), announce: 'Connect' };
   }
 }
+
+function connectVm() {
+  const c = folderCheck();
+  return {
+    server: S.form.server,
+    export: S.form.export,
+    exports: S.exports,
+    uid: S.form.uid,
+    gid: S.form.gid,
+    gids: S.form.gids,
+    folder: S.form.folder,
+    wholeExport: S.form.wholeExport,
+    rpcTimeoutMs: S.form.rpcTimeoutMs,
+    retryBudget: S.form.retryBudget,
+    retryBaseMs: S.form.retryBaseMs,
+    folderCheck: c,
+    busy: S.connecting,
+    canConnect: !!(
+      S.form.server.trim() &&
+      S.form.export.trim() &&
+      id32(S.form.uid) &&
+      id32(S.form.gid) &&
+      c.ok
+    ),
+  };
+}
+
+function render() {
+  const notices = [];
+  if (S.banner) notices.push({ text: S.banner, kind: 'warn' });
+  if (S.closeBlocked) notices.push({ text: S.closeBlocked, kind: 'bad' });
+
+  const scr = screenFor();
+  main.innerHTML = screens.renderStepBar(S.flow) + screens.renderNotice({ items: notices }) + scr.html;
+  S.announce = scr.announce;
+  if (live) live.textContent = scr.announce;
+
+  dialogHost.innerHTML = S.browse ? screens.renderBrowseDialog(S.browse) : '';
+
+  if (S.focusId) {
+    const n = document.getElementById(S.focusId);
+    if (n) n.focus();
+    S.focusId = null;
+  } else {
+    const target = dialogHost.querySelector('[tabindex="-1"]') || document.getElementById('screen-heading');
+    if (target) target.focus();
+  }
+}
+
+// ---------------------------------------------------------------------
+// operations
+// ---------------------------------------------------------------------
 
 async function loadExports() {
   try {
     const res = await api.exports();
-    state.exports = { list: res.exports || [], supported: !!res.supported };
-    render(state);
+    S.exports = (res && res.exports) || [];
+    if (S.flow.current === 'connect' && !S.err) render();
   } catch (e) {
-    // non-fatal
+    /* export discovery is optional; the field always accepts a typed path */
   }
 }
 
 async function doConnect() {
-  state.error = null;
-  const req = {
-    transport: state.rail.transport,
-    server: state.rail.server,
-    export: state.rail.export,
-    mountPath: state.rail.mountPath,
-    authUid: state.rail.uid === '' ? -1 : Number(state.rail.uid),
-    authGid: state.rail.gid === '' ? -1 : Number(state.rail.gid),
-    authGids: state.rail.gids,
-    rpcTimeoutMs: Number(state.rail.rpcTimeoutMs),
-    retryBudget: Number(state.rail.retryBudget),
-    retryBaseMs: Number(state.rail.retryBaseMs),
-  };
+  if (S.connecting) return;
+  const c = folderCheck();
+  if (!c.ok) return;
+  S.connecting = true;
+  S.err = null;
+  render();
   try {
-    const res = await api.connect(req);
-    state.session = {
-      connected: true,
-      root: res.root,
-      server: state.rail.transport === 'userspace' ? state.rail.server : '',
-      export: state.rail.transport === 'userspace' ? state.rail.export : '',
-      transport: state.rail.transport,
-      warnings: res.warnings || [],
-      lostReason: '',
+    // Any reconnect must start the backend handshake fresh; the call is safe
+    // to make with no session (InvalidatePreview never waits).
+    await api.invalidatePreview().catch(() => {});
+    const req = {
+      transport: 'userspace',
+      server: S.form.server.trim(),
+      export: S.form.export.trim(),
+      authUid: Number(S.form.uid),
+      authGid: Number(S.form.gid),
     };
-    state.tree = { nodes: {} };
-    state.marks = { dir: null, file: null };
-    state.result = null;
-    state.scan.root = res.root; // default scan root is the session root
-    render(state);
-    await loadDir(res.root, true);
+    if (S.form.gids.trim()) req.authGids = S.form.gids.trim();
+    const to = Number(S.form.rpcTimeoutMs);
+    if (S.form.rpcTimeoutMs.trim() && isFinite(to) && to > 0) req.rpcTimeoutMs = to;
+    const rb = Number(S.form.retryBudget);
+    if (S.form.retryBudget.trim() && isFinite(rb) && rb > 0) req.retryBudget = rb;
+    const rd = Number(S.form.retryBaseMs);
+    if (S.form.retryBaseMs.trim() && isFinite(rd) && rd > 0) req.retryBaseMs = rd;
+    await api.connect(req);
+    S.connecting = false;
+    S.banner = '';
+    S.closeBlocked = '';
+    S.form.folder = c.clean || S.form.folder.trim();
+    if (!S.build.probeTouched) S.build.probe = S.form.folder;
+    S.flow = reduce(S.flow, {
+      type: 'connected',
+      server: req.server,
+      export: req.export,
+      folder: S.form.folder,
+      wholeExport: S.form.wholeExport,
+    });
+    loadExports();
+    render();
   } catch (e) {
-    state.error = e;
-    render(state);
+    S.connecting = false;
+    showError('connect', (e && e.message) || String(e));
+    render();
   }
 }
 
-async function doDisconnect() {
+async function doBuild() {
+  if (S.build.busy) return;
+  S.build.busy = true;
+  S.build.refusal = null;
+  S.build.savedPath = '';
+  if (!S.build.probe.trim()) S.build.probe = S.form.folder;
+  render();
   try {
-    await api.disconnect();
-  } catch (e) {
-    // ignore
-  }
-  state.session = { connected: false, root: '', server: '', export: '', transport: '', warnings: [], lostReason: '' };
-  state.tree = { nodes: {} };
-  state.marks = { dir: null, file: null };
-  state.result = null;
-  state.error = null;
-  // The backend cancels a running scan on Disconnect; its scan:done event
-  // (verdict "cancelled") will land and fill in the report.
-  state.scan.running = false;
-  state.scan.cancelling = false;
-  // Drop the tracked id: the backend cancels a running scan on Disconnect,
-  // and with no scan tracked its scan:done event (verdict "cancelled") is
-  // still accepted and fills in the report.
-  state.scan.id = null;
-  state.scan.live = null;
-  render(state);
-}
-
-async function loadDir(path, expand) {
-  try {
-    const res = await api.listDir(path, 500);
-    state.tree.nodes[path] = {
-      entries: res.entries || [],
-      truncated: !!res.truncated,
-      expanded: expand !== undefined ? expand : (state.tree.nodes[path] ? state.tree.nodes[path].expanded : true),
-      loaded: true,
-    };
-    render(state);
-  } catch (e) {
-    state.error = e;
-    render(state);
-  }
-}
-
-function toggleExpand(path) {
-  const node = state.tree.nodes[path];
-  if (!node) {
-    state.tree.nodes[path] = { entries: [], truncated: false, expanded: true, loaded: false };
-    render(state);
-    loadDir(path, true);
-    return;
-  }
-  node.expanded = !node.expanded;
-  if (node.expanded && !node.loaded) {
-    render(state);
-    loadDir(path, true);
-    return;
-  }
-  render(state);
-}
-
-async function refreshTree() {
-  const paths = Object.keys(state.tree.nodes).filter((p) => state.tree.nodes[p].expanded);
-  for (const p of paths) {
-    await loadDir(p, true);
-  }
-}
-
-function mark(kind, path) {
-  const next = { ...state.marks };
-  const toggled = next[kind] === path ? null : path;
-  if (next[kind] === toggled) return;
-  next[kind] = toggled;
-  state.marks = next;
-  state.result = null;
-  state.error = null;
-  render(state);
-}
-
-async function doRun() {
-  if (runDisabled()) return;
-  state.error = null;
-  try {
-    const res = state.verify.enabled
-      ? await api.verify(state.verify.scratch, state.marks.dir, state.marks.file, state.withDacl)
-      : await api.capture(state.marks.dir, state.marks.file, state.withDacl, state.acceptUnproven);
-    state.result = res;
-    state.plan = null;
-    render(state);
-  } catch (e) {
-    state.result = null;
-    state.plan = null;
-    state.error = e;
-    render(state);
-  }
-}
-
-async function doChooseScratch() {
-  try {
-    const res = await api.chooseScratch();
-    if (res && res.path) {
-      applyScratch(res.path);
-      render(state);
-    }
-  } catch (e) {
-    // ignore
-  }
-}
-
-// A result carries the verdict of a replay through one specific scratch
-// directory, so changing that directory invalidates it the same way changing
-// an exemplar does.
-function applyScratch(path) {
-  if (state.verify.scratch === path) return;
-  state.verify.scratch = path;
-  state.result = null;
-  state.error = null;
-}
-
-// The replay verdict a result carries is only meaningful for the mode that
-// produced it, and the footer's CLI line gains or loses --verify-write with
-// this switch, so the two must not be left disagreeing.
-function toggleVerify() {
-  state.verify.enabled = !state.verify.enabled;
-  if (!state.verify.enabled) state.verify.picking = false;
-  state.result = null;
-  state.error = null;
-}
-
-// --with-dacl changes the YAML a capture emits whenever the exemplars carry
-// audit ACEs, so a result taken under the other setting is stale.
-function toggleWithDacl() {
-  state.withDacl = !state.withDacl;
-  state.result = null;
-  state.error = null;
-}
-
-// The SACL plan is build-spec --sacl-plan: it reads a spec file chosen here,
-// not the exemplars, and needs no session.
-async function doSaclPlan() {
-  state.error = null;
-  try {
-    const res = await api.saclPlan();
-    if (res && res.specPath) {
-      state.plan = res;
-      state.savedPath = '';
-    }
-    render(state);
-  } catch (e) {
-    state.plan = null;
-    state.error = e;
-    render(state);
-  }
-}
-
-async function doSavePlan() {
-  if (!state.plan) return;
-  try {
-    const name = state.plan.specPath.split(/[\\/]/).pop().replace(/\.ya?ml$/i, '') + '-plan.json';
-    const res = await api.savePlan(state.plan.json, name);
-    if (res && res.path) {
-      state.savedPath = res.path;
-      render(state);
-    }
-  } catch (e) {
-    state.error = e;
-    render(state);
-  }
-}
-
-// ---------------------------------------------------------------------
-// Scan actions
-// ---------------------------------------------------------------------
-
-async function doStartScan() {
-  if (scanRunDisabled()) return;
-  const req = {
-    specYaml: scanSpecText(),
-    root: state.scan.root || state.session.root,
-    excludes: state.scan.excludes
-      .split(/[,\n]/)
-      .map((x) => x.trim())
-      .filter((x) => !!x),
-  };
-  const seq = ++launchSequence; // the launch token this reply must still match
-  state.scan.running = true;
-  state.scan.cancelling = false; // a new scan always gets a live Cancel button
-  state.scan.id = null;          // the launch reply fills this in
-  state.scan.error = '';
-  state.scan.live = null;
-  state.scan.done = null;
-  state.scan.fromRestart = false;
-  render(state);
-  try {
-    const res = await api.startScan(req);
-    if (!launchReplyIsCurrent(seq, launchSequence)) {
-      // A newer launch went off while this reply was in flight, so the panel
-      // tracks that scan now. This reply's id belongs to a launch the operator
-      // moved past (its own scan:done may already have landed); applying it
-      // would clobber the running scan's id and make that scan's completion
-      // look stale, so the reply is dropped and the newer launch's state
-      // stands.
+    const res = await api.buildSpec({
+      folder: S.build.dir.trim(),
+      file: S.build.file.trim(),
+      probeDir: S.build.probe.trim(),
+    });
+    S.build.busy = false;
+    if (res && res.refusal) {
+      S.build.refusal = plainError(res.refusal);
+      // The refused spec still comes back: "Save spec for CLI" must be able
+      // to save exactly these bytes (never a silently stripped spec).
+      S.build.refusalYaml = (res && res.yaml) || '';
+      render();
       return;
     }
-    state.scan.id = res && res.id !== undefined && res.id !== null ? res.id : null;
-    // Launched: this scan's events now own the panel, and a startup LastScan
-    // fetch still in flight is stale from here on.
-    scanGeneration++;
+    S.flow = reduce(S.flow, { type: 'specBuilt', specYaml: (res && res.yaml) || '' });
+    render();
   } catch (e) {
-    if (!launchReplyIsCurrent(seq, launchSequence)) return; // a newer launch owns the panel now
-    // Synchronous refusal (no session, kernel transport, a scan already
-    // running, no spec, spec that will not parse): nothing launched, so the
-    // generation does not move and a pending restart report stays eligible.
-    state.scan.running = false;
-    state.scan.error = String((e && e.message) || e);
-    render(state);
+    S.build.busy = false;
+    showError('build', (e && e.message) || String(e));
+    render();
   }
 }
 
-async function doCancelScan() {
-  // Flip to cancelling on the click, not on the reply: CancelScan drains the
-  // scan on the backend (up to its full 30s timeout) before it resolves, and
-  // a button that stayed live meanwhile only invites second clicks. The
-  // settled reply may move the state only while the UI still tracks the scan
-  // id captured here -- never a scan started since.
-  const idAtClick = state.scan.id;
-  state.scan.cancelling = true;
-  render(state);
+async function doSaveSpec() {
+  const spec = S.flow.spec && S.flow.spec.specYaml ? S.flow.spec.specYaml : '';
+  const yaml = spec || S.build.refusalYaml || '';
+  if (!yaml) return;
+  try {
+    const res = await api.saveSpec(yaml, 'permissionreset-spec.yaml');
+    if (res && res.path) {
+      S.build.savedPath = res.path;
+      render();
+    }
+  } catch (e) {
+    showError('build', (e && e.message) || String(e));
+    render();
+  }
+}
+
+function startScanCommon(asVerify) {
+  if (S.scan.running) return;
+  if (S.preview.running || S.applyOp.running) return;
+  const spec = S.flow.spec && S.flow.spec.specYaml;
+  if (!spec) {
+    showError('scan', 'scan needs a spec: capture one in this window or load a spec file');
+    render();
+    return;
+  }
+  const c = folderCheck();
+  if (!c.ok) {
+    showError(asVerify ? 'verify' : 'scan', c.message || 'choose the folder to repair');
+    render();
+    return;
+  }
+  S.flow = reduce(S.flow, { type: 'scanStarted' });
+  S.scan.running = true;
+  S.scan.asVerify = !!asVerify;
+  S.scan.id = null;
+  S.scan.progress = null;
+  S.scan.cancelling = false;
+  S.scan.errorText = '';
+  S.scan.saveError = '';
+  const seq = ++S.scan.latestSeq;
+  const req = {
+    specYaml: spec,
+    root: c.clean || S.form.folder.trim(),
+    excludes: excludesList(),
+    wholeExport: !!S.form.wholeExport,
+  };
+  if (isMock) req.total = 315; // mock-only knob: a short walk to watch
+  const p = api.startScan(req);
+  p.then((res) => {
+    if (!launchReplyIsCurrent(seq, S.scan.latestSeq)) return;
+    S.scan.id = res && res.id;
+    render();
+  }).catch((e) => {
+    if (S.scan.latestSeq !== seq) return;
+    S.scan.running = false;
+    S.scan.asVerify = false;
+    showError(asVerify ? 'verify' : 'scan', (e && e.message) || String(e));
+    render();
+  });
+  render();
+}
+
+async function doCancel() {
+  if (S.scan.cancelling) return;
+  const idAtClick = S.scan.running ? S.scan.id : S.preview.running ? S.preview.id : null;
+  const previewWasRunning = S.preview.running;
+  if (!S.scan.running && !previewWasRunning) return;
+  S.scan.cancelling = true;
+  S.preview.cancelling = true;
+  render();
   try {
     await api.cancelScan();
-    // Drained: the cancelled scan:done event is emitted before (or delivered
-    // beside) this reply, and it clears cancelling for its own id.
   } catch (e) {
-    // A cancel racing the scan's own finish is not an error worth surfacing;
-    // re-enable the button, but only for the scan this click belonged to.
-    if (cancelReplyIsCurrent(idAtClick, state.scan.id)) state.scan.cancelling = false;
+    // scan "already finishing" or a race with the done event: the done event
+    // (which the backend emits before CancelScan returns) owns the verdict.
   }
-  render(state);
-}
-
-async function doChooseSpec() {
-  state.scan.error = '';
-  try {
-    const res = await api.chooseSpec();
-    if (res && res.path) {
-      state.scan.specFile = res;
-      state.scan.useFile = true;
-    }
-  } catch (e) {
-    state.scan.error = String((e && e.message) || e);
+  // The reply must not flip a NEWER operation's Cancel button back on:
+  if (!cancelReplyIsCurrent(idAtClick, S.scan.running ? S.scan.id : S.preview.running ? S.preview.id : null)) {
+    if (S.scan.running || S.preview.running) return; // a newer op owns the UI now
   }
-  render(state);
+  S.scan.cancelling = false;
+  S.preview.cancelling = false;
+  render();
 }
 
-// The last persisted report, shown labelled as pre-restart until a fresh scan
-// replaces it. A corrupt saved file is surfaced in the panel, not as a global
-// error card.
-async function loadLastScan() {
-  const gen = scanGeneration;
-  const stale = () => scanGeneration !== gen; // a scan started or finished meanwhile
-  try {
-    const res = await api.lastScan();
-    if (stale()) return; // its result (or in-flight state) owns the panel now
-    if (res && res.found && res.report) {
-      state.scan.done = { report: res.report, error: '', saveError: '' };
-      state.scan.fromRestart = true;
-    }
-  } catch (e) {
-    if (!stale()) state.scan.error = String((e && e.message) || e);
+function launchPreview() {
+  if (S.preview.running || S.applyOp.running || S.scan.running) return;
+  if (!canPreview(S.flow)) {
+    showError('apply', 'scan first: only a complete scan that finds differences can be previewed');
+    render();
+    return;
   }
-  render(state);
+  S.flow = reduce(S.flow, { type: 'previewStarted' });
+  S.applySub = 'summary';
+  S.applyOp.shownResult = false;
+  S.preview.running = true;
+  S.preview.id = null;
+  S.preview.progress = null;
+  S.preview.cancelling = false;
+  S.preview.errorText = '';
+  S.preview.expiresAt = 0;
+  const seq = ++S.preview.latestSeq;
+  api.previewApply({ wholeExport: !!S.form.wholeExport })
+    .then((res) => {
+      if (!opReplyIsCurrent(seq, S.preview.latestSeq)) return;
+      S.preview.id = res && res.id;
+      render();
+    })
+    .catch((e) => {
+      if (S.preview.latestSeq !== seq) return;
+      S.preview.running = false;
+      showError('apply', (e && e.message) || String(e));
+      render();
+    });
+  render();
 }
 
-function setScratch(path) {
-  applyScratch(state.verify.scratch === path ? '' : path);
-  state.verify.picking = false;
-  render(state);
+function doApplyNow() {
+  const p = S.flow.preview;
+  if (!p) return;
+  const acks = acksFor(S.acksStored, p.previewId);
+  S.flow = reduce(S.flow, { type: 'applyStarted' });
+  S.applyOp.running = true;
+  S.applyOp.shownResult = false;
+  S.applyOp.id = null;
+  S.applyOp.progress = null;
+  S.applyOp.errorText = '';
+  S.applyOp.saveError = '';
+  const seq = ++S.applyOp.latestSeq;
+  api.startApply({
+    previewId: p.previewId,
+    ackRecovery: !!acks.ackRecovery,
+    ackCanary: !!acks.ackCanary,
+    ackWholeExport: !!acks.ackWholeExport,
+  })
+    .then((res) => {
+      if (!opReplyIsCurrent(seq, S.applyOp.latestSeq)) return;
+      S.applyOp.id = res && res.id;
+      render();
+    })
+    .catch((e) => {
+      if (S.applyOp.latestSeq !== seq) return;
+      S.applyOp.running = false;
+      showError('apply', (e && e.message) || String(e));
+      render();
+    });
+  render();
 }
 
-async function doSave() {
-  if (!state.result) return;
-  try {
-    const res = await api.saveSpec(state.result.yaml, state.outputName);
-    if (res && res.path) {
-      state.savedPath = res.path;
-      render(state);
-    }
-  } catch (e) {
-    state.error = e;
-    render(state);
-  }
+function enterApplyFresh() {
+  S.flow = reduce(S.flow, { type: 'enter', step: 'apply' });
+  S.applySub = 'summary';
+  if (canPreview(S.flow)) launchPreview();
+  else S.applyOp.shownResult = !!S.flow.apply;
+  render();
 }
 
-function doCopy() {
-  const text = state.plan ? state.plan.json : state.result ? state.result.yaml : '';
-  if (!text) return;
-  navigator.clipboard && navigator.clipboard.writeText(text).catch(() => {});
-  state.copied = true;
-  render(state);
-  setTimeout(() => {
-    state.copied = false;
-    render(state);
-  }, 1400);
+function doBack(to) {
+  const dropId = S.flow.current === 'apply' && S.flow.preview && to !== 'apply';
+  S.flow = reduce(S.flow, { type: 'back', to });
+  if (dropId) api.invalidatePreview().catch(() => {});
+  if (to !== 'apply') S.applySub = 'summary';
+  render();
 }
 
-function applyErrorFix(kind) {
-  if (kind === 'mount') {
-    state.rail.transport = 'userspace';
-    state.error = null;
-  } else if (kind === 'reversed') {
-    state.marks = { ...state.marks, file: null };
-    state.error = null;
-  }
-  render(state);
+function doRedo() {
+  const step = S.flow.current;
+  const next = reduce(S.flow, { type: 'redo' });
+  S.flow = next;
+  S.err = null;
+  if (step === 'scan') startScanCommon(false);
+  else if (step === 'verify') startScanCommon(true);
+  else if (step === 'apply' && canPreview(next)) launchPreview();
+  else render();
 }
 
-onSessionLost((reason) => {
-  state.session = { connected: false, root: '', server: '', export: '', transport: '', warnings: [], lostReason: reason || 'unknown' };
-  state.tree = { nodes: {} };
-  state.marks = { dir: null, file: null };
-  state.result = null;
-  state.error = null;
-  render(state);
-});
-
-onBusy((phase) => {
-  state.busy = phase || '';
-  render(state);
-});
+// ---------------------------------------------------------------------
+// events from api.js — every one passes an id guard first
+// ---------------------------------------------------------------------
 
 onScanProgress((p) => {
-  if (!scanEventIsCurrent(state.scan.id, p && p.id)) return; // an older scan's tick
-  state.scan.live = p;
-  if (!state.scan.running) state.scan.running = true;
-  render(state);
+  if (!scanEventIsCurrent(S.scan.id, p && p.id)) return;
+  S.scan.progress = p;
+  render();
 });
 
 onScanDone((d) => {
-  if (!scanEventIsCurrent(state.scan.id, d && d.id)) return; // an older scan's verdict
-  // A finished scan ends any pending startup LastScan's claim on the panel,
-  // including one whose response races this event from behind.
-  scanGeneration++;
-  state.scan.running = false;
-  state.scan.cancelling = false;
-  state.scan.id = null; // this scan is over; a late reply for it changes nothing
-  state.scan.live = null;
-  state.scan.done = d || null;
-  state.scan.fromRestart = false;
-  render(state);
+  if (!scanEventIsCurrent(S.scan.id, d && d.id)) return;
+  const asVerify = S.scan.asVerify;
+  S.scan.running = false;
+  S.scan.asVerify = false;
+  S.scan.id = null;
+  S.scan.cancelling = false;
+  S.scan.errorText = (d && d.error) || '';
+  S.scan.saveError = (d && d.saveError) || '';
+  S.finished = false;
+  S.flow = reduce(S.flow, { type: asVerify ? 'verifyDone' : 'scanDone', report: d ? d.report : null });
+  render();
+});
+
+onApplyPreviewProgress((p) => {
+  if (!opEventIsCurrent(S.preview.id, p && p.id)) return;
+  S.preview.progress = p;
+  render();
+});
+
+onApplyPreviewDone((d) => {
+  if (!opEventIsCurrent(S.preview.id, d && d.id)) return;
+  S.preview.running = false;
+  S.preview.id = null;
+  S.preview.cancelling = false;
+  S.preview.errorText = (d && d.error) || '';
+  S.preview.expiresAt = d && d.previewId ? Date.now() + PREVIEW_TTL_MS : 0;
+  S.acksStored = null; // acknowledgements are fresh per preview id
+  S.applySub = 'summary';
+  S.flow = reduce(S.flow, {
+    type: 'previewDone',
+    previewId: (d && d.previewId) || '',
+    report: d ? d.report : null,
+    differedAtLastScan: d ? d.differedAtLastScan : null,
+  });
+  render();
+});
+
+onApplyProgress((p) => {
+  if (!opEventIsCurrent(S.applyOp.id, p && p.id)) return;
+  S.applyOp.progress = p;
+  render();
+});
+
+onApplyDone((d) => {
+  if (!opEventIsCurrent(S.applyOp.id, d && d.id)) return;
+  S.applyOp.running = false;
+  S.applyOp.id = null;
+  S.applyOp.errorText = (d && d.error) || '';
+  S.applyOp.saveError = (d && d.saveError) || '';
+  S.applyOp.shownResult = true;
+  S.closeBlocked = '';
+  S.flow = reduce(S.flow, { type: 'applyDone', report: d ? d.report : null });
+  render();
+});
+
+onSessionLost((reason) => {
+  const pl = plainError(reason || 'connection closed');
+  S.banner = pl.sentence + ' Your fields are still filled in; reconnect on the Connect screen.';
+  S.err = null;
+  S.scan.running = false;
+  S.scan.asVerify = false;
+  S.scan.id = null;
+  S.preview.running = false;
+  S.preview.id = null;
+  S.flow = reduce(S.flow, { type: 'sessionLost' });
+  render();
+});
+
+onCloseBlocked((reason) => {
+  const pl = plainError(reason || 'an apply is running');
+  S.closeBlocked = pl.sentence + ' The window stays open until it finishes.';
+  render();
+});
+
+onBusy((phase) => {
+  S.busyPhase = phase || '';
 });
 
 // ---------------------------------------------------------------------
-// Render: titlebar
+// delegated DOM events
 // ---------------------------------------------------------------------
 
-function renderTitlebar(s) {
-  return [
-    el('span', { class: 'titlebar__name' }, ['build-spec']),
-    el('span', { class: 'titlebar__tagline' }, ['— capture a permissionreset spec from two exemplars']),
-    el('span', { class: 'titlebar__spacer' }, []),
-    el('button', {
-      class: 'btn btn--ghost btn--sm titlebar__action',
-      title: 'build-spec --sacl-plan: turn a permissionreset spec into the JSON plan Set-SaclOnly -Plan reads',
-      disabled: !!s.busy,
-      onclick: doSaclPlan,
-    }, [icon('file', 12), document.createTextNode('SACL plan from spec…')]),
-    el('span', { class: 'titlebar__version' }, [s.caps.version ? 'v' + s.caps.version.replace(/^v/, '') : (isMock ? 'mock' : '')]),
-  ];
-}
+const FIELD_MAP = {
+  'f-server': ['form', 'server'],
+  'f-export': ['form', 'export'],
+  'f-uid': ['form', 'uid'],
+  'f-gid': ['form', 'gid'],
+  'f-gids': ['form', 'gids'],
+  'f-folder': ['form', 'folder'],
+  'f-timeout': ['form', 'rpcTimeoutMs'],
+  'f-retries': ['form', 'retryBudget'],
+  'f-retrydelay': ['form', 'retryBaseMs'],
+  'f-dir': ['build', 'dir'],
+  'f-file': ['build', 'file'],
+  'f-probe': ['build', 'probe'],
+  'excludes-text': ['form', 'excludesText'],
+};
 
-// ---------------------------------------------------------------------
-// Render: rail
-// ---------------------------------------------------------------------
-
-function renderRail(s) {
-  const out = [];
-
-  if (s.session.lostReason) {
-    out.push(
-      el('div', { class: 'rail-notice' }, [
-        el('strong', {}, ['Session lost']),
-        el('span', {}, [': ' + s.session.lostReason + '. Reconnect to continue.']),
-      ])
-    );
+function liveConnectGate() {
+  // Re-check the folder field and the button while the operator types,
+  // without a full re-render (that would drop the caret).
+  const fb = document.getElementById('folder-feedback');
+  if (fb) {
+    const c = folderCheck();
+    fb.textContent = c.ok ? 'Folder looks well formed; the server confirms it exists.' : c.message;
+    fb.className = 'field__msg ' + (c.ok ? 'is-ok' : 'is-bad');
   }
-
-  out.push(
-    el('div', { style: 'display:flex;flex-direction:column;gap:11px' }, [
-      el('div', { style: 'display:flex;align-items:center;justify-content:space-between' }, [
-        el('span', { class: 'ep-eyebrow' }, ['Connection']),
-        el('span', { class: 'session-dot' + (s.session.connected ? ' is-connected' : '') }, [
-          el('span', { class: 'session-dot__led' }, []),
-          document.createTextNode('NFSv4.1 session'),
-        ]),
-      ]),
-      renderTransportField(s),
-      s.rail.transport === 'kernel' ? renderMountField(s) : renderServerExportFields(s),
-    ])
-  );
-
-  out.push(el('div', { class: 'hr' }, []));
-
-  out.push(
-    el('div', { style: 'display:flex;flex-direction:column;gap:11px' }, [
-      el('div', { style: 'display:flex;align-items:center;justify-content:space-between' }, [
-        el('span', { class: 'ep-eyebrow' }, ['Identity — AUTH_SYS']),
-        el('span', { style: 'font-size:10px;color:var(--ep-walnut)' }, [s.caps.credentialFromProcess ? 'optional' : 'required']),
-      ]),
-      el('div', { class: 'row-2' }, [
-        el('label', { class: 'field' }, [
-          el('span', { class: 'field__label' }, ['uid']),
-          el('span', { class: 'field__input-row' }, [
-            el('input', {
-              value: s.rail.uid,
-              placeholder: s.caps.credentialFromProcess ? 'process default' : '',
-              'data-focus': 'rail.uid',
-              oninput: (e) => { state.rail.uid = e.target.value; render(state); },
-            }),
-          ]),
-        ]),
-        el('label', { class: 'field' }, [
-          el('span', { class: 'field__label' }, ['gid']),
-          el('span', { class: 'field__input-row' }, [
-            el('input', {
-              value: s.rail.gid,
-              placeholder: s.caps.credentialFromProcess ? 'process default' : '',
-              'data-focus': 'rail.gid',
-              oninput: (e) => { state.rail.gid = e.target.value; render(state); },
-            }),
-          ]),
-        ]),
-      ]),
-      el('label', { class: 'field' }, [
-        el('span', { class: 'field__label' }, ['Auxiliary gids']),
-        el('span', { class: 'field__input-row' }, [
-          el('input', {
-            value: s.rail.gids,
-            placeholder: '10000,10020',
-            'data-focus': 'rail.gids',
-            oninput: (e) => { state.rail.gids = e.target.value; render(state); },
-          }),
-        ]),
-      ]),
-      el('p', { class: 'hint' }, ['These authorize the read. They are the client credential — never written into the spec.']),
-    ])
-  );
-
-  out.push(el('div', { class: 'hr' }, []));
-
-  out.push(renderAdvanced(s));
-
-  out.push(el('div', { class: 'hr' }, []));
-
-  out.push(
-    el('div', { style: 'display:flex;gap:8px' }, [
-      s.session.connected
-        ? el('button', { class: 'btn btn--secondary', style: 'flex:1;height:36px', onclick: doDisconnect }, ['Disconnect'])
-        : el('button', {
-            class: 'btn btn--primary',
-            style: 'flex:1;height:36px',
-            disabled: connectDisabled(),
-            onclick: doConnect,
-          }, [s.busy === 'connecting' ? el('span', { class: 'spinner' }, []) : null, document.createTextNode(s.busy === 'connecting' ? 'Connecting…' : 'Connect')]),
-    ])
-  );
-
-  return out;
+  const btn = document.querySelector('[data-action="connect"]');
+  if (btn) btn.disabled = !connectVm().canConnect;
 }
 
-function renderTransportField(s) {
-  const kernelAllowed = s.caps.kernelTransport;
-  return el('div', { style: 'display:flex;flex-direction:column;gap:9px' }, [
-    el('span', { class: 'ep-eyebrow' }, ['Transport']),
-    el('div', { class: 'pillgroup' }, [
-      el('button', {
-        class: s.rail.transport === 'userspace' ? 'is-active' : '',
-        disabled: s.session.connected,
-        onclick: () => { state.rail.transport = 'userspace'; render(state); },
-      }, ['userspace']),
-      kernelAllowed
-        ? el('button', {
-            class: s.rail.transport === 'kernel' ? 'is-active' : '',
-            disabled: s.session.connected,
-            onclick: () => { state.rail.transport = 'kernel'; render(state); },
-          }, ['kernel'])
-        : null,
-    ]),
-    el('p', { class: 'hint' }, [
-      s.rail.transport === 'kernel'
-        ? 'Reads system.nfs4_acl from a mounted export. Linux only, and the mount must be vers=4.1.'
-        : 'Talks NFSv4.1 straight to FlashBlade with AUTH_SYS. No mount needed — the default on macOS and Windows.',
-    ]),
-  ]);
-}
-
-function renderMountField(s) {
-  return el('label', { class: 'field' }, [
-    el('span', { class: 'field__label' }, ['Mount point']),
-    el('span', { class: 'field__input-row' }, [
-      el('input', {
-        value: s.rail.mountPath,
-        disabled: s.session.connected,
-        'data-focus': 'rail.mountPath',
-        oninput: (e) => { state.rail.mountPath = e.target.value; render(state); },
-      }),
-    ]),
-  ]);
-}
-
-function renderServerExportFields(s) {
-  const exportField = s.exports.supported
-    ? renderExportSelect(s)
-    : el('label', { class: 'field' }, [
-        el('span', { class: 'field__label' }, ['Export']),
-        el('span', { class: 'field__input-row' }, [
-          el('input', {
-            value: s.rail.export,
-            placeholder: '/data',
-            disabled: s.session.connected,
-            'data-focus': 'rail.export',
-            oninput: (e) => { state.rail.export = e.target.value; render(state); },
-          }),
-        ]),
-      ]);
-
-  return el('div', { style: 'display:flex;flex-direction:column;gap:11px' }, [
-    el('label', { class: 'field' }, [
-      el('span', { class: 'field__label' }, ['Server']),
-      el('span', { class: 'field__input-row' }, [
-        el('input', {
-          value: s.rail.server,
-          disabled: s.session.connected,
-          'data-focus': 'rail.server',
-          oninput: (e) => { state.rail.server = e.target.value; render(state); },
-        }),
-      ]),
-    ]),
-    exportField,
-  ]);
-}
-
-function renderExportSelect(s) {
-  if (s.rail.exportCustom) {
-    return el('label', { class: 'field' }, [
-      el('span', { class: 'field__label' }, ['Export']),
-      el('span', { class: 'field__input-row' }, [
-        el('input', {
-          value: s.rail.export,
-          placeholder: '/data',
-          disabled: s.session.connected,
-          'data-focus': 'rail.export',
-          oninput: (e) => { state.rail.export = e.target.value; render(state); },
-        }),
-        el('button', {
-          class: 'btn btn--ghost btn--sm',
-          disabled: s.session.connected,
-          onclick: () => { state.rail.exportCustom = false; render(state); },
-        }, ['list']),
-      ]),
-    ]);
+main.addEventListener('input', (ev) => {
+  const t = ev.target;
+  if (!t || !t.dataset) return;
+  const map = FIELD_MAP[t.id];
+  if (map) {
+    S[map[0]][map[1]] = t.value;
+    if (t.id === 'f-probe') S.build.probeTouched = true;
+    if (t.id === 'f-folder' || t.id === 'f-export' || t.id === 'f-uid' || t.id === 'f-gid') liveConnectGate();
+    return;
   }
-  const options = s.exports.list.map((p) =>
-    el('option', { value: p }, [p])
-  );
-  const select = el('select', {
-    value: s.exports.list.indexOf(s.rail.export) >= 0 ? s.rail.export : '',
-    disabled: s.session.connected,
-    onchange: (e) => {
-      if (e.target.value === '__custom__') {
-        state.rail.exportCustom = true;
-      } else {
-        state.rail.export = e.target.value;
-      }
-      render(state);
-    },
-  }, [
-    el('option', { value: '' }, ['— choose —']),
-    ...options,
-    el('option', { value: '__custom__' }, ['Custom…']),
-  ]);
-  select.value = s.exports.list.indexOf(s.rail.export) >= 0 ? s.rail.export : '';
-  return el('label', { class: 'field' }, [
-    el('span', { class: 'field__label' }, ['Export']),
-    el('span', { class: 'field__input-row' }, [select]),
-  ]);
-}
+  if (t.id === 'f-whole') S.form.wholeExport = !!t.checked;
+});
 
-function renderAdvanced(s) {
-  const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  chev.setAttribute('width', '12');
-  chev.setAttribute('height', '12');
-  chev.setAttribute('viewBox', '0 0 24 24');
-  chev.setAttribute('class', 'advtoggle__chev' + (s.rail.advancedOpen ? ' is-open' : ''));
-  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  use.setAttribute('href', '#i-chev-r');
-  chev.appendChild(use);
-
-  const children = [
-    el('button', { class: 'advtoggle', onclick: () => { state.rail.advancedOpen = !state.rail.advancedOpen; render(state); } }, [
-      chev,
-      document.createTextNode('Advanced'),
-    ]),
-  ];
-  if (s.rail.advancedOpen) {
-    children.push(
-      el('div', { class: 'advpanel' }, [
-        el('label', {}, [
-          document.createTextNode('rpc-timeout (ms)'),
-          el('input', { value: String(s.rail.rpcTimeoutMs), 'data-focus': 'rail.rpcTimeoutMs', oninput: (e) => { state.rail.rpcTimeoutMs = e.target.value; render(state); } }),
-        ]),
-        el('label', {}, [
-          document.createTextNode('retry-budget'),
-          el('input', { value: String(s.rail.retryBudget), 'data-focus': 'rail.retryBudget', oninput: (e) => { state.rail.retryBudget = e.target.value; render(state); } }),
-        ]),
-        el('label', {}, [
-          document.createTextNode('retry-base-delay (ms)'),
-          el('input', { value: String(s.rail.retryBaseMs), 'data-focus': 'rail.retryBaseMs', oninput: (e) => { state.rail.retryBaseMs = e.target.value; render(state); } }),
-        ]),
-      ])
-    );
+main.addEventListener('change', (ev) => {
+  const t = ev.target;
+  if (!t || !t.dataset) return;
+  if (t.id === 'f-whole') {
+    S.form.wholeExport = !!t.checked;
+    S.focusId = 'f-whole';
+    render();
+    return;
   }
-  return el('div', { style: 'display:flex;flex-direction:column;gap:9px' }, children);
-}
-
-// ---------------------------------------------------------------------
-// Render: explorer
-// ---------------------------------------------------------------------
-
-function matchesFilter(name) {
-  if (!state.filter) return true;
-  return name.toLowerCase().indexOf(state.filter.toLowerCase()) >= 0;
-}
-
-function renderExplorer(s) {
-  const picking = s.verify.enabled && s.verify.picking;
-  const head = el('div', { class: 'explorer__head' }, [
-    el('div', { class: 'explorer__title-row' }, [
-      el('div', { style: 'display:flex;flex-direction:column;gap:4px' }, [
-        el('span', { class: 'ep-eyebrow' }, [picking ? 'Choosing scratch directory' : 'Step 2 — mark two exemplars']),
-        el('h1', { class: 'explorer__title' }, [picking ? 'Click a folder to hold the probes' : 'Pick one folder and one file']),
-      ]),
-      el('div', { class: 'explorer__tools' }, [
-        el('span', { class: 'filterbox' }, [
-          icon('search', 13),
-          el('input', {
-            placeholder: 'Filter this folder',
-            value: s.filter,
-            'data-focus': 'filter',
-            oninput: (e) => { state.filter = e.target.value; render(state); },
-          }),
-        ]),
-        el('button', { class: 'iconbtn', title: 'Refresh', onclick: refreshTree }, [icon('refresh', 14)]),
-      ]),
-    ]),
-    el('p', { class: 'explorer__blurb' }, [
-      picking
-        ? 'Two probe objects are written into the folder you pick, read back, then removed. Pick a folder you can write to — it must not be either exemplar.'
-        : "build-spec reads the ACL from these two objects only — nothing is scanned, nothing is changed. The folder's ACL becomes the rule for every directory; the file's ACL becomes the rule for every file.",
-    ]),
-    picking
-      ? el('div', { class: 'pickbar' }, [
-          el('span', { class: 'pickbar__text' }, [s.verify.scratch || 'No scratch folder chosen yet']),
-          el('button', { class: 'btn btn--ghost btn--sm', onclick: () => { state.verify.picking = false; render(state); } }, ['Cancel']),
-        ])
-      : el('div', { class: 'slots' }, [
-          renderSlot('dir', s),
-          renderSlot('file', s),
-        ]),
-    renderBreadcrumb(s),
-  ]);
-
-  const treeEl = el('div', { class: 'tree' }, renderTreeRows(s));
-
-  return [head, treeEl];
-}
-
-function renderSlot(kind, s) {
-  const path = s.marks[kind];
-  const bad = kind === 'file' && s.error && classifyError(s.error) === 'reversed';
-  const cls = 'slot' + (path ? ' is-filled' : '') + (bad ? ' is-bad' : '');
-  return el('div', { class: cls }, [
-    el('div', { class: 'slot__label' }, [
-      icon(kind === 'dir' ? 'folder' : 'file', 15),
-      document.createTextNode(kind === 'dir' ? 'Directory exemplar' : 'File exemplar'),
-    ]),
-    el('span', { class: 'slot__path' }, [path || (kind === 'dir' ? 'Click a folder in the tree' : 'Click a file in the tree')]),
-  ]);
-}
-
-function renderBreadcrumb(s) {
-  const root = s.session.root || '';
-  const parts = root.split('/').filter(Boolean);
-  const items = [document.createTextNode(s.rail.server || '')];
-  parts.forEach((p) => {
-    items.push(el('span', { style: 'opacity:.5' }, ['/']));
-    items.push(el('b', {}, [p]));
-  });
-  return el('div', { class: 'breadcrumb' }, items);
-}
-
-function renderTreeRows(s) {
-  const root = s.session.root;
-  if (!root) {
-    return [el('div', { style: 'padding:20px;color:var(--ep-walnut);font-size:12.5px' }, ['Connect to browse the export.'])];
-  }
-  const rows = [];
-  function walk(path, depth) {
-    const node = state.tree.nodes[path];
-    if (!node) return;
-    let visible = node.entries;
-    const anyFilter = !!state.filter;
-    if (anyFilter) visible = visible.filter((e) => matchesFilter(e.name));
-    if (node.truncated) {
-      rows.push(
-        el('div', { class: 'filter-notice', style: 'padding-left:' + (10 + depth * 20) + 'px' }, [
-          'Showing first ' + node.entries.length + ' entries; type to filter',
-        ])
-      );
-    }
-    visible.forEach((entry) => {
-      const childPath = (path === '/' ? '' : path) + '/' + entry.name;
-      const excluded = entry.name === '.snapshot';
-      const picking = s.verify.enabled && s.verify.picking;
-      const selectable = !excluded && !entry.isSymlink && (!picking || entry.isDir);
-      const isScratch = s.verify.enabled && s.verify.scratch === childPath;
-      const markedKind = s.marks.dir === childPath ? 'dir' : s.marks.file === childPath ? 'file' : null;
-      const bad = markedKind === 'file' && s.error && classifyError(s.error) === 'reversed';
-      const rowCls = ['row'];
-      if ((markedKind || isScratch) && !bad) rowCls.push('is-marked');
-      if (isScratch) rowCls.push('is-scratch');
-      if (bad) rowCls.push('is-bad');
-      if (excluded) rowCls.push('is-excluded');
-      if (entry.isSymlink) rowCls.push('is-symlink');
-      if (picking && !selectable) rowCls.push('is-excluded');
-
-      const childNode = state.tree.nodes[childPath];
-      const expanded = !!(childNode && childNode.expanded);
-
-      const twisty = entry.isDir
-        ? el('button', {
-            class: 'row__twisty',
-            onclick: (e) => { e.stopPropagation(); toggleExpand(childPath); },
-          }, [icon(expanded ? 'chev-d' : 'chev-r', 12)])
-        : el('span', { class: 'row__twisty is-hidden' }, []);
-
-      const checked = markedKind || isScratch;
-      const check = el('span', { class: 'row__check' + (checked ? (bad ? ' is-bad' : ' is-marked') : '') + (selectable ? '' : ' is-hidden') },
-        checked ? [icon('check', 11)] : []);
-
-      let tag = excluded ? 'excluded by default' : entry.isSymlink ? 'symlink' : entry.isDir ? 'directory' : 'file';
-      if (markedKind === 'dir') tag = 'directory exemplar';
-      if (markedKind === 'file') tag = bad ? 'not a file' : 'file exemplar';
-      if (isScratch) tag = markedKind === 'dir' ? 'directory exemplar · scratch' : 'scratch';
-
-      const row = el('div', {
-        class: rowCls.join(' '),
-        style: 'padding-left:' + (12 + depth * 20) + 'px',
-        onclick: () => {
-          if (!selectable) return;
-          if (picking) { setScratch(childPath); return; }
-          mark(entry.isDir ? 'dir' : 'file', childPath);
-        },
-      }, [
-        check,
-        twisty,
-        el('span', { class: 'row__icon is-' + (entry.isDir ? 'dir' : 'file') + (checked ? ' is-marked' : '') }, [icon(entry.isDir ? 'folder' : 'file', 16)]),
-        el('span', { class: 'row__name' + (checked || entry.isDir ? ' is-strong' : '') }, [entry.name]),
-        el('span', { class: 'row__spacer' }, []),
-        entry.isSymlink ? el('span', { class: 'row__tag' }, [icon('link', 11), document.createTextNode(' ' + tag)]) : el('span', { class: 'row__tag' + (checked ? ' is-marked' : '') + (bad ? ' is-bad' : '') }, [tag]),
-      ]);
-      rows.push(row);
-
-      if (entry.isDir && expanded) {
-        walk(childPath, depth + 1);
-      }
-    });
-  }
-  if (!state.tree.nodes[root]) {
-    rows.push(el('div', { style: 'padding:20px;color:var(--ep-walnut);font-size:12.5px' }, ['Loading…']));
-  } else {
-    walk(root, 0);
-  }
-  return rows;
-}
-
-// ---------------------------------------------------------------------
-// Render: inspector
-// ---------------------------------------------------------------------
-
-function renderInspector(s) {
-  const out = [];
-
-  if (s.error) {
-    const kind = classifyError(s.error);
-    const titles = {
-      mount: 'Mount is not NFSv4.1',
-      reversed: 'Both exemplars are directories',
-      replay: 'ACL cannot be replayed over NFSv4.1',
-      other: 'build-spec failed',
+  if (t.id === 'ack-recovery' || t.id === 'ack-canary' || t.id === 'ack-whole') {
+    const p = S.flow.preview;
+    if (!p) return;
+    const cur = acksFor(S.acksStored, p.previewId);
+    const next = {
+      key: ackKey(p.previewId),
+      ackRecovery: t.id === 'ack-recovery' ? !!t.checked : cur.ackRecovery,
+      ackCanary: t.id === 'ack-canary' ? !!t.checked : cur.ackCanary,
+      ackWholeExport: t.id === 'ack-whole' ? !!t.checked : cur.ackWholeExport,
     };
-    const fixLabels = { mount: 'Switch to userspace', reversed: 'Clear the file slot' };
-    const actions = [];
-    if (fixLabels[kind]) {
-      actions.push(el('button', { class: 'btn btn--secondary btn--sm', onclick: () => applyErrorFix(kind) }, [fixLabels[kind]]));
+    S.acksStored = next;
+    S.focusId = t.id;
+    render();
+  }
+});
+
+main.addEventListener('click', (ev) => {
+  const btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
+  if (!btn || btn.disabled) return;
+  const action = btn.dataset.action;
+  const step = btn.dataset.step;
+  switch (action) {
+    case 'connect': doConnect(); break;
+    case 'build': doBuild(); break;
+    case 'save-spec': doSaveSpec(); break;
+    case 'reset-examples':
+      S.build.dir = '';
+      S.build.file = '';
+      S.build.refusal = null;
+      render();
+      break;
+    case 'continue-scan':
+      S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
+      S.err = null;
+      render();
+      break;
+    case 'start-scan': startScanCommon(false); break;
+    case 'start-verify': startScanCommon(true); break;
+    case 'cancel-scan': doCancel(); break;
+    case 'preview': launchPreview(); break;
+    case 'preview-again': enterApplyFresh(); break;
+    case 'to-step':
+      if (step === 'apply') enterApplyFresh();
+      else if (step === 'scan') { S.flow = reduce(S.flow, { type: 'enter', step: 'scan' }); startScanCommon(false); }
+      else if (step === 'build') { S.flow = reduce(S.flow, { type: 'enter', step: 'build' }); render(); }
+      else if (step === 'verify') { S.flow = reduce(S.flow, { type: 'enter', step: 'verify' }); render(); }
+      break;
+    case 'enter-confirm': S.applySub = 'confirm'; render(); break;
+    case 'apply-now': doApplyNow(); break;
+    case 'back': if (step) doBack(step); break;
+    case 'redo': doRedo(); break;
+    case 'finish': S.finished = true; render(); break;
+    case 'dismiss-error': S.err = null; render(); break;
+    case 'open-runbook': api.openRunbook(); break;
+    case 'browse': openBrowse(btn.dataset.fieldTarget); break;
+    default: break;
+  }
+});
+
+// ---------------------------------------------------------------------
+// browse dialog (one-level list via listDir — not a tree)
+// ---------------------------------------------------------------------
+
+async function refreshBrowse() {
+  const my = S.browse;
+  if (!my) return;
+  my.loading = true;
+  my.error = '';
+  try {
+    const res = await api.listDir(my.path, 500);
+    if (S.browse !== my) return; // closed or re-pointed while loading
+    my.entries = ((res && res.entries) || []).map((e) => ({
+      name: e.name,
+      isDir: !!e.isDir,
+      isSymlink: !!e.isSymlink,
+      path: joinPath(my.path, e.name),
+    }));
+    my.truncated = !!(res && res.truncated);
+    my.loading = false;
+  } catch (e) {
+    if (S.browse !== my) return;
+    my.loading = false;
+    my.error = ((e && e.message) || 'could not list this folder');
+  }
+  render();
+}
+
+function openBrowse(fieldId) {
+  const kind = fieldId === 'f-file' ? 'file' : 'folder';
+  const val = fieldId === 'f-file' ? S.build.file : fieldId === 'f-dir' ? S.build.dir : S.build.probe;
+  const start = val && String(val).trim() ? parentPath(String(val).trim()) : (cleanPosix(S.form.export || '/'));
+  S.browse = { field: fieldId, kind, path: start, entries: [], truncated: false, loading: true, error: '' };
+  render();
+  refreshBrowse();
+}
+
+dialogHost.addEventListener('click', (ev) => {
+  const btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
+  if (!btn || btn.disabled) return;
+  const my = S.browse;
+  if (!my) return;
+  const action = btn.dataset.action;
+  const actionPath = btn.dataset.path;
+  if (action === 'browse-enter' && actionPath) {
+    my.path = actionPath;
+    refreshBrowse();
+    return;
+  }
+  if (action === 'browse-up') {
+    my.path = parentPath(my.path);
+    refreshBrowse();
+    return;
+  }
+  if (action === 'browse-pick' && actionPath) {
+    applyBrowseValue(actionPath);
+    return;
+  }
+  if (action === 'browse-choose') {
+    applyBrowseValue(my.path);
+    return;
+  }
+  if (action === 'browse-close') {
+    S.browse = null;
+    render();
+  }
+});
+
+function applyBrowseValue(path) {
+  const my = S.browse;
+  if (!my) return;
+  if (my.field === 'f-file') S.build.file = path;
+  else if (my.field === 'f-dir') S.build.dir = path;
+  else {
+    S.build.probe = path;
+    S.build.probeTouched = true;
+  }
+  S.browse = null;
+  render();
+}
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  if (S.browse) {
+    S.browse = null;
+    render();
+    return;
+  }
+  const open = main.querySelectorAll('details[open]');
+  if (open.length) {
+    open[open.length - 1].removeAttribute('open');
+  }
+});
+
+// A live preview id expires client-side too: re-check the confirm gate on a
+// slow timer so the button says "expired" without waiting for a refusal.
+setInterval(() => {
+  if (S.flow.preview && S.preview.expiresAt > 0 && applyPhase() === 'confirm' && Date.now() > S.preview.expiresAt) {
+    render();
+  }
+}, 30000);
+
+// ---------------------------------------------------------------------
+// boot: restore the persisted reports as HISTORY only (never an unlock)
+// ---------------------------------------------------------------------
+
+async function boot() {
+  const seqAtBoot = S.scan.latestSeq;
+  try {
+    const res = await api.lastScan();
+    if (res && res.found && S.scan.latestSeq === seqAtBoot && !S.flow.scan) {
+      S.flow = reduce(S.flow, { type: 'scanDone', report: res.report, historical: true });
     }
-    actions.push(el('button', { class: 'btn btn--ghost btn--sm', onclick: () => api.openRunbook() }, ['Open runbook']));
-
-    out.push(
-      el('div', { class: 'errcard' }, [
-        el('div', { class: 'errcard__head' }, [icon('alert', 17), el('span', { class: 'errcard__title' }, [titles[kind]])]),
-        el('pre', { class: 'errcard__body' }, [String(s.error.message || s.error)]),
-        el('div', { class: 'errcard__actions' }, actions),
-      ])
-    );
-  }
-
-  if (s.plan) {
-    out.push(renderPlan(s));
-    out.push(...renderScanSection(s));
-    return out;
-  }
-
-  if (s.result) {
-    const id = s.result.identity || {};
-    out.push(
-      el('div', { style: 'display:flex;flex-direction:column;gap:16px' }, [
-        el('div', { style: 'display:flex;flex-direction:column;gap:11px' }, [
-          el('span', { class: 'ep-eyebrow' }, ['ACL identity summary — distinct DACL principals']),
-          el('div', { class: 'idcards' }, [
-            idCard(id.special, 'Special', principalNames(id, 'special', 'dacl') || 'no OWNER@ GROUP@ EVERYONE@', false),
-            idCard(id.named, 'Named', 'name@domain', false),
-            idCard(id.numericUser, 'Numeric user', 'uid as the server returned it', true),
-            idCard(id.numericGroup, 'Numeric group', 'gid as the server returned it', true),
-          ]),
-          renderSaclIdentity(id),
-          renderPrincipals(id.principals),
-          renderVerifyBanner(id.verified),
-          s.result.hasSacl ? renderSaclBanner(s.result) : null,
-          renderNotes(s.result.notes),
-        ]),
-        renderSpecBlock(s),
-      ])
-    );
-  }
-
-  if (!s.error && !s.result) {
-    out.push(
-      el('div', { class: 'idle' }, [
-        el('span', { class: 'idle__icon' }, [icon('shield', 22)]),
-        el('span', { class: 'idle__title' }, ['No spec yet']),
-        el('span', { class: 'idle__body' }, ['Mark a folder and a file, then run. The ACL summary and the generated YAML appear here.']),
-        el('span', { class: 'idle__note' }, ['Two metadata reads. Nothing is written.']),
-      ])
-    );
-  }
-
-  out.push(...renderScanSection(s));
-  return out;
-}
-
-// The principals of one kind in one ACL ('dacl' or 'sacl'), joined for a hint.
-function principalNames(id, kind, acl) {
-  return (id.principals || [])
-    .filter((p) => p.kind === kind && p.where.indexOf(acl === 'dacl' ? 'DACL' : 'SACL') >= 0)
-    .map((p) => (p.group && kind !== 'special' ? 'g:' : '') + p.who)
-    .join(' ');
-}
-
-// The audit ACEs' principals, counted apart from the DACL's cards.
-function renderSaclIdentity(id) {
-  const c = id.sacl || {};
-  const parts = [
-    [c.special, 'special'], [c.named, 'named'], [c.numericUser, 'numeric user'], [c.numericGroup, 'numeric group'],
-  ].filter((e) => e[0] > 0).map((e) => e[0] + ' ' + e[1]);
-  if (parts.length === 0) return null;
-  return el('span', { class: 'hint' }, ['Audit (SACL) principals: ' + parts.join(', ') + '.']);
-}
-
-// Every distinct principal and the ACLs it appears in.
-function renderPrincipals(principals) {
-  if (!principals || principals.length === 0) return null;
-  return el('div', { class: 'plist' }, principals.map((p) =>
-    el('div', { class: 'plist__row' }, [
-      el('span', { class: 'plist__who' }, [(p.group && p.kind !== 'special' ? 'g:' : '') + p.who]),
-      el('span', { class: 'plist__kind' }, [p.kind]),
-      el('span', { class: 'plist__where' }, [p.where]),
-    ])
-  ));
-}
-
-function idCard(count, label, hint, warn) {
-  const n = count || 0;
-  return el('div', { class: 'idcard' + (warn && n > 0 ? ' is-warn' : '') }, [
-    el('span', { class: 'idcard__count' }, [String(n)]),
-    el('span', { class: 'idcard__label' }, [label]),
-    el('span', { class: 'idcard__hint' }, [hint]),
-  ]);
-}
-
-// Capture notes from speccapture (audit ACEs, the bypass, dropped alarm ACEs).
-function renderNotes(notes) {
-  if (!notes || notes.length === 0) return el('span', {}, []);
-  return el('div', { class: 'capnotes' }, notes.map((n) => el('span', { class: 'capnotes__line' }, ['NOTE: ' + n])));
-}
-
-function renderVerifyBanner(verified) {
-  return el('div', { class: 'verifybanner' + (verified ? ' is-passed' : '') }, [
-    icon(verified ? 'shield' : 'alert', 16),
-    el('span', { style: 'display:flex;flex-direction:column;gap:2px' }, [
-      el('span', { class: 'verifybanner__title' }, [verified ? 'Write verification: passed' : 'Write verification: not performed']),
-      el('span', { class: 'verifybanner__body' }, [
-        verified
-          ? 'Both ACLs were written and read back twice on temporary probes and reached the same canonical form. Safe to apply.'
-          : 'This is a structural snapshot of what the array returned. Apply it to a small tree first, or turn on Verify by replay.',
-      ]),
-    ]),
-  ]);
-}
-
-// The exemplars carried audit (U) ACEs, so the spec has sacl: rules. Which
-// kind decides what applying it does to every object's DACL.
-function renderSaclBanner(r) {
-  const n = (r.dirSacl || []).length + (r.fileSacl || []).length;
-  return el('div', { class: 'verifybanner is-sacl' }, [
-    icon('shield', 16),
-    el('span', { style: 'display:flex;flex-direction:column;gap:2px' }, [
-      el('span', { class: 'verifybanner__title' }, [
-        r.keepsDacl ? n + ' audit ACE(s): SACL only, DACLs kept' : n + ' audit ACE(s): SACL and DACL (--with-dacl)',
-      ]),
-      el('span', { class: 'verifybanner__body' }, [
-        r.keepsDacl
-          ? 'The rules are sacl: with no acl:, so applying the spec replaces each object\'s SACL and leaves its DACL as it is. Apply with permissionreset --sacl, or over SMB with Set-SaclOnly -Spec.'
-          : 'The rules carry acl: and sacl:, so applying the spec replaces every object\'s DACL as well. Apply with permissionreset --sacl.',
-      ]),
-    ]),
-  ]);
-}
-
-function renderPlan(s) {
-  const p = s.plan;
-  const refused = p.refused || [];
-  return el('div', { style: 'display:flex;flex-direction:column;gap:16px' }, [
-    el('div', { style: 'display:flex;flex-direction:column;gap:11px' }, [
-      el('span', { class: 'ep-eyebrow' }, ['SACL plan — build-spec --sacl-plan']),
-      el('div', { class: 'verifybanner' + (refused.length ? '' : ' is-passed') }, [
-        icon(refused.length ? 'alert' : 'shield', 16),
-        el('span', { style: 'display:flex;flex-direction:column;gap:2px' }, [
-          el('span', { class: 'verifybanner__title' }, [
-            refused.length ? 'Set-SaclOnly will refuse this plan' : 'Ready for Set-SaclOnly -Plan',
-          ]),
-          el('span', { class: 'verifybanner__body' }, [
-            refused.length
-              ? refused.join(', ') + ' carry acl: or dacl:. That spec is for permissionreset; Set-SaclOnly writes only sacl: rules.'
-              : p.rules + ' rule(s) plus the default, read from ' + p.specPath + '. Only the spec file was read.',
-          ]),
-        ]),
-      ]),
-    ]),
-    el('div', { class: 'specblock' }, [
-      el('div', { class: 'specblock__head' }, [
-        el('span', { class: 'ep-eyebrow' }, ['Plan JSON']),
-        el('div', { class: 'specblock__actions' }, [
-          el('button', { class: 'btn btn--secondary btn--sm', onclick: doCopy }, [icon('copy', 12), document.createTextNode(state.copied ? 'Copied' : 'Copy')]),
-          el('button', { class: 'btn btn--secondary btn--sm', onclick: doSavePlan }, [icon('download', 12), document.createTextNode('Save')]),
-          el('button', { class: 'btn btn--ghost btn--sm', onclick: () => { state.plan = null; state.savedPath = ''; render(state); } }, ['Close']),
-        ]),
-      ]),
-      el('pre', {}, [p.json]),
-      state.savedPath ? el('span', { class: 'hint' }, ['Saved ' + state.savedPath]) : null,
-    ]),
-  ]);
-}
-
-function renderSpecBlock(s) {
-  const dirCount = (s.result.dirAces || []).length;
-  const fileCount = (s.result.fileAces || []).length;
-  const saclCount = (s.result.dirSacl || []).length + (s.result.fileSacl || []).length;
-  return el('div', { class: 'specblock' }, [
-    el('div', { class: 'specblock__head' }, [
-      el('span', { class: 'ep-eyebrow' }, ['Generated spec']),
-      el('div', { class: 'specblock__actions' }, [
-        el('button', { class: 'btn btn--secondary btn--sm', onclick: doCopy }, [icon('copy', 12), document.createTextNode(state.copied ? 'Copied' : 'Copy')]),
-        el('button', { class: 'btn btn--secondary btn--sm', onclick: doSave }, [icon('download', 12), document.createTextNode('Save')]),
-      ]),
-    ]),
-    el('pre', {}, [s.result.yaml]),
-    el('div', { class: 'chips' }, [
-      s.result.keepsDacl ? el('span', { class: 'chip' }, ['DACLs kept, not written']) : el('span', { class: 'chip' }, [dirCount + ' directory ACEs']),
-      s.result.keepsDacl ? null : el('span', { class: 'chip' }, [fileCount + ' file ACEs']),
-      s.result.hasSacl ? el('span', { class: 'chip' }, [saclCount + ' audit ACEs']) : null,
-      el('span', { class: 'chip' }, ['ACE order preserved']),
-    ]),
-  ]);
-}
-
-// ---------------------------------------------------------------------
-// Render: scan panel
-// ---------------------------------------------------------------------
-
-function baseName(p) {
-  return String(p || '').split(/[\\/]/).pop() || String(p || '');
-}
-
-function fmtCount(n) {
-  return Number(n || 0).toLocaleString();
-}
-
-function fmtElapsedNs(ns) {
-  const s = Number(ns || 0) / 1e9;
-  if (!isFinite(s) || s <= 0) return '';
-  if (s < 90) return s.toFixed(1) + 's';
-  return Math.floor(s / 60) + 'm ' + Math.round(s % 60) + 's';
-}
-
-// Verdict wording, plain words only. "All objects match" is reserved for the
-// engine's own all-match verdict; an incomplete scan must never read as a
-// success and is never styled as one. cls carries a verdict's own banner
-// class; only nothing-compared has a style of its own: its own amber, neither
-// the green of a pass nor the neutral banner a mismatch or an incomplete run
-// shares.
-function scanVerdict(rep) {
-  const c = rep.counts || {};
-  switch (rep.verdict) {
-    case 'all match':
-      return { title: 'All objects match', passed: true, iconName: 'shield' };
-    case 'nothing-compared':
-      // Warning style, never the shield: the walk finished but the spec
-      // compared nothing (no rule applied to anything scanned). The report's
-      // warning line names the command line's exit 4 for the same outcome.
-      return { title: 'Nothing compared', passed: false, iconName: 'alert', cls: 'is-nothing' };
-    case 'mismatches':
-      return { title: 'Mismatches found', passed: false, iconName: 'alert' };
-    case 'cancelled':
-      return { title: 'Cancelled', passed: false, iconName: 'refresh' };
-    case 'incomplete': {
-      const n = Number(c.unreadableDirs || 0);
-      return {
-        title: n > 0 ? 'Incomplete: ' + fmtCount(n) + ' directories could not be read, their contents were not checked' : 'Incomplete: not every object could be checked',
-        passed: false,
-        iconName: 'alert',
-      };
+  } catch (e) { /* no persisted scan is the normal first-run state */ }
+  try {
+    const resA = await api.lastApply();
+    if (resA && resA.found && !S.flow.apply) {
+      S.flow = reduce(S.flow, { type: 'applyDone', report: resA.report, historical: true });
+      S.applyOp.shownResult = true;
     }
-    default:
-      return { title: 'Incomplete: the scan stopped before checking the tree', passed: false, iconName: 'alert' };
-  }
+  } catch (e) { /* same */ }
+  render();
 }
 
-function statCard(count, label, warn) {
-  return el('div', { class: 'statcard' + (warn ? ' is-warn' : '') }, [
-    el('span', { class: 'statcard__count' }, [fmtCount(count)]),
-    el('span', { class: 'statcard__label' }, [label]),
-  ]);
-}
-
-// scanConnMismatch reports whether a finished report came from a different
-// endpoint than the live connection: the persisted report is keyed to the
-// scan's server/export, and a "different connection" (or none matching) must
-// be said out loud -- the verdict below describes THAT tree, not this one.
-// While connected, any difference in server or export counts, an unset side
-// included; while disconnected there is no current connection to differ
-// from.
-function scanConnMismatch(rep) {
-  if (!state.session.connected) return false;
-  return (rep.server || '') !== (state.session.server || '') || (rep.export || '') !== (state.session.export || '');
-}
-
-function renderScanDone(d, fromRestart) {
-  const rep = d.report || {};
-  const c = rep.counts || {};
-  const v = scanVerdict(rep);
-  const out = [];
-
-  // The report must say WHICH tree it describes: server, export, root, on
-  // every result, so a saved panel can never be read as the current one's.
-  const bannerBody = [];
-  bannerBody.push([rep.server || '(no server)', rep.export || '(no export)', rep.root || '(no root)'].join(' · '));
-  const el1 = fmtElapsedNs(rep.elapsedNs);
-  if (el1) bannerBody.push(el1 + ' elapsed');
-  if (rep.finishedAt && String(rep.finishedAt).indexOf('0001-01-01') !== 0) {
-    bannerBody.push('finished ' + new Date(rep.finishedAt).toLocaleString());
-  }
-  // The header line stays plain; everything the report itself adds carries the
-  // style reportBannerLines decided, so a warning is a warning under a green
-  // verdict too.
-  const lines = [];
-  if (bannerBody.length) lines.push({ text: bannerBody.join(' · '), warn: false });
-  reportBannerLines(rep, d.error).forEach((l) => lines.push(l));
-
-  // A report from a different connection is shown in the neutral banner even
-  // when its verdict passed: success styling would vouch for a tree the
-  // operator is not connected to. The same rule keeps nothing-compared's
-  // amber off a foreign report.
-  const otherConn = scanConnMismatch(rep);
-  let bannerCls = 'verifybanner';
-  if (!otherConn) {
-    if (v.passed) bannerCls += ' is-passed';
-    else if (v.cls) bannerCls += ' ' + v.cls;
-  }
-  out.push(
-    el('div', { class: bannerCls }, [
-      icon(v.iconName, 16),
-      el('span', { style: 'display:flex;flex-direction:column;gap:2px' }, [
-        el('span', { class: 'verifybanner__title' }, [v.title]),
-      ].concat(lines.map((l) => el('span', { class: l.warn ? 'verifybanner__warn' : 'verifybanner__body' }, [l.text])))),
-    ])
-  );
-  if (otherConn) {
-    const current = (state.session.server || state.session.root || 'this connection') + (state.session.export ? ' ' + state.session.export : '');
-    out.push(el('span', { class: 'scan-connwarn' }, ['Result from a different connection — current is ' + current + '. Re-run the scan to check this one.']));
-  }
-
-  if (fromRestart) {
-    const when = rep.finishedAt && String(rep.finishedAt).indexOf('0001-01-01') !== 0
-      ? new Date(rep.finishedAt).toLocaleString()
-      : 'unknown time';
-    out.push(el('span', { class: 'hint' }, ['Result from ' + when + ', before restart']));
-  }
-
-  out.push(
-    el('div', { class: 'statcards' }, [
-      statCard(c.enumerated, 'Enumerated', false),
-      statCard(c.matched, 'Matched', false),
-      statCard(c.mismatched, 'Mismatched', Number(c.mismatched || 0) > 0),
-      statCard(c.noConstraint, 'No constraint', Number(c.noConstraint || 0) > 0),
-      statCard(c.unreadableDirs, 'Unreadable dirs', Number(c.unreadableDirs || 0) > 0),
-      statCard(c.excluded, 'Excluded', false),
-      statCard(c.errors, 'Errors', Number(c.errors || 0) > 0),
-    ])
-  );
-
-  const chips = [fmtCount(c.symlinks) + ' symlinks (not followed)', fmtCount(c.objectErrors) + ' unreadable objects', fmtCount(c.walkErrors) + ' walk errors'];
-  out.push(el('div', { class: 'chips' }, chips.map((t) => el('span', { class: 'chip' }, [t]))));
-
-  if ((rep.problems || []).length) {
-    out.push(el('pre', { class: 'scan-problems' }, [rep.problems.join('\n')]));
-    out.push(el('span', { class: 'hint' }, ['First problems only — up to 200 lines of the mismatch/error log.']));
-  }
-  if (d.saveError) {
-    out.push(el('span', { class: 'scan-error' }, ['Report could not be saved for restart: ' + d.saveError]));
-  }
-  return out;
-}
-
-function renderScanSection(s) {
-  const sc = s.scan;
-  const specLabel = sc.useFile && sc.specFile
-    ? 'Spec: ' + baseName(sc.specFile.path)
-    : state.result
-    ? 'Spec: captured in this window'
-    : 'No spec yet — capture one above, or load a spec file.';
-
-  const panel = [
-    el('div', { style: 'display:flex;flex-direction:column;gap:9px' }, [
-      el('div', { style: 'display:flex;align-items:center;justify-content:space-between' }, [
-        el('span', { class: 'ep-eyebrow' }, ['Scan — check the tree against the spec']),
-        el('span', { class: 'chip' }, ['read-only']),
-      ]),
-      el('p', { class: 'hint' }, [
-        'The scan reads every object under a root and compares each one with the spec. It changes nothing on the share.',
-      ]),
-      el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px' }, [
-        el('span', { class: 'hint', style: 'overflow-wrap:anywhere' }, [specLabel]),
-        el('div', { class: 'specblock__actions' }, [
-          el('button', {
-            class: 'btn btn--ghost btn--sm',
-            disabled: sc.running || !!s.busy,
-            title: 'build-spec-compatible YAML spec to scan against',
-            onclick: doChooseSpec,
-          }, ['Load file…']),
-          el('button', {
-            class: 'btn btn--ghost btn--sm',
-            disabled: !state.result || sc.running,
-            onclick: () => { state.scan.useFile = false; render(state); },
-          }, ['Use captured']),
-        ]),
-      ]),
-      el('div', { class: 'row-2' }, [
-        el('label', { class: 'field' }, [
-          el('span', { class: 'field__label' }, ['Scan root']),
-          el('span', { class: 'field__input-row' }, [
-            el('input', {
-              value: sc.root,
-              placeholder: s.session.root || '/data',
-              disabled: sc.running,
-              'data-focus': 'scan.root',
-              oninput: (e) => { state.scan.root = e.target.value; render(state); },
-            }),
-          ]),
-        ]),
-        el('label', { class: 'field' }, [
-          el('span', { class: 'field__label' }, ['Extra excludes']),
-          el('span', { class: 'field__input-row' }, [
-            el('input', {
-              value: sc.excludes,
-              placeholder: 'tmp/**, .snapshot',
-              disabled: sc.running,
-              'data-focus': 'scan.excludes',
-              oninput: (e) => { state.scan.excludes = e.target.value; render(state); },
-            }),
-          ]),
-        ]),
-      ]),
-      el('div', { style: 'display:flex;gap:8px;align-items:center' }, [
-        el('button', {
-          class: 'btn btn--primary',
-          disabled: scanRunDisabled(),
-          title: s.session.connected ? '' : 'Connect first',
-          onclick: doStartScan,
-        }, [
-          sc.running ? el('span', { class: 'spinner' }, []) : null,
-          document.createTextNode(sc.running ? 'Scanning…' : 'Scan'),
-        ]),
-        el('button', {
-          class: 'btn btn--secondary',
-          disabled: !sc.running || sc.cancelling,
-          onclick: doCancelScan,
-        }, [sc.cancelling ? 'Cancelling…' : 'Cancel']),
-      ]),
-    ]),
-  ];
-
-  if (sc.error) {
-    panel.push(el('span', { class: 'scan-error' }, [sc.error]));
-  }
-
-  if (sc.running) {
-    const p = sc.live || { enumerated: 0, excluded: 0, symlinks: 0, errors: 0, elapsedMs: 0 };
-    const liveChips = [
-      'enumerated ' + fmtCount(p.enumerated),
-      'excluded ' + fmtCount(p.excluded),
-      'symlinks ' + fmtCount(p.symlinks),
-      'errors so far ' + fmtCount(p.errors),
-      (Number(p.elapsedMs || 0) / 1000).toFixed(1) + 's',
-    ];
-    panel.push(el('div', { style: 'display:flex;flex-direction:column;gap:5px' }, [
-      el('div', { class: 'chips' }, liveChips.map((t) => el('span', { class: 'chip' }, [t]))),
-      el('span', { class: 'hint' }, ['Live counts from the walk. Match and mismatch totals arrive with the report.']),
-    ]));
-  }
-
-  if (!sc.running && sc.done && sc.done.report) {
-    panel.push(...renderScanDone(sc.done, sc.fromRestart));
-  }
-
-  panel.push(
-    el('p', { class: 'scan-footnote' }, [
-      'Footnote — the scan writes nothing to scanned objects. NFSv4 specs: before walking, the engine proves the audit-bypass privilege by creating and removing one short-lived probe directory under the scan root (a spec with sacl: rules also writes the spec’s own ACL to that probe; a sacl: spec is not scannable yet and shows as incomplete). Posix specs create no probe. Apart from that probe, the scan changes nothing on the share.',
-    ])
-  );
-
-  return [el('div', { class: 'hr' }, []), el('div', { style: 'display:flex;flex-direction:column;gap:11px;padding-top:2px' }, panel)];
-}
-
-// ---------------------------------------------------------------------
-// Render: footer + cli
-// ---------------------------------------------------------------------
-
-function busyLabel(phase) {
-  const labels = { connecting: 'Connecting…', listing: 'Listing…', capturing: 'Capturing…', verifying: 'Verifying…', saving: 'Saving…', planning: 'Planning…' };
-  return labels[phase] || '';
-}
-
-function renderFooter(s) {
-  const out = [];
-  out.push(
-    el('label', { class: 'footer__output' }, [
-      el('span', { class: 'field__label', style: 'text-transform:uppercase;letter-spacing:.1em;font-size:10.5px' }, ['Output file']),
-      el('span', { class: 'footer__output-row' }, [
-        el('input', {
-          value: s.outputName,
-          'data-focus': 'outputName',
-          oninput: (e) => { state.outputName = e.target.value; render(state); },
-        }),
-        el('span', { class: 'footer__output-note' }, ['never overwrites an existing file']),
-      ]),
-    ])
-  );
-
-  out.push(
-    el('label', { class: 'footer__verify', onclick: () => { toggleVerify(); render(state); } }, [
-      el('span', { class: 'switch' + (s.verify.enabled ? ' is-on' : '') }, [el('span', { class: 'switch__knob' }, [])]),
-      el('span', {}, [
-        el('span', { class: 'footer__verify-title', style: 'display:block' }, ['Verify by replay']),
-        el('span', { class: 'footer__verify-body', style: 'display:block' }, ['Writes two temporary probes, then removes them']),
-      ]),
-    ])
-  );
-
-  out.push(
-    el('label', { class: 'footer__verify', onclick: () => { toggleWithDacl(); render(state); } }, [
-      el('span', { class: 'switch' + (s.withDacl ? ' is-on' : '') }, [el('span', { class: 'switch__knob' }, [])]),
-      el('span', {}, [
-        el('span', { class: 'footer__verify-title', style: 'display:block' }, ['Also write the DACL']),
-        el('span', { class: 'footer__verify-body', style: 'display:block' }, ['With audit ACEs only: acl: beside sacl:']),
-      ]),
-    ])
-  );
-
-  if (!s.verify.enabled) {
-    out.push(
-      el('label', { class: 'footer__verify', onclick: () => { state.acceptUnproven = !state.acceptUnproven; render(state); } }, [
-        el('span', { class: 'switch' + (s.acceptUnproven ? ' is-on' : '') }, [el('span', { class: 'switch__knob' }, [])]),
-        el('span', {}, [
-          el('span', { class: 'footer__verify-title', style: 'display:block' }, ['Read without proof']),
-          el('span', { class: 'footer__verify-body', style: 'display:block' }, ['Unsafe on some arrays: the read can empty inherited auditing. Verify by replay proves it first']),
-        ]),
-      ])
-    );
-  }
-
-  if (s.verify.enabled) {
-    const chosen = !!s.verify.scratch;
-    const row = [
-      el('span', { class: 'scratchpath' + (chosen ? ' is-set' : ''), title: chosen ? s.verify.scratch : '' }, [
-        chosen ? s.verify.scratch : 'No folder chosen',
-      ]),
-      el('button', {
-        class: 'btn btn--secondary btn--sm',
-        disabled: !s.session.connected,
-        onclick: () => { state.verify.picking = !state.verify.picking; render(state); },
-      }, [s.verify.picking ? 'Cancel' : chosen ? 'Change…' : 'Pick folder…']),
-    ];
-    if (s.rail.transport === 'kernel') {
-      row.push(el('button', { class: 'btn btn--ghost btn--sm', onclick: doChooseScratch }, ['Browse…']));
-    }
-    out.push(
-      el('label', { class: 'footer__scratch' }, [
-        el('span', { class: 'field__label' }, ['Scratch']),
-        el('span', { class: 'footer__scratch-row' }, row),
-      ])
-    );
-  }
-
-  out.push(el('span', { class: 'footer__spacer' }, []));
-
-  const hintText = s.result
-    ? (state.savedPath ? 'Saved ' + state.savedPath : 'Capture complete')
-    : scratchCollides() ? 'Scratch must differ from both exemplars'
-    : (s.verify.enabled && !s.verify.scratch && s.marks.dir && s.marks.file) ? 'Pick a scratch folder'
-    : (s.marks.dir && s.marks.file ? '2 exemplars marked' : 'Mark a folder and a file');
-  out.push(
-    el('div', { class: 'footer__run' }, [
-      el('span', { class: 'footer__ready-hint' + (s.result ? ' is-done' : '') }, [hintText]),
-      el('button', {
-        class: 'btn btn--primary btn--lg',
-        disabled: runDisabled(),
-        onclick: doRun,
-      }, [
-        s.busy ? el('span', { class: 'spinner' }, []) : null,
-        document.createTextNode(s.busy ? busyLabel(s.busy) : (s.verify.enabled ? 'Capture and verify' : 'Capture')),
-      ]),
-    ])
-  );
-
-  return out;
-}
-
-// shq single-quotes an argument for a POSIX shell. The CLI line is text an
-// operator copies into a terminal, so any path with a space or a glob
-// character has to survive the paste intact.
-function shq(v) {
-  const s = String(v);
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s)) return s;
-  return "'" + s.split("'").join("'\\''") + "'";
-}
-
-function buildCliLine(s) {
-  if (s.plan) return 'build-spec --sacl-plan ' + shq(s.plan.specPath);
-  const parts = ['build-spec', '--transport', s.rail.transport];
-  if (s.rail.transport === 'kernel') {
-    // mount point implied by kernel session, nothing to add
-  } else {
-    parts.push('--server', s.rail.server || '<SERVER>', '--export', shq(s.rail.export || '<EXPORT>'));
-  }
-  if (s.rail.uid !== '' || s.rail.gid !== '') {
-    parts.push('--auth-uid', s.rail.uid || '<UID>', '--auth-gid', s.rail.gid || '<GID>');
-    if (s.rail.gids) parts.push('--auth-gids', s.rail.gids);
-  }
-  if (Number(s.rail.rpcTimeoutMs) !== 30000) parts.push('--rpc-timeout', Number(s.rail.rpcTimeoutMs) + 'ms');
-  if (Number(s.rail.retryBudget) !== 5) parts.push('--retry-budget', String(Number(s.rail.retryBudget)));
-  if (Number(s.rail.retryBaseMs) !== 100) parts.push('--retry-base-delay', Number(s.rail.retryBaseMs) + 'ms');
-  parts.push('--output', shq(s.outputName));
-  if (s.withDacl) parts.push('--with-dacl');
-  if (s.verify.enabled) parts.push('--verify-write', shq(s.verify.scratch || '<SCRATCH>'));
-  parts.push(shq(s.marks.dir || '<DIRECTORY>'), shq(s.marks.file || '<FILE>'));
-  return parts.join(' ');
-}
-
-// ---------------------------------------------------------------------
-// Root render
-// ---------------------------------------------------------------------
-
-export function render(s) {
-  const active = document.activeElement;
-  const focusKey = active && active.getAttribute && active.getAttribute('data-focus');
-  const selStart = focusKey && typeof active.selectionStart === 'number' ? active.selectionStart : null;
-  const selEnd = focusKey && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
-
-  const treeEl = document.querySelector('#explorer .tree');
-  const treeScrollTop = treeEl ? treeEl.scrollTop : null;
-
-  mount('titlebar', renderTitlebar(s));
-  mount('rail', renderRail(s));
-  mount('explorer', renderExplorer(s));
-  mount('inspector', renderInspector(s));
-  mount('footer', renderFooter(s));
-  document.getElementById('cliline').textContent = buildCliLine(s);
-
-  if (treeScrollTop !== null) {
-    const nextTree = document.querySelector('#explorer .tree');
-    if (nextTree) nextTree.scrollTop = treeScrollTop;
-  }
-
-  if (focusKey) {
-    const next = document.querySelector(`[data-focus="${focusKey}"]`);
-    if (next) {
-      next.focus();
-      if (selStart !== null) next.setSelectionRange(selStart, selEnd);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------
-// Boot
-// ---------------------------------------------------------------------
-
-render(state);
-loadCapabilities();
+render();
 loadExports();
-loadLastScan();
+boot();
