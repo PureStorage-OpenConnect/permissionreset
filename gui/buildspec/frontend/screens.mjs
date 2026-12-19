@@ -22,6 +22,7 @@ import { STEPS, stepStatus } from './flow.mjs';
 import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './verdicts.mjs';
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
+import { parseAce, modeText, rulesSummary } from './aclview.mjs';
 
 // esc is the ONE escaping helper; every interpolation in this file uses it.
 export function esc(v) {
@@ -279,11 +280,84 @@ export function renderConnect(vm) {
 // 2 Build spec
 // ---------------------------------------------------------------------
 
+// The Build step has two phases (design sections 5 and 13.2). Phase 1 marks
+// the examples and reads them ("Read examples"); a successful read lands on
+// phase 2, which shows both examples' ACLs in plain words — and the resulting
+// rules — BEFORE anything continues. "Use this spec" then freezes the bytes
+// and moves to Scan (the old Build-success transition); the read itself never
+// advances the step.
+
+const ACE_TYPE_WORD = { allow: 'Allow', deny: 'Deny', audit: 'Audit', alarm: 'Alarm' };
+
+// aceItem is one numbered entry in plain words. An unparseable line shows its
+// raw text (esc'd) — never a guess.
+function aceItem(parsed) {
+  if (parsed.type === 'unknown') {
+    return '<li class="ace ace--unknown"><code>' + esc(parsed.raw) + '</code></li>';
+  }
+  const inherited = parsed.inherited ? ' ace--inherited' : '';
+  const mark = parsed.inherited ? ' <span class="ace__inherited">(inherited)</span>' : '';
+  const typeWord = ACE_TYPE_WORD[parsed.type] || parsed.type;
+  const perms = parsed.perms.length
+    ? '<p class="ace__perms">' + esc(parsed.perms.join(', ')) + '</p>'
+    : '<p class="ace__perms">no permissions listed</p>';
+  const inherit = parsed.inherit.length
+    ? '<p class="ace__inherit">applies to: ' + esc(parsed.inherit.join(', ')) + '</p>'
+    : '';
+  return (
+    '<li class="ace ace--' + esc(parsed.type) + inherited + '">' +
+    '<p class="ace__head"><span class="ace__type ace__type--' + esc(parsed.type) + '">' + esc(typeWord) + '</span> ' +
+    '<span class="ace__who">' + esc(parsed.whoLabel) + '</span>' + mark + '</p>' +
+    perms + inherit +
+    '</li>'
+  );
+}
+
+// acePanel is one example: its path, the mode as the server reported it, and
+// the numbered entries. Owner/group IDS are not read over NFS (design 13.2's
+// closing paragraph) — the notes under the panels say so; the panel shows the
+// Owner/Group ENTRIES instead of guessing ids.
+function acePanel(kind, path, mode, aces) {
+  const list = Array.isArray(aces) ? aces : [];
+  const mt = modeText(mode);
+  const modeLine = mt
+    ? '<p class="aclpanel__mode">Mode ' + esc(mt) + ' (read from the server)</p>'
+    : '<p class="aclpanel__mode">Mode not reported by the server</p>';
+  const items = list.length
+    ? '<ol class="aclpanel__aces">' + list.map((line) => aceItem(parseAce(line))).join('') + '</ol>'
+    : '<p class="aclpanel__empty">No entries.</p>';
+  return (
+    '<div class="aclpanel">' +
+    '<p class="aclpanel__head"><span class="aclpanel__kind">' + esc(kind) + '</span> <code>' + esc(path || '') + '</code></p>' +
+    modeLine + items +
+    '</div>'
+  );
+}
+
+function aclGridBlock(read) {
+  return (
+    '<div class="aclgrid">' +
+    acePanel('FOLDER', read.dir, read.dirMode, read.dirAces) +
+    acePanel('FILE', read.file, read.fileMode, read.fileAces) +
+    '</div>' +
+    '<p class="aclgrid__note">(inherited entries are marked)</p>'
+  );
+}
+
+function specApplyBlock(dirAces, fileAces) {
+  const rs = rulesSummary(dirAces, fileAces);
+  return (
+    '<section class="specapply"><h2 class="specapply__title">The spec will apply:</h2>' +
+    '<ul class="specapply__lines">' + rs.lines.map((l) => '<li>' + esc(l) + '</li>').join('') + '</ul>' +
+    '<ul class="specapply__notes">' + rs.notes.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul>' +
+    '</section>'
+  );
+}
+
 export function renderBuild(vm) {
   const v = vm || {};
-  // Review item 3: while a rebuild runs, the exemplar fields and every
-  // downstream action are frozen — the spec on screen is being replaced, and
-  // Continue/Scan would describe the old one.
+  // Review item 3: while a read runs, the exemplar fields are frozen — the
+  // result on screen must not be typed over mid-flight.
   const busy = !!v.busy;
   const dis = busy ? ' disabled' : '';
   const pathField = (id, label, value, hint) =>
@@ -295,45 +369,19 @@ export function renderBuild(vm) {
     '</div>' + (hint ? '<p class="field__hint">' + esc(hint) + '</p>' : '') +
     '</div>';
 
-  let result = '';
-  let primaryBtn;
-  let rebuild = '';
-  if (v.refusal) {
-    result =
-      '<div class="verdict verdict--bad">' +
-      '<p class="verdict__head">' + icon('i-alert') + '<span class="verdict__tone">Attention</span></p>' +
-      '<h2 class="verdict__title">' + esc(v.refusal.sentence) + '</h2>' +
-      '<p class="verdict__line" aria-live="polite">' + esc(v.refusal.action) + '</p>' +
-      // Item 16: the refusal screen's "Save spec for CLI" deserves the same
-      // saved-path receipt the ready screen shows — the operator is being
-      // pointed at the command line from HERE.
-      (v.savedPath ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code> (never overwrites an existing file).</p>' : '') +
-      '</div>';
-    primaryBtn =
-      '<button type="button" class="btn btn--primary" data-action="reset-examples">Choose different examples</button>' +
-      '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button>';
-  } else if (v.specReady) {
-    result =
-      '<div class="verdict verdict--ok">' +
-      '<p class="verdict__head">' + icon('i-check') + '<span class="verdict__tone">OK</span></p>' +
-      '<h2 class="verdict__title">Spec ready</h2>' +
-      '<p class="verdict__line" aria-live="polite">Two rules: folders and files throughout the selected target.</p>' +
-      (v.savedPath ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code> (never overwrites an existing file).</p>' : '') +
-      '</div>';
-    primaryBtn = '<button type="button" class="btn btn--primary" data-action="continue-scan">Continue to Scan</button>';
-    rebuild = ghost('Rebuild spec', 'build');
-  } else {
-    primaryBtn =
-      '<button type="button" class="btn btn--primary" data-action="build"' + (busy || !v.canBuild ? ' disabled' : '') + '>' +
-      (busy ? 'Building\u2026' : 'Build spec') + '</button>';
-  }
+  // Item 16: the saved-path receipt follows the save action wherever it ran
+  // (phase 1's committed spec, the success view, and the refusal view).
+  const savedLine = v.savedPath
+    ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code> (never overwrites an existing file).</p>'
+    : '';
 
   // Design section 13.1: with the folder to repair gone from Connect, the
   // probe defaults to the FOLDER EXAMPLE's own path — the same place a human
-  // would test — and stays editable here. Review item 15: the real capture
-  // refuses a probe at the export root (session.checkPath), so when the
-  // effective probe (the typed value, or the default) sits at the export
-  // root the screen says so instead of dialing a guaranteed refusal.
+  // would test — and stays editable under Details (design 13.3). Review item
+  // 15: the real capture refuses a probe at the export root
+  // (session.checkPath), so when the effective probe (the typed value, or the
+  // default) sits at the export root the screen says so instead of dialing a
+  // guaranteed refusal.
   const probeHint = v.probeBlocked
     ? 'The export root itself cannot hold the probe. Pick another folder inside the export.'
     : 'Where the app creates and removes one temporary test folder to prove safe reads. Defaults to the folder example; edit to choose another.';
@@ -348,24 +396,107 @@ export function renderBuild(vm) {
     (v.probeBlocked ? '<p class="field__msg is-bad" id="probe-feedback">' + (String(v.probeDir || '').trim() ? 'The export root cannot hold the probe; choose a different folder here.' : 'Choose a probe folder: the export root is refused by the capture.') + '</p>' : '') +
     '</div>';
 
-  const specText =
+  // Design 13.3: the DACL switch is restored as optional behind Details,
+  // disabled, with the reason — this version reads and applies DACLs only.
+  const daclOff =
+    '<div class="check"><input type="checkbox" id="f-dacl" disabled />' +
+    '<label for="f-dacl">Capture audit entries too (DACL switch)</label></div>' +
+    '<p class="field__hint">Disabled: audit entries are refused by this flow, so the app reads DACLs only.</p>';
+
+  const errBlock = v.error ? '<pre class="pre--raw">' + esc(v.error.details || v.error.sentence) + '</pre>' : '';
+
+  // ----- Phase 2: a read result is on screen (success or refusal) -----
+  if (v.read) {
+    const read = v.read;
+    const rawLines = []
+      .concat((read.dirAces || []).map((l) => 'folder ' + l))
+      .concat((read.fileAces || []).map((l) => 'file ' + l))
+      .join('\n');
+    // The example fields stay live under Details here: editing either one
+    // discards this read (app.js), which is how "Choose different examples"
+    // lands back on the marked pair.
+    const readFields =
+      pathField('f-dir', 'Folder', v.dir) +
+      pathField('f-file', 'File', v.file);
+    const readDetails =
+      '<div class="field"><span class="field__label">Folder example</span><code>' + esc(read.dir || '') + '</code></div>' +
+      '<div class="field"><span class="field__label">File example</span><code>' + esc(read.file || '') + '</code></div>';
+    const specPre = read.yaml
+      ? '<div class="spec"><p class="spec__label">Spec text</p><pre class="spec__pre">' + esc(read.yaml) + '</pre>' +
+        '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec</button></div>'
+      : '';
+    const rawPre = rawLines ? '<p class="spec__label">ACE lines as stored</p><pre class="pre--raw">' + esc(rawLines) + '</pre>' : '';
+    const refuseRaw = v.refusal && v.refusal.details ? '<pre class="pre--raw">' + esc(v.refusal.details) + '</pre>' : '';
+    const phase2Details = readFields + readDetails + probe + specPre + rawPre + (v.cli ? cliBlock(v.cli) : '') + refuseRaw + errBlock;
+    const panels = aclGridBlock(read);
+
+    if (v.refusal) {
+      // Audit (SACL) examples: the same ACL view plus the refusal, which
+      // stays exactly the decision it was (design section 8, example 7):
+      // saving for the command line or choosing other examples — there is no
+      // "Use this spec" here.
+      const refusalBlock =
+        '<div class="verdict verdict--bad">' +
+        '<p class="verdict__head">' + icon('i-alert') + '<span class="verdict__tone">Attention</span></p>' +
+        '<h2 class="verdict__title">' + esc(v.refusal.sentence) + '</h2>' +
+        '<p class="verdict__line" aria-live="polite">' + esc(v.refusal.action) + '</p>' +
+        '</div>';
+      return screen(
+        heading('These are the permissions you marked') +
+        '<p class="screen__line">Read with a safe-read proof. Nothing was written to either example.</p>' +
+        panels +
+        refusalBlock +
+        savedLine +
+        details(phase2Details, 'Details — examples, probe folder, spec text, ACE lines, CLI equivalent') +
+        actionRow([
+          '<button type="button" class="btn btn--primary" data-action="reset-examples">Choose different examples</button>',
+          '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button>',
+        ])
+      );
+    }
+
+    return screen(
+      heading('These are the permissions you marked') +
+      '<p class="screen__line">Read with a safe-read proof. Nothing was written to either example.</p>' +
+      panels +
+      specApplyBlock(read.dirAces, read.fileAces) +
+      savedLine +
+      details(phase2Details, 'Details — examples, probe folder, spec text, ACE lines, CLI equivalent') +
+      actionRow([
+        '<button type="button" class="btn btn--primary" data-action="use-spec">Use this spec</button>',
+        ghost('Choose different examples', 'reset-examples'),
+      ])
+    );
+  }
+
+  // ----- Phase 1: mark the examples; this step only reads -----
+  const primaryBtn =
+    '<button type="button" class="btn btn--primary" data-action="build"' + (busy || !v.canBuild ? ' disabled' : '') + '>' +
+    (busy ? 'Reading…' : 'Read examples') + '</button>';
+  const actions = [primaryBtn];
+  if (v.specReady) {
+    // A spec already stands accepted (an earlier "Use this spec", or a
+    // refused rebuild of one): the read on this screen never touched it, and
+    // Continue still works from here.
+    actions.push(ghost('Continue to Scan', 'continue-scan'));
+  } else {
+    actions.push(backBtn('connect'));
+  }
+
+  const committedSpec =
     v.specReady && v.specText
-      ? '<div class="spec"><p class="spec__label">Spec text</p><pre class="spec__pre">' + esc(v.specText) + '</pre>' +
+      ? '<div class="spec"><p class="spec__label">Spec text (accepted)</p><pre class="spec__pre">' + esc(v.specText) + '</pre>' +
         '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec</button></div>'
       : '';
 
-  const refuseDetails = v.refusal && v.refusal.details ? '<pre class="pre--raw">' + esc(v.refusal.details) + '</pre>' : '';
-  const errBlock = v.error ? '<pre class="pre--raw">' + esc(v.error.details || v.error.sentence) + '</pre>' : '';
-
   return screen(
     heading('Build the spec') +
-    '<p class="screen__line">Mark one folder and one file. Their permissions become the rules.</p>' +
-    '<p class="screen__line">Their ACLs are read only after a safe-read proof on a probe folder.</p>' +
+    '<p class="screen__line">Mark one folder and one file whose permissions are right. This step only reads.</p>' +
     pathField('f-dir', 'Folder', v.dir) +
     pathField('f-file', 'File', v.file) +
-    result +
-    details(probe + (v.cli ? cliBlock(v.cli) : '') + refuseDetails + errBlock, 'Details — probe folder, CLI equivalent') +
-    actionRow([primaryBtn, rebuild, v.specReady || v.refusal ? '' : backBtn('connect')])
+    savedLine +
+    details(probe + daclOff + committedSpec + (v.cli ? cliBlock(v.cli) : '') + errBlock, 'Details — probe folder, DACL switch, CLI equivalent') +
+    actionRow(actions)
   );
 }
 

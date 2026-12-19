@@ -65,7 +65,11 @@ const S = {
     rpcTimeoutMs: '', retryBudget: '', retryBaseMs: '',
   },
   exports: [],
-  build: { dir: '', file: '', probe: '', busy: false, refusal: null, refusalYaml: '', savedPath: '' },
+  // Build spec (design 13.2) keeps the last READ RESULT here, not in the
+  // flow: showing both examples' ACLs is phase 2 of the screen, and only
+  // "Use this spec" commits the bytes (reduce specBuilt) and advances.
+  // read: {dir, file, dirAces, fileAces, dirMode, fileMode, yaml, daclOnly}.
+  build: { dir: '', file: '', probe: '', busy: false, refusal: null, refusalYaml: '', savedPath: '', read: null },
   scan: { running: false, asVerify: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', saveError: '' },
   preview: { running: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', expiresAt: 0 },
   applyOp: { running: false, id: null, latestSeq: 0, progress: null, errorText: '', saveError: '', shownResult: false },
@@ -78,6 +82,9 @@ const S = {
   finished: false,
   announce: '',
   focusId: null,
+  // focusCaret: the field whose caret render() restores after a read-
+  // discarding keystroke (see the render focus block).
+  focusCaret: null,
   busyPhase: '',
   // inputRev counts spec/folder/export/whole/excludes edits. Launches stamp
   // it; done handlers drop on a mismatch (item 3's revision rule).
@@ -251,6 +258,7 @@ function buildVm() {
   // applies to the effective probe: the typed value, or the default.
   const effProbe = S.build.probe || S.build.dir;
   const exportP = (S.flow.target && S.flow.target.export) || '';
+  const read = S.build.read;
   return {
     dir: S.build.dir,
     file: S.build.file,
@@ -259,9 +267,23 @@ function buildVm() {
     probeBlocked: !!(effProbe && exportP && cleanPosix(effProbe) === cleanPosix(exportP)),
     canBuild: !S.build.busy && !!(S.build.dir && S.build.file && S.build.probe),
     refusal: S.build.refusal,
+    // The read result drives phase 2 of the screen; it is NOT the flow's
+    // spec — only "Use this spec" freezes the bytes (reduce specBuilt).
+    read: read
+      ? {
+          dir: read.dir,
+          file: read.file,
+          dirAces: read.dirAces,
+          fileAces: read.fileAces,
+          dirMode: read.dirMode,
+          fileMode: read.fileMode,
+          yaml: read.yaml,
+        }
+      : null,
     // Item 3: rebuilding invalidates downstream at its START — while one
-    // runs, the old spec's Continue/Scan affordances are off.
-    specReady: !!S.flow.spec && !S.build.refusal && !S.build.busy,
+    // runs, the old spec's Continue/Scan affordances are off. An accepted
+    // spec stays ready only while no read of its own is pending on screen.
+    specReady: !!S.flow.spec && !S.build.read && !S.build.refusal && !S.build.busy,
     specText: S.flow.spec ? S.flow.spec.specYaml : '',
     savedPath: S.build.savedPath,
     cli: cliBlock('build', cliVm({ dir: S.build.dir, file: S.build.file, probeDir: S.build.probe })),
@@ -365,7 +387,10 @@ function screenFor() {
     case 'connect':
       return { html: screens.renderConnect(connectVm()), announce: 'Connect to your FlashBlade' };
     case 'build':
-      return { html: screens.renderBuild(buildVm()), announce: 'Build the spec' };
+      return {
+        html: screens.renderBuild(buildVm()),
+        announce: S.build.read ? 'These are the permissions you marked' : 'Build the spec',
+      };
     case 'scan': {
       const vm = scanVm();
       const head = vm.phase === 'result' ? scanHeadline(vm.report) : null;
@@ -446,8 +471,18 @@ function render() {
 
   if (S.focusId) {
     const n = document.getElementById(S.focusId);
-    if (n) n.focus();
+    if (n) {
+      n.focus();
+      // A keystroke that discarded a phase-2 read re-renders the screen while
+      // the operator is typing; the caret goes back to the end of the field
+      // they are in (typing a path appends far more often than it edits).
+      if (S.focusCaret === S.focusId && typeof n.setSelectionRange === 'function') {
+        const L = String(n.value || '').length;
+        try { n.setSelectionRange(L, L); } catch (e) { /* type=non-text inputs */ }
+      }
+    }
     S.focusId = null;
+    S.focusCaret = null;
   } else {
     const target = dialogHost.querySelector('[tabindex="-1"]') || document.getElementById('screen-heading');
     if (target) target.focus();
@@ -534,15 +569,20 @@ async function doBuild() {
     return;
   }
   // The probe defaults to the folder example (design section 13.1) whenever
-  // it is empty — including here, for a Rebuild whose probe was cleared.
+  // it is empty — including here, for a re-read whose probe was cleared.
   syncProbeDefault();
   S.build.busy = true;
   S.build.refusal = null;
+  S.build.refusalYaml = '';
   S.build.savedPath = '';
-  // Item 3: a rebuild STARTS by invalidating everything downstream — the
+  // Design 13.2: a read in flight supersedes any result still on screen.
+  S.build.read = null;
+  // Item 3: a read STARTS by invalidating everything downstream — the
   // old scan/preview describe bytes that may be about to change — and it
   // stamps a new input revision so a still-running scan/preview result is
-  // dropped when it lands.
+  // dropped when it lands. The flow's spec is NOT replaced here: the read
+  // result only becomes the spec when the operator accepts it ("Use this
+  // spec"), which is what reduces specBuilt.
   S.flow = reduce(S.flow, { type: 'specChanged' });
   S.inputRev++;
   render();
@@ -553,6 +593,18 @@ async function doBuild() {
       probeDir: S.build.probe,
     });
     S.build.busy = false;
+    // The read result lives on the screen until it is used or discarded;
+    // daclOnly/refusal decide which phase-2 form it renders as.
+    S.build.read = {
+      dir: S.build.dir,
+      file: S.build.file,
+      dirAces: (res && res.dirAces) || [],
+      fileAces: (res && res.fileAces) || [],
+      dirMode: (res && res.dirMode) || 0,
+      fileMode: (res && res.fileMode) || 0,
+      yaml: (res && res.yaml) || '',
+      daclOnly: !!(res && res.daclOnly),
+    };
     if (res && res.refusal) {
       S.build.refusal = plainError(res.refusal);
       // The refused spec still comes back: "Save spec for CLI" must be able
@@ -562,7 +614,6 @@ async function doBuild() {
       return;
     }
     S.build.refusalYaml = '';
-    S.flow = reduce(S.flow, { type: 'specBuilt', specYaml: (res && res.yaml) || '' });
     render();
   } catch (e) {
     S.build.busy = false;
@@ -571,12 +622,42 @@ async function doBuild() {
   }
 }
 
+// clearBuildRead discards the phase-2 read result. Any edit of an example or
+// probe field after a read does this (design 13.2: what is on screen must be
+// what the marked pair produced), landing the screen back on phase 1. A
+// refusal is part of the read result and dies with it.
+function clearBuildRead() {
+  const had = !!(S.build.read || S.build.refusal);
+  S.build.read = null;
+  S.build.refusal = null;
+  S.build.refusalYaml = '';
+  return had;
+}
+
+// doUseSpec is phase 2's primary: freeze the read's bytes as the flow's spec
+// (the old Build-success transition) and move to Scan. The read itself never
+// advanced the step; this does.
+function doUseSpec() {
+  const read = S.build.read;
+  if (!read || S.build.busy || read.daclOnly === false) return;
+  S.flow = reduce(S.flow, { type: 'specBuilt', specYaml: read.yaml || '' });
+  S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
+  S.build.read = null;
+  S.build.refusal = null;
+  S.build.refusalYaml = '';
+  S.err = null;
+  render();
+}
+
 async function doSaveSpec() {
   // Item 16: after a refusal, the bytes on screen are the refused result —
   // saving must write THOSE, not the previous DACL-only spec that may still
-  // sit in the flow.
+  // sit in the flow. In phase 2 generally, the bytes on screen are the read's
+  // own (accepted or refused); only with no read does an accepted spec's
+  // bytes become the save target.
   let yaml = '';
   if (S.build.refusal) yaml = S.build.refusalYaml || '';
+  if (!yaml && S.build.read) yaml = S.build.read.yaml || '';
   if (!yaml && S.flow.spec && S.flow.spec.specYaml) yaml = S.flow.spec.specYaml;
   if (!yaml) return;
   try {
@@ -1003,7 +1084,19 @@ main.addEventListener('input', (ev) => {
     S[map[0]][map[1]] = t.value;
     if (t.id === 'f-server' || t.id === 'f-export' || t.id === 'f-uid' || t.id === 'f-gid') liveConnectGate();
     if (t.id === 'f-dir') syncProbeDefault();
-    if (t.id === 'f-dir' || t.id === 'f-file' || t.id === 'f-probe') liveBuildGate();
+    if (t.id === 'f-dir' || t.id === 'f-file' || t.id === 'f-probe') {
+      // Design 13.2: editing an example (or the probe) after a read discards
+      // the read — the screen must never keep showing a result for a pair it
+      // no longer names. The keystroke that drops phase 2 re-renders and puts
+      // the caret back at the end of the field being typed.
+      if (clearBuildRead()) {
+        S.focusId = t.id;
+        S.focusCaret = t.id;
+        render();
+        return;
+      }
+      liveBuildGate();
+    }
     if (SCOPE_FIELDS.has(t.id)) {
       if (t.id === 'f-folder') folderInputChanged(); // model first (may untick whole-export)
       else scopeChanged();
@@ -1051,16 +1144,29 @@ main.addEventListener('click', (ev) => {
     case 'connect': doConnect(); break;
     case 'build': doBuild(); break;
     case 'save-spec': doSaveSpec(); break;
-    case 'reset-examples':
-      // A probe still equal to the example folder was the auto-default
-      // (13.1) — clear it with its source so the next example re-defaults.
-      // A hand-chosen probe survives.
-      if (S.build.probe === S.build.dir) S.build.probe = '';
-      S.build.dir = '';
-      S.build.file = '';
+    case 'use-spec': doUseSpec(); break;
+    case 'reset-examples': {
+      // Phase 2's "Choose different examples": the read result goes back to
+      // the marked pair. On a REFUSAL the refused examples themselves go too
+      // (the pair named on screen is the one the server said is unusable);
+      // after an accepted-style read the fields stay, so the operator can
+      // tweak one path and re-read.
+      const wasRefusal = !!S.build.refusal;
+      S.build.read = null;
       S.build.refusal = null;
+      S.build.refusalYaml = '';
+      S.build.savedPath = '';
+      if (wasRefusal) {
+        // A probe still equal to the example folder was the auto-default
+        // (13.1) — clear it with its source so the next example re-defaults.
+        // A hand-chosen probe survives.
+        if (S.build.probe === S.build.dir) S.build.probe = '';
+        S.build.dir = '';
+        S.build.file = '';
+      }
       render();
       break;
+    }
     case 'continue-scan':
       if (S.build.busy) break; // item 3: no downstream action mid-rebuild
       S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
@@ -1187,15 +1293,19 @@ function applyBrowseValue(path) {
   if (!my) return;
   // Item 17: the chosen value is the listing's EXACT characters — Browse
   // writes back precisely what was pointed at.
-  if (my.field === 'f-file') S.build.file = path;
-  else if (my.field === 'f-dir') {
+  if (my.field === 'f-file') {
+    S.build.file = path;
+    clearBuildRead(); // a re-picked example discards the read like a typed edit (13.2)
+  } else if (my.field === 'f-dir') {
     S.build.dir = path;
     syncProbeDefault(); // the probe follows the example only while empty (13.1)
+    clearBuildRead(); // a re-picked example discards the read like a typed edit (13.2)
   } else if (my.field === 'f-folder') {
     S.form.folder = path;
     folderInputChanged(); // a browse pick invalidates like a typed one
   } else {
     S.build.probe = path;
+    clearBuildRead(); // a re-picked probe discards the read too (13.2)
   }
   S.browse = null;
   S.focusId = 'browse-' + my.field;

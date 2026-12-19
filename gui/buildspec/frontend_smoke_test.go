@@ -207,13 +207,16 @@ has('connect result names the committed target', 'Connected to <code>fb.example<
 click('connect');
 await waitForHtml('Build the spec', 'reconnect keeps Build (no spec yet)');
 
-// ---- 2 Build: refusal path first (audit-carrying exemplars) ----
+// ---- 2 Build: refusal path first (audit-carrying exemplars, design 13.2) ----
 input('f-dir', '/data/ediscovery/case-001');
 input('f-file', '/data/ediscovery/case-001/exhibit.pdf');
 click('build');
-await waitForHtml('Choose different examples', 'SACL refusal offers both actions');
+await waitForHtml('These are the permissions you marked', 'the read lands on phase 2 even when refused');
+has('refusal shows the ACL view too', 'aclpanel');
 has('refusal: Save spec for CLI', 'Save spec for CLI');
+has('refusal: Choose different examples', 'Choose different examples');
 has('refusal names SACL', 'audit (SACL)');
+lacks('refusal has no Use this spec', 'Use this spec');
 click('reset-examples');
 await waitForHtml('value=""', 'reset clears the exemplar fields');
 
@@ -232,26 +235,47 @@ ok('background live again after the dialog closes', els.main.attrs.inert === und
 // Design 13.1: the example set the probe by default (field stays editable).
 has('probe defaults to the folder example', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
 
-// ---- 2 Build: success (typing File LAST enables Build — review item 7) ----
+// ---- 2 Build: success = a READ on phase 2; only "Use this spec" continues ----
 input('f-file', '/data/templates/file.txt');
-if (controlState('build') !== 'enabled') fail('typing both exemplars did not enable Build'); else ok('Build enables on the dependent input event');
+if (controlState('build') !== 'enabled') fail('typing both exemplars did not enable Read examples'); else ok('Read examples enables on the dependent input event');
 click('build');
-await waitForHtml('Spec ready', 'build succeeds');
-has('primary becomes Continue to Scan', 'Continue to Scan');
+await waitForHtml('These are the permissions you marked', 'read succeeds into phase 2');
+has('both example panels shown', 'aclpanel');
+has('folder mode as read', 'Mode 0770 (rwxrwx---) (read from the server)');
+has('principal labels in plain words', 'Owner (owner@)');
+has('resulting rules shown', 'Every folder under the folder to repair gets the folder permissions (5 entries).');
+has('the id note is stated', 'Owner and group ids are not read by this tool');
+has('the SMB note is stated', 'SMB-only state (protected, auto-inherit) is not visible over NFS');
+lacks('the read does not advance the step', 'Folder to repair');
+has('Use this spec is the primary', 'data-action="use-spec">Use this spec');
+// Editing an example after the read discards it: the screen is back on
+// phase 1 with the same typed values (design 13.2's read belongs to the pair
+// it names).
+input('f-file', '/data/templates/file.txt');
+has('editing an example discards the read', 'Read examples');
+lacks('the discarded read is gone', 'Use this spec');
+click('build');
+await waitForHtml('Use this spec', 'a re-read reaches phase 2 again');
 has('CLI equivalent behind Details', 'build-spec');
 has('CLI line labelled POSIX sh', 'CLI equivalent — POSIX sh');
 has('CLI line labelled PowerShell', 'CLI equivalent — PowerShell');
 
-// ---- Item 16: after a REBUILD refusal, "Save spec for CLI" must write the
-// refused bytes now on screen, not the previously built DACL spec. ----
+// ---- "Use this spec" is the only thing that freezes the bytes and moves on ----
+click('use-spec');
+await waitForHtml('Folder to repair', 'Use this spec lands on Scan');
+
+// ---- Item 16: after a RE-READ refusal, "Save spec for CLI" must write the
+// refused bytes now on screen, not the accepted DACL spec in the flow. ----
 {
+  click('back', { step: 'build' });
+  await waitForHtml('Continue to Scan', 'phase 1 offers the accepted spec again');
   const origSave = m.api.saveSpec;
   let savedYaml = null;
   m.api.saveSpec = (yaml, name) => { savedYaml = String(yaml); return origSave(yaml, name); };
   input('f-dir', '/data/ediscovery/case-001');
   input('f-file', '/data/ediscovery/case-001/exhibit.pdf');
-  click('build'); // the Rebuild spec ghost
-  await waitForHtml('Choose different examples', 'rebuild reaches the SACL refusal');
+  click('build');
+  await waitForHtml('Choose different examples', 're-read reaches the SACL refusal');
   click('save-spec');
   await waitForHtml('Saved to', 'save reports a path');
   if (savedYaml !== null && savedYaml.indexOf('U:fdS') >= 0 && savedYaml.indexOf('A:fd:OWNER@') < 0) {
@@ -260,7 +284,7 @@ has('CLI line labelled PowerShell', 'CLI equivalent — PowerShell');
     fail('Save spec after refusal wrote: ' + JSON.stringify(String(savedYaml).slice(0, 80)));
   }
   m.api.saveSpec = origSave;
-  click('reset-examples'); // back to the ready spec on screen
+  click('reset-examples'); // back to the accepted spec on screen
   await waitForHtml('Continue to Scan', 'journey resumes after the refusal detour');
 }
 
