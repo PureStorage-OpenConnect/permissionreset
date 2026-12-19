@@ -221,6 +221,8 @@ type Result struct {
 	FileACEs  []string       // formatted DACL (A/D) ACE strings for the file exemplar
 	DirSACL   []string       // formatted audit (U) ACE strings for the directory exemplar
 	FileSACL  []string       // formatted audit (U) ACE strings for the file exemplar
+	DirMode   uint32         // mode bits of the directory exemplar, from its Stat (0 when the transport reports none)
+	FileMode  uint32         // mode bits of the file exemplar, from its Stat (0 when the transport reports none)
 	KeepsDACL bool           // the YAML has DACL-keeping rules (sacl: without acl:)
 	Notes     []string       // operator notes for stderr, one line each, without a NOTE: prefix
 	YAML      []byte         // validated spec YAML, ready to write to a file
@@ -316,6 +318,8 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		return nil, err
 	}
 	res.Identity = idReport
+	res.DirMode = dirAttr.Mode
+	res.FileMode = fileAttr.Mode
 	res.addProofNote(proofNote)
 	return res, nil
 }

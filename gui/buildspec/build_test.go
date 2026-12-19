@@ -14,6 +14,8 @@ func plainResult() *speccapture.Result {
 	return &speccapture.Result{
 		DirACEs:  []string{"A::OWNER@:rwaDxtTcCoy"},
 		FileACEs: []string{"A::OWNER@:rw"},
+		DirMode:  0o750,
+		FileMode: 0o644,
 		YAML:     []byte("protocol: nfsv4\n"),
 	}
 }
@@ -97,6 +99,41 @@ func TestBuildSpecPlainResultIsDACLOnly(t *testing.T) {
 	}
 }
 
+// TestBuildSpecCarriesModes pins the mode pass-through: BuildSpec's result
+// carries the exemplars' mode bits from the capture (design section 13.2
+// shows "mode as read from the server"), and they reach the frontend under
+// dirMode / fileMode.
+func TestBuildSpecCarriesModes(t *testing.T) {
+	fake := &fakeSess{captureRes: plainResult()}
+	a := newTestApp(&fakeRuntime{})
+	a.sess = fake
+
+	res, err := a.BuildSpec(BuildRequest{Folder: "/d", File: "/f", ProbeDir: "/p"})
+	if err != nil {
+		t.Fatalf("BuildSpec: %v", err)
+	}
+	if res.DirMode != 0o750 {
+		t.Errorf("DirMode = 0%o, want 0750", res.DirMode)
+	}
+	if res.FileMode != 0o644 {
+		t.Errorf("FileMode = 0%o, want 0644", res.FileMode)
+	}
+
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dirMode", "fileMode"} {
+		if _, ok := top[name]; !ok {
+			t.Errorf("BuildResult JSON missing %q: %s", name, raw)
+		}
+	}
+}
+
 // TestBuildSpecRefusesAuditExemplar pins the refusal shape: the spec still
 // arrives (so Save spec for CLI works from this very result), the flow does
 // not continue, and nothing was stripped.
@@ -161,7 +198,7 @@ func TestBuildResultJSONNames(t *testing.T) {
 	if err := json.Unmarshal(raw, &top); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"yaml", "dirAces", "fileAces", "dirSacl", "fileSacl", "hasSacl", "keepsDacl", "notes", "identity", "daclOnly", "refusal"} {
+	for _, name := range []string{"yaml", "dirAces", "fileAces", "dirSacl", "fileSacl", "dirMode", "fileMode", "hasSacl", "keepsDacl", "notes", "identity", "daclOnly", "refusal"} {
 		if _, ok := top[name]; !ok {
 			t.Errorf("BuildResult JSON missing %q: %s", name, raw)
 		}

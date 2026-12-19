@@ -830,6 +830,11 @@ type CaptureResult struct {
 	FileAces []string `json:"fileAces"`
 	DirSacl  []string `json:"dirSacl"`
 	FileSacl []string `json:"fileSacl"`
+	// DirMode and FileMode are the exemplars' mode bits as the server reported
+	// them (0 when the transport reports none), for the design section 13.2
+	// "mode as read from the server" display.
+	DirMode  uint32 `json:"dirMode"`
+	FileMode uint32 `json:"fileMode"`
 	// HasSacl is true when either exemplar carried an audit (U) ACE.
 	HasSacl bool `json:"hasSacl"`
 	// KeepsDacl is true when the spec's rules are sacl:-only, so applying it
@@ -846,6 +851,8 @@ func toCaptureResult(r *speccapture.Result) CaptureResult {
 		FileAces:  r.FileACEs,
 		DirSacl:   r.DirSACL,
 		FileSacl:  r.FileSACL,
+		DirMode:   r.DirMode,
+		FileMode:  r.FileMode,
 		HasSacl:   r.HasSACL(),
 		KeepsDacl: r.KeepsDACL,
 		Notes:     r.Notes,
