@@ -106,10 +106,15 @@ function warningsList(report, errorText) {
   );
 }
 
+// details() carries data-keep keyed by its label so app.js's render can
+// preserve the open state across re-renders (opening Details > Logs
+// re-renders the screen; the open Details must not collapse under the
+// operator mid-read). The Logs disclosure itself persists through S.logs.
 function details(inner, label) {
   if (!inner) return '';
+  const lab = label || 'Details';
   return (
-    '<details class="details"><summary class="details__summary">' + esc(label || 'Details') + '</summary>' +
+    '<details class="details" data-keep="' + esc(lab) + '"><summary class="details__summary">' + esc(lab) + '</summary>' +
     '<div class="details__body">' + inner + '</div></details>'
   );
 }
@@ -132,6 +137,46 @@ function cliBlock(cli) {
     lines +
     '<p class="cli__note">' + esc(cli.note || 'Approximate. The app runs the same engine in-process; compare with --help.') + '</p>' +
     '</div>'
+  );
+}
+
+// LOG_LINES bounds what the Logs disclosure renders: the backend ring is
+// already 200 (app.go's logCap), and the view caps again so a hand-fed
+// longer list still shows at most the newest 200, oldest first.
+export const LOG_LINES = 200;
+
+// logsBlock is the shared "Logs" disclosure every Details block carries
+// (design 13.3): the session log from App.Logs(), escaped, monospace, newest
+// last, bounded to the last LOG_LINES lines, with a Refresh button. app.js
+// fetches on open and on Refresh only — this block never polls. There is no
+// Copy button: no copy helper exists in this app.
+export function logsBlock(logs) {
+  const L = logs || {};
+  const lines = Array.isArray(L.lines) ? L.lines.slice(-LOG_LINES) : [];
+  const body = L.loading
+    ? '<p class="field__hint">Loading…</p>'
+    : L.error
+    ? '<p class="field__msg is-bad">' + esc(L.error) + '</p>'
+    : lines.length
+    ? '<pre class="logs__pre">' + esc(lines.join('\n')) + '</pre>'
+    : '<p class="field__hint">No log lines yet.</p>';
+  return (
+    '<details class="logs" data-logs' + (L.open ? ' open' : '') + '>' +
+    '<summary class="details__summary">Logs</summary>' +
+    '<div class="logs__body">' + body +
+    '<button type="button" class="btn btn--sm" data-action="logs-refresh"' + (L.loading ? ' disabled' : '') + '>' +
+    icon('i-refresh') + ' Refresh</button>' +
+    '</div></details>'
+  );
+}
+
+// treeBlock is the Details row that opens the full tree browser (design 13.3)
+// from the Build spec and Scan pre-scan screens. Choose fills the last path
+// field the operator focused; the hint says so on the row itself.
+function treeBlock() {
+  return (
+    '<div class="field"><button type="button" class="btn btn--sm" id="browse-tree" data-action="browse-tree">Browse the full tree</button>' +
+    '<p class="field__hint">Opens a directory tree with a filter and a breadcrumb; Choose fills the path field you focused last.</p></div>'
   );
 }
 
@@ -253,7 +298,11 @@ export function renderConnect(vm) {
     '<input class="field__input" id="f-retries" data-field="f-retries" type="text" inputmode="numeric" value="' + esc(v.retryBudget || '') + '"' + dis + ' placeholder="5" /></div>' +
     '<div class="field"><label class="field__label" for="f-retrydelay">Retry base delay (ms)</label>' +
     '<input class="field__input" id="f-retrydelay" data-field="f-retrydelay" type="text" inputmode="numeric" value="' + esc(v.retryBaseMs || '') + '"' + dis + ' placeholder="100" /></div>' +
-    '<p class="field__hint">Transport: direct userspace NFSv4.1 (the only one this app uses).</p>';
+    // Design 13.3: the transport returns as a FIXED read-only line (no
+    // selector); the reason it is the only one is stated with it. The
+    // Connect request keeps sending transport 'userspace' (app.js).
+    '<p class="transport__line">Transport: Userspace (the only transport in this app)</p>' +
+    '<p class="field__hint">The kernel transport needs a mount, which Windows and macOS do not have.</p>';
 
   return screen(
     heading('Connect to your FlashBlade') +
@@ -271,7 +320,7 @@ export function renderConnect(vm) {
     '</div>' +
     '<p class="field__hint">Both uid and gid are required.</p>' +
     '<p class="field__hint">The folder to repair is chosen on the Scan screen, after the examples are seen.</p>' +
-    details(adv, 'Details — transport, auxiliary gids, timeouts') +
+    details(adv + logsBlock(v.logs), 'Details — transport, auxiliary gids, timeouts, logs') +
     actionRow([primary('Connect', 'connect', busy || !v.canConnect)])
   );
 }
@@ -397,11 +446,12 @@ export function renderBuild(vm) {
     '</div>';
 
   // Design 13.3: the DACL switch is restored as optional behind Details,
-  // disabled, with the reason — this version reads and applies DACLs only.
+  // disabled, with the reason. It is never rendered checked and never sent
+  // true: build.go forces WithDACL off in the Go request regardless.
   const daclOff =
     '<div class="check"><input type="checkbox" id="f-dacl" disabled />' +
-    '<label for="f-dacl">Capture audit entries too (DACL switch)</label></div>' +
-    '<p class="field__hint">Disabled: audit entries are refused by this flow, so the app reads DACLs only.</p>';
+    '<label for="f-dacl">Also write the DACL</label></div>' +
+    '<p class="field__hint">Audit entries are not supported in this version, so this switch is off.</p>';
 
   const errBlock = v.error ? '<pre class="pre--raw">' + esc(v.error.details || v.error.sentence) + '</pre>' : '';
 
@@ -427,7 +477,7 @@ export function renderBuild(vm) {
       : '';
     const rawPre = rawLines ? '<p class="spec__label">ACE lines as stored</p><pre class="pre--raw">' + esc(rawLines) + '</pre>' : '';
     const refuseRaw = v.refusal && v.refusal.details ? '<pre class="pre--raw">' + esc(v.refusal.details) + '</pre>' : '';
-    const phase2Details = readFields + readDetails + probe + specPre + rawPre + (v.cli ? cliBlock(v.cli) : '') + refuseRaw + errBlock;
+    const phase2Details = readFields + readDetails + probe + treeBlock() + specPre + rawPre + (v.cli ? cliBlock(v.cli) : '') + refuseRaw + errBlock + logsBlock(v.logs);
     const panels = aclGridBlock(read);
 
     if (v.refusal) {
@@ -447,7 +497,7 @@ export function renderBuild(vm) {
         panels +
         refusalBlock +
         savedLine +
-        details(phase2Details, 'Details — examples, probe folder, spec text, ACE lines, CLI equivalent') +
+        details(phase2Details, 'Details — examples, probe folder, tree browser, spec text, ACE lines, CLI equivalent, logs') +
         actionRow([
           '<button type="button" class="btn btn--primary" data-action="reset-examples">Choose different examples</button>',
           '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button>',
@@ -461,7 +511,7 @@ export function renderBuild(vm) {
       panels +
       specApplyBlock(read.dirAces, read.fileAces) +
       savedLine +
-      details(phase2Details, 'Details — examples, probe folder, spec text, ACE lines, CLI equivalent') +
+      details(phase2Details, 'Details — examples, probe folder, tree browser, spec text, ACE lines, CLI equivalent, logs') +
       actionRow([
         '<button type="button" class="btn btn--primary" data-action="use-spec">Use this spec</button>',
         ghost('Choose different examples', 'reset-examples'),
@@ -495,7 +545,7 @@ export function renderBuild(vm) {
     pathField('f-dir', 'Folder', v.dir) +
     pathField('f-file', 'File', v.file) +
     savedLine +
-    details(probe + daclOff + committedSpec + (v.cli ? cliBlock(v.cli) : '') + errBlock, 'Details — probe folder, DACL switch, CLI equivalent') +
+    details(probe + daclOff + treeBlock() + committedSpec + (v.cli ? cliBlock(v.cli) : '') + errBlock + logsBlock(v.logs), 'Details — probe folder, DACL switch, tree browser, CLI equivalent, logs') +
     actionRow(actions)
   );
 }
@@ -560,8 +610,9 @@ export function renderScan(vm) {
         '<textarea class="field__input" id="excludes-text" data-field="excludes-text" rows="2">' + esc(v.excludesText || '') + '</textarea>' +
         '<p class="field__hint">Comma- or newline-separated patterns, on top of the spec’s own excludes.</p></div>' +
         fullReport +
-        cliBlock(v.cli),
-        'Details — extra excludes, full report, CLI equivalent'
+        cliBlock(v.cli) +
+        logsBlock(v.logs),
+        'Details — extra excludes, full report, CLI equivalent, logs'
       ) +
       actionRow([primaryBtn, secondaryBtn, backBtn('build')])
     );
@@ -600,8 +651,10 @@ export function renderScan(vm) {
     details(
       '<div class="field"><label class="field__label" for="excludes-text">Extra excludes</label>' +
       '<textarea class="field__input" id="excludes-text" data-field="excludes-text" rows="2">' + esc(v.excludesText || '') + '</textarea></div>' +
-      cliBlock(v.cli),
-      'Details — extra excludes, CLI equivalent'
+      treeBlock() +
+      cliBlock(v.cli) +
+      logsBlock(v.logs),
+      'Details — extra excludes, tree browser, CLI equivalent, logs'
     ) +
     actionRow([primary(again, 'start-scan', v.busy || !v.canRun), backBtn('build')])
   );
@@ -664,8 +717,9 @@ export function renderApply(vm) {
       details(
         (v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '') +
         (v.report && Array.isArray(v.report.sample) ? '<ul class="pathlist">' + v.report.sample.map((p) => '<li><code>' + esc(p) + '</code></li>').join('') + '</ul>' : '') +
-        cliBlock(v.cli),
-        'Details — sample report, CLI equivalent'
+        cliBlock(v.cli) +
+        logsBlock(v.logs),
+        'Details — sample report, CLI equivalent, logs'
       ) +
       actionRow([
         v.canConfirm
@@ -747,8 +801,9 @@ export function renderApply(vm) {
     saveErr +
     details(
       (v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '') +
-      cliBlock(v.cli),
-      'Details — full report, CLI equivalent'
+      cliBlock(v.cli) +
+      logsBlock(v.logs),
+      'Details — full report, CLI equivalent, logs'
     ) +
     actionRow([primaryBtn, backBtn('scan')])
   );
@@ -811,8 +866,9 @@ export function renderVerify(vm) {
       saveErr +
       details(
         (v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '') +
-        cliBlock(v.cli),
-        'Details — full report, CLI equivalent'
+        cliBlock(v.cli) +
+        logsBlock(v.logs),
+        'Details — full report, CLI equivalent, logs'
       ) +
       actionRow([primaryBtn, backBtn('apply')])
     );
@@ -822,7 +878,7 @@ export function renderVerify(vm) {
     heading('Verify the repair') +
     '<p class="screen__line">Runs the same scan again, after the apply, to confirm the result.</p>' +
     targetBlock(v) +
-    details(cliBlock(v.cli), 'Details — CLI equivalent') +
+    details(cliBlock(v.cli) + logsBlock(v.logs), 'Details — CLI equivalent, logs') +
     actionRow([primary('Verify', 'start-verify', v.busy), backBtn('apply')])
   );
 }
@@ -841,8 +897,9 @@ export function renderError(vm) {
     (v.stage ? '<p class="badge badge--stage">Stage: ' + esc(v.stage) + '</p>' : '') +
     details(
       '<pre class="pre--raw">' + esc(err.details || '(no further text)') + '</pre>' +
-      '<button type="button" class="btn btn--sm" data-action="open-runbook">Open runbook</button>',
-      'Details — full technical message, runbook'
+      '<button type="button" class="btn btn--sm" data-action="open-runbook">Open runbook</button>' +
+      logsBlock(v.logs),
+      'Details — full technical message, runbook, logs'
     ) +
     actionRow([primary(action.label || 'Back', action.id || 'dismiss-error')])
   );
@@ -863,8 +920,21 @@ export function renderFatalBackend(vm) {
 }
 
 // ---------------------------------------------------------------------
-// Browse dialog (one-level directory list; NOT a tree — design Q7)
+// Browse dialog (one-level directory list; the DEFAULT per design Q7) and
+// the full tree browser behind Details (design 13.3). Both share the same
+// dialog scaffolding — backdrop, modal role, focusable title — and the same
+// Escape/close + focus-restore behavior in app.js.
 // ---------------------------------------------------------------------
+
+function dialogShell(titleId, title, inner) {
+  return (
+    '<div class="dialog-backdrop">' +
+    '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" tabindex="-1">' +
+    '<h2 class="dialog__title" id="' + esc(titleId) + '" tabindex="-1">' + esc(title) + '</h2>' +
+    inner +
+    '</div></div>'
+  );
+}
 
 export function renderBrowseDialog(vm) {
   const v = vm || {};
@@ -896,17 +966,143 @@ export function renderBrowseDialog(vm) {
   // folder the app has not proven it can read — it is disabled until a
   // successful listing is on screen. The Cancel/Close exits never go away.
   const chooseOff = v.loading || !!v.error;
-  return (
-    '<div class="dialog-backdrop">' +
-    '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="browse-title" tabindex="-1">' +
-    '<h2 class="dialog__title" id="browse-title" tabindex="-1">' + esc(v.title || 'Choose a path') + '</h2>' +
+  return dialogShell('browse-title', v.title || 'Choose a path',
     '<p class="dialog__path"><code>' + esc(v.path || '') + '</code></p>' +
     body +
     actionRow([
       primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close', canChoose ? chooseOff : false),
       v.path && v.path !== '/' ? ghost('Up', 'browse-up', chooseOff ? ' disabled' : '') : '',
       ghost('Cancel', 'browse-close'),
-    ]) +
-    '</div></div>'
+    ])
+  );
+}
+
+// ---------------------------------------------------------------------
+// Full tree browser (design 13.3): the one-level dialog's scaffolding plus
+// expandable rows (children load lazily through the SAME listDir binding), a
+// filter box (case-insensitive substring over the selected folder's entries)
+// and a breadcrumb (every segment jumps there). Choose fills the last-focused
+// path field with the listing's EXACT characters (review item 17); the picked
+// value is assembled in app.js from the listing's own names, never retyped.
+// vm: { field, kind: 'folder'|'file', title, root, path, pathIsDir, filter,
+//       filterAt, nodes: { [path]: { entries|null, expanded, loading, error,
+//       truncated } } }
+// ---------------------------------------------------------------------
+
+const TREE_TRUNCATED_HINT =
+  '<p class="field__hint">Listing truncated here; narrow with the filter or type the path.</p>';
+
+function treeJoin(p, name) {
+  return p === '/' ? '/' + name : String(p).replace(/\/+$/, '') + '/' + name;
+}
+
+function treeSegs(p) {
+  return String(p || '').split('/').filter(Boolean);
+}
+
+function treeCrumbs(v) {
+  const root = v.root || '/';
+  const rootSegs = treeSegs(root);
+  const rootLabel = rootSegs.length ? rootSegs[rootSegs.length - 1] : '/';
+  let out =
+    '<button type="button" class="crumb" data-action="tree-crumb" data-path="' + esc(root) + '">' + esc(rootLabel) + '</button>';
+  const sel = String(v.path || root);
+  const rootClean = String(root).replace(/\/+$/, '');
+  if (sel === root || (rootClean && sel.indexOf(rootClean + '/') === 0)) {
+    let p = root;
+    for (const seg of treeSegs(sel).slice(rootSegs.length)) {
+      p = treeJoin(p, seg);
+      out +=
+        '<span class="crumb__sep" aria-hidden="true">/</span>' +
+        '<button type="button" class="crumb" data-action="tree-crumb" data-path="' + esc(p) + '">' + esc(seg) + '</button>';
+    }
+  }
+  return out;
+}
+
+// treeStatus is one expanded folder's own listing state.
+function treeStatus(nodes, path) {
+  const n = (nodes || {})[path];
+  if (!n || n.entries === null || n.entries === undefined) return '<p class="field__hint">Loading…</p>';
+  if (n.loading) return '<p class="field__hint">Loading…</p>';
+  if (n.error) return '<p class="field__msg is-bad">' + esc(n.error) + '</p>';
+  if (!n.entries.length) return '<p class="field__hint">Empty folder.</p>';
+  return '';
+}
+
+// treeRows renders one folder's entries; expanded directories recurse. The
+// filter applies ONLY to the selected folder's entries (design 13.3: "the
+// currently expanded/selected folder"), so the rest of the tree stays put
+// while the operator narrows one listing.
+function treeRows(v, path) {
+  const n = (v.nodes || {})[path];
+  if (!n || !Array.isArray(n.entries)) return '';
+  let entries = n.entries;
+  if (v.filter && path === v.filterAt) {
+    const needle = String(v.filter).toLowerCase();
+    entries = entries.filter((e) => String(e.name || '').toLowerCase().indexOf(needle) >= 0);
+    if (!entries.length) return '<p class="field__hint">No name here matches the filter.</p>';
+  }
+  return entries
+    .map(function (e) {
+      const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
+      const child = (v.nodes || {})[e.path];
+      const expanded = !!(child && child.expanded);
+      const twist = kind === 'dir'
+        ? '<button type="button" class="browerow__twist" data-action="tree-toggle" data-path="' + esc(e.path) +
+          '" aria-label="' + esc((expanded ? 'Collapse ' : 'Expand ') + e.name) + '">' + (expanded ? '▾' : '▸') + '</button>'
+        : '<span class="browerow__twist browerow__twist--leaf" aria-hidden="true"></span>';
+      const selectable = kind === 'dir' || (kind === 'file' && v.kind === 'file');
+      const isSel = e.path === v.path;
+      const nameBtn =
+        '<button type="button" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
+        '" data-action="tree-select" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + esc(e.path) + '"' +
+        (selectable ? '' : ' disabled') + '>' +
+        icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +
+        (e.isSymlink ? ' <span class="browerow__tag">symlink</span>' : '') +
+        '</button>';
+      const kids = expanded
+        ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) + treeRows(v, e.path) +
+          (child.truncated ? TREE_TRUNCATED_HINT : '') + '</div>'
+        : '';
+      return '<li class="browerow browerow--tree"><div class="browerow__line">' + twist + nameBtn + '</div>' + kids + '</li>';
+    })
+    .join('');
+}
+
+export function renderTreeDialog(vm) {
+  const v = vm || {};
+  const nodes = v.nodes || {};
+  const root = v.root || '/';
+  const rn = nodes[root];
+  const tree =
+    rn && rn.error
+      ? '<p class="field__msg is-bad">' + esc(rn.error) + '</p>'
+      : !rn || rn.loading || rn.entries === null || rn.entries === undefined
+      ? '<p class="field__hint">Loading…</p>'
+      : !rn.entries.length
+      ? '<p class="field__hint">Empty folder.</p>'
+      : '<ul class="browlist browlist--tree">' + treeRows(v, root) + '</ul>' + (rn.truncated ? TREE_TRUNCATED_HINT : '');
+  const filterBox =
+    '<div class="field"><label class="field__label" for="tree-filter">Filter</label>' +
+    '<input class="field__input" id="tree-filter" data-field="tree-filter" type="text" value="' + esc(v.filter || '') +
+    '" placeholder="folder name contains…" />' +
+    '<p class="field__hint">Filters the selected folder\'s entries (case-insensitive).</p></div>';
+  const pathLine = '<p class="dialog__path"><code>' + esc(v.path || '') + '</code></p>';
+  const crumbLine = '<nav class="crumbs" aria-label="Path">' + treeCrumbs(v) + '</nav>';
+  // Choose mirrors the one-level dialog's honesty (review item 19): a folder
+  // whose listing is loading or failed is not choosable; a file-field dialog
+  // only takes a file, and a folder-field dialog never takes one.
+  const selNode = nodes[v.path || root];
+  const selBusy = !!(selNode && (selNode.loading || selNode.error));
+  const fileKind = v.kind === 'file';
+  const havePick = fileKind ? v.pathIsDir === false : v.pathIsDir !== false;
+  const chooseOff = fileKind ? !havePick : selBusy || !rn || rn.loading || !!rn.error;
+  return dialogShell('browse-title', v.title || 'Browse the full tree',
+    filterBox + crumbLine + pathLine + tree +
+    actionRow([
+      primary(fileKind ? 'Choose this file' : 'Choose this folder', 'browse-choose', !havePick || chooseOff),
+      ghost('Cancel', 'browse-close'),
+    ])
   );
 }

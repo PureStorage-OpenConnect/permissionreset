@@ -206,15 +206,21 @@ code, pre { font-family: var(--font-mono); }
   display: flex; flex-direction: column; gap: 12px;
 }
 
-.pre--raw, .spec__pre, .cli__line {
+.pre--raw, .spec__pre, .cli__line, .logs__pre {
   margin: 0; padding: 10px 12px; border-radius: 10px;
   background: var(--ep-ash); color: var(--ep-cloud);
   font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
   max-height: 260px; overflow-y: auto;
 }
 @media (prefers-color-scheme: dark) {
-  .pre--raw, .spec__pre, .cli__line { background: #171512; color: #efe9dd; }
+  .pre--raw, .spec__pre, .cli__line, .logs__pre { background: #171512; color: #efe9dd; }
 }
+/* Details > Logs (design 13.3): monospace is what --font-mono carries on
+   .pre--raw already; the disclosure just adds a little space for Refresh. */
+.logs { margin: 2px 0; }
+.logs__body { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+/* Connect > Details (13.3): the fixed transport line — no selector exists. */
+.transport__line { margin: 0; font-weight: 700; }
 .spec__label, .cli__label { margin: 0 0 5px; font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ep-text-soft); }
 .cli__note { margin: 6px 0 0; font-size: 11.5px; color: var(--ep-text-soft); }
 
@@ -321,3 +327,21 @@ code, pre { font-family: var(--font-mono); }
 .browerow__name:hover { background: var(--ep-parchment); }
 .browerow__name.is-disabled { opacity: .45; cursor: default; }
 .browerow__tag { font-family: var(--font-ui); font-size: 10.5px; color: var(--ep-text-soft); }
+/* Full tree browser behind Details (design 13.3): nested listings indent by
+   nesting; the twist button opens/collapses one folder at a time. */
+.browerow--tree .browerow__line { display: flex; align-items: center; gap: 2px; }
+.browerow__kids { margin-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.browerow__twist {
+  border: 0; background: none; cursor: pointer; color: var(--ep-text-soft);
+  font-size: 12px; line-height: 1; padding: 2px 4px; width: 20px; text-align: center;
+}
+.browerow__twist--leaf { cursor: default; }
+.browerow__name.is-selected { outline: 2px solid var(--ep-walnut); outline-offset: 1px; }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 0 8px; font-size: 12px; }
+.crumbs .crumb {
+  border: 0; background: none; cursor: pointer; color: var(--ep-text-soft);
+  font-family: var(--font-mono); font-size: 12px; padding: 1px 3px; border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.crumbs .crumb:hover { background: var(--ep-parchment); color: var(--ep-text); }
+.crumbs .crumb__sep { color: var(--ep-text-soft); }

@@ -200,9 +200,12 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   notContains('phase 1 has no Use this spec', out, 'Use this spec');
   notContains('phase 1 shows no ACL panels', out, 'aclpanel');
   contains('phase 1 marks only, says read-only', out, 'This step only reads.');
-  // Design 13.3: the DACL switch is back behind Details, disabled, with the reason.
+  // Design 13.3: the DACL switch is back behind Details, disabled, with the
+  // reason, and never rendered checked.
   contains('DACL switch disabled under Details', out, 'id="f-dacl" disabled');
-  contains('DACL switch carries the reason', out, 'audit entries are refused');
+  contains('DACL switch carries the reason', out, 'Audit entries are not supported in this version, so this switch is off.');
+  contains('DACL switch label is the restored wording', out, '>Also write the DACL</label>');
+  ok('DACL switch never checked', !/id="f-dacl"[^>]*checked/.test(out));
   // The probe field moved under Details (design 13.2).
   const probeAt = out.indexOf('Probe folder');
   const detailsAt = out.indexOf('<details');

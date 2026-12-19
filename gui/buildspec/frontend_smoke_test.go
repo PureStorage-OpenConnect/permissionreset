@@ -20,7 +20,9 @@ import (
 //	confirm (the issued id is invalidated at the backend) -> scan cancelled
 //	-> scan again -> a scope edit voids the finished scan -> an expired
 //	preview routes back at click time -> a stale session:lost is ignored
-//	while the current one is honored.
+//	while the current one is honored -> Details > Logs (fetched on open and on
+//	Refresh only) and the full tree browser (breadcrumb, filter, Choose fills
+//	the last-focused field) from design section 13.3.
 //
 // The click helper is NOT free to fabricate clicks (review item 7): it
 // parses the rendered markup, and a click on a control that is absent or
@@ -147,6 +149,7 @@ function findButton(action, extra) {
       if (ex.step !== undefined && !tag.includes('data-step="' + ex.step + '"')) match = false;
       if (ex.path !== undefined && !tag.includes('data-path="' + ex.path + '"')) match = false;
       if (ex.fieldTarget !== undefined && !tag.includes('data-field-target="' + ex.fieldTarget + '"')) match = false;
+      if (ex.isdir !== undefined && !tag.includes('data-isdir="' + ex.isdir + '"')) match = false;
       if (match) return { tag, target: {
         dataset: Object.assign({ action }, ex),
         closest(sel) { return sel === '[data-action]' ? this : null; },
@@ -458,6 +461,69 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
   has('expired Apply re-routes to Preview', 'This preview expired');
   lacks('expired Apply never launches a write', 'Applying to');
   lacks('expired Apply drops the confirm button', 'data-action="apply-now"');
+}
+
+// ---- Design 13.3 (restored optional items): Details > Logs and the full
+// tree browser. Both live behind Details, never on the main path, and the
+// Logs view fetches only on open and on Refresh (no polling exists). ----
+{
+	has('Details carries the Logs disclosure', 'data-logs');
+	has('Logs block offers Refresh', 'data-action="logs-refresh"');
+	lacks('Logs is not fetched before it opens', 'app started');
+	// The disclosure's open event (toggle bubbles to main) triggers the ONE
+	// on-open fetch.
+	for (const fn of (main.handlers.toggle || [])) fn({ target: { dataset: { logs: '' }, open: true } });
+	has('Refresh shows its loading state', 'data-action="logs-refresh" disabled');
+	await waitForHtml('(mock) app started', 'opening Details > Logs fetched the session log');
+	has('Logs names the connect line', 'connect: fb.example export /data');
+	has('Logs renders the bounded monospace block', '<pre class="logs__pre">');
+	click('logs-refresh'); // strict click: enabled and dispatched
+	has('Refresh re-enters its loading state', 'data-action="logs-refresh" disabled');
+	await waitForHtml('data-action="logs-refresh"><svg', 'Refresh re-enables after the refetch');
+	for (const fn of (main.handlers.toggle || [])) fn({ target: { dataset: { logs: '' }, open: false } });
+	has('closing repaints the disclosure closed', '<details class="logs" data-logs>');
+}
+{
+	click('back', { step: 'scan' });
+	await waitForHtml('Some objects differ', 'back on the scan result');
+	click('back', { step: 'build' });
+	await waitForHtml('Continue to Scan', 'back on Build phase 1');
+	lacks('the tree dialog is not open yet', 'tree-filter');
+	has('Build Details offers Browse the full tree', 'data-action="browse-tree"');
+	// Focus the Folder field so Choose has a named target (13.3).
+	for (const fn of (main.handlers.focusin || [])) fn({ target: { id: 'f-dir', dataset: {} } });
+	click('browse-tree');
+	has('tree dialog is modal', 'aria-modal="true"');
+	has('tree dialog has the filter box', 'id="tree-filter"');
+	ok('background inert while the tree dialog is open', els.main.attrs.inert === '');
+	has('tree root starts loading', 'data-action="browse-choose" disabled');
+	await waitForHtml('data-action="tree-select" data-isdir="1" data-path="/data/templates"', 'tree lazily lists the export root');
+	has('breadcrumb carries the root crumb', 'data-action="tree-crumb" data-path="/data"');
+	has('expandable rows carry the twist', 'data-action="tree-toggle" data-path="/data/templates"');
+	await waitForHtml('data-action="browse-choose">Choose this folder', 'Choose arms once the listing lands');
+	click('tree-select', { path: '/data/templates', isdir: '1' });
+	await waitForHtml('data-path="/data/templates/readme.md"', 'selecting a folder expands and lazily lists it');
+	has('breadcrumb grew to the selection', 'data-action="tree-crumb" data-path="/data/templates"');
+	// Filter: case-insensitive substring over the SELECTED folder's entries;
+	// the rest of the tree stays visible.
+	for (const fn of (dialog.handlers.input || [])) fn({ target: { id: 'tree-filter', dataset: { field: 'tree-filter' }, value: 'READ' } });
+	const dhas = (name, needle) => (dialog._html.includes(needle) ? ok(name) : fail(name + ': missing ' + JSON.stringify(needle)));
+	const dlacks = (name, needle) => (dialog._html.includes(needle) ? fail(name + ': present ' + JSON.stringify(needle)) : ok(name));
+	dhas('filter keeps the case-insensitive match', 'readme.md');
+	dlacks('filter drops the non-matching entry', 'legacy-smb.dat');
+	dhas('filter leaves the root listing alone', 'projects');
+	for (const fn of (dialog.handlers.input || [])) fn({ target: { id: 'tree-filter', dataset: { field: 'tree-filter' }, value: '' } });
+	dhas('clearing the filter restores the entries', 'legacy-smb.dat');
+	click('browse-choose');
+	await waitForHtml('id="f-dir" data-field="f-dir" type="text" value="/data/templates"', 'Choose fills the last-focused field with the listing EXACT characters');
+	ok('tree dialog closed after Choose', !dialog._html.includes('tree-filter'));
+	ok('background live again after the tree dialog', els.main.attrs.inert === undefined);
+	// Escape/focus trap share the one-level dialog's wiring: Cancel exits.
+	click('browse-tree');
+	await waitForHtml('id="tree-filter"', 'tree reopened');
+	click('browse-close');
+	await waitForHtml('Continue to Scan', 'Cancel closes the tree dialog back on Build');
+	ok('tree dialog closed by Cancel', !dialog._html.includes('tree-filter'));
 }
 
 if (failed) process.exit(1);

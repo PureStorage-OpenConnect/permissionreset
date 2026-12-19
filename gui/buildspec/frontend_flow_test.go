@@ -660,7 +660,7 @@ globalThis.window = {};
 {
   const m = await import(%q + '?nostub');
   eq('isMock true without bindings', m.isMock, true);
-  const calls = ['capabilities','connect','exports','listDir','capture','verify','buildSpec','saveSpec','saclPlan','savePlan','chooseScratch','chooseSpec','startScan','cancelScan','lastScan','previewApply','invalidatePreview','startApply','lastApply','disconnect'];
+  const calls = ['capabilities','connect','exports','listDir','capture','verify','buildSpec','saveSpec','saclPlan','savePlan','chooseScratch','chooseSpec','startScan','cancelScan','lastScan','previewApply','invalidatePreview','startApply','lastApply','logs','disconnect'];
   for (const fn of calls) {
     ok('api.' + fn + ' exists', typeof m.api[fn] === 'function');
     let msg = 'NO-REJECT';
@@ -698,6 +698,13 @@ globalThis.location = { search: '?mock=1' };
   ok('mock preview needs the scan gate', msg.indexOf('scan first:') === 0);
   const la0 = await m.api.lastApply();
   eq('mock lastApply starts empty', [la0.found, la0.historical], [false, false]);
+
+  // Design 13.3: the mock answers api.logs() with a bounded, oldest-first
+  // session log, and records what happened (the connect just ran).
+  const lg0 = await m.api.logs();
+  ok('mock logs is an array of strings', Array.isArray(lg0) && lg0.length > 0 && lg0.every((x) => typeof x === 'string'));
+  ok('mock logs bounded to 200', lg0.length <= 200);
+  ok('mock logs recorded the connect', lg0.some((x) => String(x).indexOf('connect:') === 0));
 
   // scan -> preview -> apply -> lastApply, ids echoing like the backend.
   const scanDone = new Promise((res) => m.onScanDone(res));
@@ -790,6 +797,8 @@ globalThis.location = { search: '' };
   }
   // Connect answers with the real ConnectResult shape (root, warnings, gen,
   // identity) so the controller's session-generation bookkeeping is testable.
+  // Logs mirrors Go App.Logs() []string (app.go): pass-through of the ring.
+  App.Logs = () => { calls.push(['Logs', null]); return Promise.resolve(['connect: x export /data', 'scan: finished']); };
   let stubGen = 0;
   App.Connect = (req) => {
     calls.push(['Connect', req]);
@@ -832,6 +841,8 @@ globalThis.location = { search: '' };
   ok('App.StartApply called', calls.some((c) => c[0] === 'StartApply' && c[1].previewId === 'p' && c[1].ackRecovery === true && c[1].ackCanary === true && c[1].ackWholeExport === true));
   await m.api.lastApply();
   ok('App.LastApply called', calls.some((c) => c[0] === 'LastApply'));
+  eq('logs binding reaches App.Logs', (await m.api.logs()).length, 2);
+  ok('App.Logs called by name', calls.some((c) => c[0] === 'Logs'));
   await m.api.startScan({ specYaml: 'x', root: '/r', wholeExport: true });
   ok('App.StartScan carries wholeExport', calls.some((c) => c[0] === 'StartScan' && c[1].wholeExport === true));
 }

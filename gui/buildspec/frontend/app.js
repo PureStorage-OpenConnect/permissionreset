@@ -79,6 +79,14 @@ const S = {
   banner: '',
   closeBlocked: '',
   browse: null, // {field, kind, path, entries, truncated, loading, error, reqSeq}
+  // browse in tree mode (design 13.3) adds: {tree, root, path, pathIsDir,
+  // filter, nodes: {path: {entries, expanded, loading, error, truncated, seq}}}.
+  // Session log behind every Details block (13.3): fetched on open and on
+  // Refresh ONLY — no polling. lines mirrors App.Logs() (oldest first).
+  logs: { open: false, loaded: false, loading: false, error: '', lines: [], seq: 0 },
+  // lastPathField is the last path field the operator focused (f-dir/f-file/
+  // f-probe/f-folder); the full-tree browser's Choose fills exactly that one.
+  lastPathField: null,
   finished: false,
   announce: '',
   focusId: null,
@@ -287,6 +295,7 @@ function buildVm() {
     specText: S.flow.spec ? S.flow.spec.specYaml : '',
     savedPath: S.build.savedPath,
     cli: cliBlock('build', cliVm({ dir: S.build.dir, file: S.build.file, probeDir: S.build.probe })),
+    logs: S.logs,
   };
 }
 
@@ -305,6 +314,7 @@ function scanVm() {
       saveError: S.scan.saveError,
       excludesText: S.form.excludesText,
       cli: cliBlock('scan', cliVm()),
+      logs: S.logs,
     };
   }
   const c = folderCheck();
@@ -322,6 +332,7 @@ function scanVm() {
     canRun: !!S.flow.spec && !S.build.busy && c.ok,
     busy: S.build.busy,
     hasResult: false,
+    logs: S.logs,
   };
 }
 
@@ -335,6 +346,7 @@ function applyVm() {
     cancelling: S.preview.cancelling,
     errorText: S.preview.errorText,
     cli: cliBlock('apply', cliVm()),
+    logs: S.logs,
   };
   if (phase === 'preview') {
     vm.report = S.flow.preview ? S.flow.preview.report : S.flow.previewReport;
@@ -371,9 +383,10 @@ function verifyVm() {
       saveError: S.scan.saveError,
       finished: S.finished,
       cli: cliBlock('scan', cliVm()),
+      logs: S.logs,
     };
   }
-  return { phase: 'ready', target: t, cli: cliBlock('scan', cliVm()), busy: false };
+  return { phase: 'ready', target: t, cli: cliBlock('scan', cliVm()), busy: false, logs: S.logs };
 }
 
 function screenFor() {
@@ -381,7 +394,12 @@ function screenFor() {
     return { html: screens.renderFatalBackend({ detail: S.fatal }), announce: 'The app could not load its backend' };
   }
   if (S.err) {
-    return { html: screens.renderError(S.err), announce: S.err.error.sentence };
+    // The error screen's Details carries the shared Logs disclosure too
+    // (design 13.3): S.err holds the error, logs come from the session state.
+    return {
+      html: screens.renderError(Object.assign({}, S.err, { logs: S.logs })),
+      announce: S.err.error.sentence,
+    };
   }
   switch (S.flow.current) {
     case 'connect':
@@ -426,6 +444,7 @@ function connectVm() {
     retryBudget: S.form.retryBudget,
     retryBaseMs: S.form.retryBaseMs,
     busy: !!S.connecting,
+    logs: S.logs,
     connected: !!S.flow.connected && !!S.connectRes,
     committedServer: committed.server || '',
     committedExport: committed.export || '',
@@ -454,11 +473,33 @@ function render() {
   if (S.closeBlocked) notices.push({ text: S.closeBlocked, kind: 'bad' });
 
   const scr = screenFor();
+  // Details persistence (design 13.3): the Logs fetch re-renders the screen,
+  // and an open Details block must not collapse underneath the operator.
+  // The Logs disclosure persists through S.logs.open; everything keyed by
+  // data-keep is preserved by snapshot. (The fake-DOM test driver returns no
+  // nodes here — a no-op there.)
+  const openKeep = {};
+  const keepBefore = main.querySelectorAll('details[data-keep]:not([data-logs])');
+  for (let i = 0; keepBefore && i < keepBefore.length; i++) {
+    if (keepBefore[i].open) openKeep[keepBefore[i].getAttribute('data-keep')] = true;
+  }
   main.innerHTML = screens.renderStepBar(S.flow) + screens.renderNotice({ items: notices }) + scr.html;
+  const keepAfter = main.querySelectorAll('details[data-keep]:not([data-logs])');
+  for (let i = 0; keepAfter && i < keepAfter.length; i++) {
+    if (openKeep[keepAfter[i].getAttribute('data-keep')]) keepAfter[i].setAttribute('open', '');
+  }
   S.announce = scr.announce;
   if (live) live.textContent = scr.announce;
 
-  dialogHost.innerHTML = S.browse ? screens.renderBrowseDialog(S.browse) : '';
+  dialogHost.innerHTML = S.browse
+    ? S.browse.tree
+      ? screens.renderTreeDialog(
+          Object.assign({}, S.browse, {
+            filterAt: S.browse.pathIsDir === false ? parentPath(S.browse.path || S.browse.root) : S.browse.path || S.browse.root,
+          })
+        )
+      : screens.renderBrowseDialog(S.browse)
+    : '';
   // Review item 20: while the browse dialog is up the app behind it is
   // inert — clicks and tab focus belong to the dialog until it closes.
   if (S.browse) {
@@ -492,6 +533,30 @@ function render() {
 // ---------------------------------------------------------------------
 // operations
 // ---------------------------------------------------------------------
+
+// refreshLogs fetches the session log (App.Logs, oldest first) for the
+// Details > Logs disclosure every screen carries (design 13.3). It runs ONLY
+// when the disclosure opens and when Refresh is clicked — no timer, no
+// polling. The newest request wins; screens bounds the view to LOG_LINES.
+function refreshLogs() {
+  if (S.logs.loading) return;
+  S.logs.loading = true;
+  S.logs.error = '';
+  const req = ++S.logs.seq;
+  render();
+  api.logs().then((lines) => {
+    if (S.logs.seq !== req) return;
+    S.logs.loading = false;
+    S.logs.loaded = true;
+    S.logs.lines = Array.isArray(lines) ? lines.slice(-screens.LOG_LINES) : [];
+    render();
+  }).catch((e) => {
+    if (S.logs.seq !== req) return;
+    S.logs.loading = false;
+    S.logs.error = ((e && e.message) || 'could not read the session log');
+    render();
+  });
+}
 
 async function loadExports() {
   try {
@@ -1199,12 +1264,36 @@ main.addEventListener('click', (ev) => {
     case 'dismiss-error': S.err = null; render(); break;
     case 'open-runbook': api.openRunbook(); break;
     case 'browse': openBrowse(btn.dataset.fieldTarget); break;
+    case 'browse-tree': openTree(); break;
+    case 'logs-refresh': refreshLogs(); break;
     default: break;
   }
 });
 
+// Details > Logs (design 13.3): opening the disclosure fetches once per
+// first open; Refresh (data-action) always refetches. The toggle bubbles to
+// main; only the logs disclosure carries data-logs. Closing just records the
+// state so a re-render does not silently pop it open again.
+main.addEventListener('toggle', (ev) => {
+  const d = ev.target;
+  if (!d || !d.dataset || !('logs' in d.dataset)) return;
+  S.logs.open = !!d.open;
+  if (d.open) {
+    if (!S.logs.loaded && !S.logs.loading) refreshLogs();
+  } else {
+    render(); // the disclosure's open state is state-backed; repaint it closed
+  }
+});
+
+// The full-tree browser fills "the last-focused path field" (design 13.3):
+// remember which of the path fields the operator touched last.
+main.addEventListener('focusin', (ev) => {
+  const id = ev.target && ev.target.id;
+  if (PATH_FIELDS.indexOf(id) >= 0) S.lastPathField = id;
+});
+
 // ---------------------------------------------------------------------
-// browse dialog (one-level list via listDir — not a tree)
+// browse dialog (one-level list via listDir — not a tree; the default per Q7)
 // ---------------------------------------------------------------------
 
 async function refreshBrowse() {
@@ -1248,6 +1337,102 @@ function openBrowse(fieldId) {
   refreshBrowse();
 }
 
+// ---------------------------------------------------------------------
+// Full tree browser (design 13.3): Details > "Browse the full tree" on the
+// Build spec and Scan pre-scan screens. Lazy — expanding a folder lists it
+// through the SAME listDir binding as the one-level dialog, per-node newest-
+// request rules mirror refreshBrowse (item 19). Choose fills the last-focused
+// path field with the listing's EXACT characters (item 17), folders only for
+// folder fields and a file for the file field. The backdrop, focus trap and
+// Escape handling are the existing dialog's (S.browse + renderBrowseDialog's
+// scaffolding, reused by screens.renderTreeDialog).
+// ---------------------------------------------------------------------
+
+const PATH_FIELDS = ['f-dir', 'f-file', 'f-probe', 'f-folder'];
+
+function fieldValue(fieldId) {
+  return fieldId === 'f-file' ? S.build.file
+    : fieldId === 'f-dir' ? S.build.dir
+    : fieldId === 'f-folder' ? S.form.folder
+    : S.build.probe;
+}
+
+function treeNodeAt(my, path) {
+  if (!my.nodes) my.nodes = {};
+  let n = my.nodes[path];
+  if (!n) n = my.nodes[path] = { entries: null, expanded: false, loading: false, error: '', truncated: false, seq: 0 };
+  return n;
+}
+
+function loadTreeDir(my, path) {
+  const n = treeNodeAt(my, path);
+  if (n.loading || n.entries) return;
+  n.loading = true;
+  n.error = '';
+  const req = ++n.seq;
+  render(); // the folder's own Loading line shows immediately (item 19)
+  api.listDir(path, 500).then((res) => {
+    if (S.browse !== my || my.nodes[path] !== n || n.seq !== req) return; // closed/re-pointed/superseded
+    n.entries = ((res && res.entries) || []).map((e) => ({
+      name: e.name,
+      isDir: !!e.isDir,
+      isSymlink: !!e.isSymlink,
+      path: joinPath(path, e.name),
+    }));
+    n.truncated = !!(res && res.truncated);
+    n.loading = false;
+    render();
+  }).catch((e) => {
+    if (S.browse !== my || my.nodes[path] !== n || n.seq !== req) return;
+    n.loading = false;
+    n.error = ((e && e.message) || 'could not list this folder');
+    render();
+  });
+}
+
+// expandChainTo marks every folder from the tree root down to target expanded
+// and starts each listing (the lazy load is per folder).
+function expandChainTo(my, target) {
+  treeNodeAt(my, my.root).expanded = true;
+  loadTreeDir(my, my.root);
+  const segs = String(target).split('/').filter(Boolean);
+  const rootDepth = String(my.root).split('/').filter(Boolean).length;
+  let p = my.root;
+  for (let i = rootDepth; i < segs.length; i++) {
+    p = joinPath(p, segs[i]);
+    treeNodeAt(my, p).expanded = true;
+    loadTreeDir(my, p);
+  }
+}
+
+function openTree() {
+  const fieldId = PATH_FIELDS.indexOf(S.lastPathField) >= 0
+    ? S.lastPathField
+    : S.flow.current === 'scan' ? 'f-folder' : 'f-dir';
+  const kind = fieldId === 'f-file' ? 'file' : 'folder';
+  const val = fieldValue(fieldId);
+  // Same starting rule as openBrowse: from the focused field's own parent,
+  // else the connected export (f-folder) / the draft export.
+  const root = val ? parentPath(String(val))
+    : cleanPosix((fieldId === 'f-folder' && S.flow.target && S.flow.target.export) || S.form.export || '/');
+  const my = {
+    tree: true,
+    field: fieldId,
+    kind,
+    root,
+    path: val ? String(val) : root,
+    // A folder field's current value is a folder; the file field's typed
+    // value is a file — Choose's rule follows this flag, never the field id.
+    pathIsDir: !(fieldId === 'f-file' && val),
+    filter: '',
+    nodes: {},
+    reqSeq: 0,
+  };
+  S.browse = my;
+  render();
+  expandChainTo(my, my.path);
+}
+
 dialogHost.addEventListener('click', (ev) => {
   const btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
   if (!btn || btn.disabled) return;
@@ -1270,7 +1455,45 @@ dialogHost.addEventListener('click', (ev) => {
     applyBrowseValue(actionPath);
     return;
   }
+  if (action === 'tree-toggle' && actionPath) {
+    const n = treeNodeAt(my, actionPath);
+    n.expanded = !n.expanded;
+    if (n.expanded) loadTreeDir(my, actionPath);
+    render();
+    return;
+  }
+  if (action === 'tree-select' && actionPath) {
+    // A row click selects the path Choose will fill; selecting a folder also
+    // expands it (that is where the operator is clearly heading).
+    my.path = actionPath;
+    my.pathIsDir = btn.dataset.isdir === '1';
+    if (my.pathIsDir) {
+      treeNodeAt(my, actionPath).expanded = true;
+      loadTreeDir(my, actionPath);
+    }
+    render();
+    return;
+  }
+  if (action === 'tree-crumb' && actionPath) {
+    my.path = actionPath;
+    my.pathIsDir = true;
+    expandChainTo(my, actionPath);
+    render();
+    return;
+  }
   if (action === 'browse-choose') {
+    if (my.tree) {
+      // Tree mode: a folder field never fills a file and the file field
+      // never fills a folder (the markup disables the button; this guard
+      // keeps a hand-made click from bypassing it). Item 19 still applies to
+      // a selected folder whose own listing is loading or failed.
+      const wantFile = my.kind === 'file';
+      if (wantFile ? my.pathIsDir !== false : my.pathIsDir === false) return;
+      const sn = (my.nodes || {})[my.path];
+      if (!wantFile && sn && (sn.loading || sn.error)) return;
+      applyBrowseValue(my.path);
+      return;
+    }
     if (my.loading || my.error) return; // item 19: Choose is dead until a listing succeeded
     applyBrowseValue(my.path);
     return;
@@ -1280,11 +1503,23 @@ dialogHost.addEventListener('click', (ev) => {
   }
 });
 
+// The tree dialog's filter box (design 13.3): view state only — no re-fetch.
+// Focus and caret go back to the box after the re-render so typing stays put.
+dialogHost.addEventListener('input', (ev) => {
+  const t = ev.target;
+  if (!t || !t.dataset || t.dataset.field !== 'tree-filter') return;
+  if (!S.browse || !S.browse.tree) return;
+  S.browse.filter = String(t.value || '');
+  S.focusId = 'tree-filter';
+  S.focusCaret = 'tree-filter';
+  render();
+});
+
 function closeBrowse() {
   const my = S.browse;
   if (!my) return;
   S.browse = null;
-  S.focusId = 'browse-' + my.field; // item 20: focus returns to the opener
+  S.focusId = my.tree ? 'browse-tree' : 'browse-' + my.field; // item 20: focus returns to the opener
   render();
 }
 
@@ -1308,14 +1543,14 @@ function applyBrowseValue(path) {
     clearBuildRead(); // a re-picked probe discards the read too (13.2)
   }
   S.browse = null;
-  S.focusId = 'browse-' + my.field;
+  S.focusId = my.tree ? 'browse-tree' : 'browse-' + my.field;
   render();
 }
 
 document.addEventListener('keydown', (ev) => {
   if (S.browse && ev.key === 'Tab') {
     // Item 20's focus trap: while the dialog is up, Tab cycles inside it.
-    const focusables = dialogHost.querySelectorAll('button:not([disabled]), [tabindex="-1"]');
+    const focusables = dialogHost.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex="-1"]');
     if (focusables && focusables.length) {
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
@@ -1340,7 +1575,15 @@ document.addEventListener('keydown', (ev) => {
   }
   const open = main.querySelectorAll('details[open]');
   if (open.length) {
-    open[open.length - 1].removeAttribute('open');
+    const last = open[open.length - 1];
+    if (last.dataset && 'logs' in last.dataset) {
+      // The Logs disclosure's open state lives in S.logs (it must survive
+      // re-renders); Escape closes it through the state, not just the DOM.
+      S.logs.open = false;
+      render();
+    } else {
+      last.removeAttribute('open');
+    }
   }
 });
 

@@ -115,6 +115,10 @@ function realApi() {
     invalidatePreview: () => App.InvalidatePreview(),
     startApply: (req) => App.StartApply(req), // ApplyRequest{previewId,ack*} -> {id}
     lastApply: () => App.LastApply(),
+    // logs mirrors Go App.Logs() []string — the session log ring, oldest
+    // first, already bounded to the backend's logCap (design 13.3: the Logs
+    // view is refreshed on open and on Refresh, never polled).
+    logs: () => App.Logs(),
     disconnect: () => App.Disconnect(),
     openRunbook: () => {
       if (window.runtime && window.runtime.BrowserOpenURL) {
@@ -154,6 +158,7 @@ function unavailableApi() {
     invalidatePreview: fail,
     startApply: fail,
     lastApply: fail,
+    logs: fail,
     disconnect: fail,
     openRunbook: () => {},
   };
@@ -341,6 +346,16 @@ function mockHex32() {
 function mockApi() {
   let session = null; // {transport, mountPath}
 
+  // --- session log mirror: the backend keeps a 200-line ring (app.go's
+  // logCap) and Logs() hands back a copy. The mock grows the same bounded
+  // ring as operations run so the Details > Logs view has real lines.
+  const MOCK_LOG_CAP = 200;
+  const mockLog = ['(mock) app started (mock transport; no backend was contacted)'];
+  function mockAddLog(line) {
+    mockLog.push(line);
+    if (mockLog.length > MOCK_LOG_CAP) mockLog.splice(0, mockLog.length - MOCK_LOG_CAP);
+  }
+
   // --- scan mock: a fake walk with timed progress ticks, cancellable, and a
   // last-report store so lastScan() has something to return after a "restart".
   // Ids mirror the backend: StartScan resolves with {id}, and every progress
@@ -467,6 +482,7 @@ function mockApi() {
       };
     }
     lastScanReport = report;
+    mockAddLog('scan: finished with verdict "' + report.verdict + '"');
     fireScanDone({ id: sc.id, report, error: '', saveError: '' });
   }
 
@@ -587,6 +603,7 @@ function mockApi() {
         mockPendingPreview = null;
         mockPreviewRev++;
         mockConnectGen++;
+        mockAddLog('connect: ' + req.server + ' export ' + req.export + ' transport=' + (req.transport || 'userspace'));
         // Mirrors the Go ConnectResult (review items 13/25): the generation
         // this session installs under, and the effective identity — typed
         // uid/gid with a BLANK auxiliary list means NO extra groups, the
@@ -821,12 +838,14 @@ function mockApi() {
           ? { found: true, historical: true, report: lastApplyReport }
           : { found: false, historical: false }
       ),
+    logs: () => delay(60).then(() => mockLog.slice()),
     disconnect: () => {
       if (mockScan && mockScan.running) mockFinish('cancelled');
       mockGate = null;
       mockPendingPreview = null;
       mockPreviewRev++;
       session = null;
+      mockAddLog('disconnect: the session was closed');
       return delay(80).then(() => ({}));
     },
     openRunbook: () => {
