@@ -128,7 +128,9 @@ func (f *fakeRuntime) OpenFileDialog(ctx context.Context, options wailsruntime.O
 	return f.filePath, f.fileErr
 }
 
-// fakeSess is a sess for tests.
+// fakeSess is a sess for tests. Capture is the only read the App makes: the
+// legacy App.Capture/App.Verify bindings were removed with the single-screen
+// UI (build.go's BuildSpec is the only capture path).
 type fakeSess struct {
 	root       string
 	transport  session.Transport
@@ -137,8 +139,6 @@ type fakeSess struct {
 	listErr    error
 	captureRes *speccapture.Result
 	captureErr error
-	verifyRes  *speccapture.Result
-	verifyErr  error
 	gotOpts    speccapture.Options
 	gotDir     string // exemplar args last passed to Capture
 	gotFile    string
@@ -162,10 +162,6 @@ func (f *fakeSess) Capture(dir, file string, opts speccapture.Options) (*speccap
 	f.gotOpts = opts
 	f.gotDir, f.gotFile = dir, file
 	return f.captureRes, f.captureErr
-}
-func (f *fakeSess) Verify(scratch, dir, file string, opts speccapture.Options) (*speccapture.Result, error) {
-	f.gotOpts = opts
-	return f.verifyRes, f.verifyErr
 }
 func (f *fakeSess) Expired() bool { return f.expired }
 func (f *fakeSess) Close() error  { f.closeCalls.Add(1); return nil }
@@ -303,6 +299,10 @@ func TestListDirMapsEntriesAndPassesLimit(t *testing.T) {
 	}
 }
 
+// TestCaptureMapsResult pins the speccapture → JSON mapping. It runs through
+// BuildSpec, the flow's only capture path (the legacy App.Capture binding was
+// removed with the single-screen UI); the embedded CaptureResult carries the
+// same fields the old binding returned.
 func TestCaptureMapsResult(t *testing.T) {
 	fake := &fakeSess{
 		captureRes: &speccapture.Result{
@@ -322,10 +322,11 @@ func TestCaptureMapsResult(t *testing.T) {
 	a := newTestApp(&fakeRuntime{})
 	a.sess = fake
 
-	res, err := a.Capture("/d", "/f", false, true)
+	built, err := a.BuildSpec(BuildRequest{Folder: "/d", File: "/f", ProbeDir: "/p"})
 	if err != nil {
-		t.Fatalf("Capture: %v", err)
+		t.Fatalf("BuildSpec: %v", err)
 	}
+	res := built.CaptureResult
 	if res.Yaml != "rules: []\n" || len(res.DirAces) != 1 || len(res.FileAces) != 1 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
@@ -457,42 +458,35 @@ func TestIdleTickerEmitsSessionLost(t *testing.T) {
 	}
 }
 
-func TestCaptureSaclAndWithDACL(t *testing.T) {
+// TestBuildSpecMapsSaclAndNeverAsksUnsafeOptions replaces the old
+// Capture/Verify option-forwarding test: the bindings that could ask for
+// --with-dacl or an unproven read are removed, and BuildSpec — the only
+// capture path — must map the audit fields through (the refusal still hands
+// the spec back) while NEVER forwarding WithDACL or AcceptUnprovenRead to the
+// session. The refusal side of an audit result is pinned in build_test.go.
+func TestBuildSpecMapsSaclAndNeverAsksUnsafeOptions(t *testing.T) {
 	fake := &fakeSess{
 		captureRes: &speccapture.Result{
 			DirSACL:   []string{"U:fdS:EVERYONE@:wadD"},
 			KeepsDACL: true,
 			YAML:      []byte("rules: []\n"),
 		},
-		verifyRes: &speccapture.Result{YAML: []byte("rules: []\n")},
 	}
 	a := newTestApp(&fakeRuntime{})
 	a.sess = fake
 
-	res, err := a.Capture("/d", "/f", false, true)
+	res, err := a.BuildSpec(BuildRequest{Folder: "/d", File: "/f", ProbeDir: "/p"})
 	if err != nil {
-		t.Fatalf("Capture: %v", err)
+		t.Fatalf("BuildSpec: %v", err)
 	}
 	if !res.HasSacl || !res.KeepsDacl || len(res.DirSacl) != 1 {
 		t.Fatalf("SACL fields not mapped: %+v", res)
 	}
 	if fake.gotOpts.WithDACL {
-		t.Fatal("Capture(withDACL=false) passed WithDACL=true")
-	}
-	if _, err := a.Capture("/d", "/f", true, true); err != nil || !fake.gotOpts.WithDACL {
-		t.Fatalf("Capture(withDACL=true): err=%v WithDACL=%v", err, fake.gotOpts.WithDACL)
-	}
-	if _, err := a.Verify("/s", "/d", "/f", true); err != nil || !fake.gotOpts.WithDACL {
-		t.Fatalf("Verify(withDACL=true): err=%v WithDACL=%v", err, fake.gotOpts.WithDACL)
+		t.Fatal("BuildSpec passed WithDACL=true")
 	}
 	if fake.gotOpts.AcceptUnprovenRead {
-		t.Fatal("Verify passed AcceptUnprovenRead=true; its scratch folder proves the bypass instead")
-	}
-	if _, err := a.Capture("/d", "/f", false, false); err != nil || fake.gotOpts.AcceptUnprovenRead {
-		t.Fatalf("Capture(acceptUnprovenRead=false): err=%v AcceptUnprovenRead=%v", err, fake.gotOpts.AcceptUnprovenRead)
-	}
-	if _, err := a.Capture("/d", "/f", false, true); err != nil || !fake.gotOpts.AcceptUnprovenRead {
-		t.Fatalf("Capture(acceptUnprovenRead=true): err=%v AcceptUnprovenRead=%v", err, fake.gotOpts.AcceptUnprovenRead)
+		t.Fatal("BuildSpec passed AcceptUnprovenRead=true; the probe folder is the proof")
 	}
 }
 

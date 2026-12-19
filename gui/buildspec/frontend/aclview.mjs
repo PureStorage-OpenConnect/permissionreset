@@ -93,31 +93,65 @@ export function parseAce(line) {
     for (const [ch, word] of PERM_WORDS) if (set.has(ch)) perms.push(word);
   }
 
-  // Inheritance, in the words of design 13.2. "this object only" is the state
-  // of neither f nor d; the I flag also marks the entry (screens.aceItem).
-  const inherit = [];
-  if (!has('f') && !has('d')) inherit.push('this object only');
-  if (has('f')) inherit.push('files');
-  if (has('d')) inherit.push('subfolders');
-  if (has('n')) inherit.push('do not pass further');
-  if (has('i')) inherit.push('only inherited by children (not this object)');
-  if (inherited) inherit.push('inherited from a parent');
+  // Inheritance flags, stated as facts (design 13.2's wording lives in
+  // inheritText): an inheritable ACE applies to the CURRENT object too
+  // unless 'i' (inherit-only) is set — the old "this object only" phrase hid
+  // that f/d entries apply here AND pass down. 'n' stops the entry one level
+  // lower; an 'i' entry with neither f nor d inherits nothing and applies to
+  // nothing: it has no effect at all, and the screen must say so.
+  const flagF = has('f');
+  const flagD = has('d');
+  const flagN = has('n');
+  const flagI = has('i');
+  const noEffect = flagI && !flagF && !flagD;
 
-  return { type, who, whoLabel, perms, inherit, inherited, raw };
+  return { type, who, whoLabel, perms, flagF, flagD, flagN, flagI, noEffect, inherited, raw };
+}
+
+// inheritText words the parsed entry's inheritance for the screen, in two
+// parts: what it applies to HERE, and what it is also inherited BY.
+// objectWord names the exemplar kind ("folder" or "file"). The I flag (the
+// entry arrived from a parent) is not part of this text — the entry row
+// carries its own "(inherited)" mark. Returns [] when there is nothing
+// inheritance-shaped to say.
+export function inheritText(parsed, objectWord) {
+  if (!parsed || parsed.type === 'unknown') return [];
+  if (parsed.noEffect) return ['this entry has no effect (inherit-only with no inheritance)'];
+  const word = String(objectWord || 'object');
+  const parts = [];
+  if (!parsed.flagI) parts.push('applies to: this ' + word);
+  const kids = [];
+  if (parsed.flagF) kids.push('files');
+  if (parsed.flagD) kids.push('subfolders');
+  if (kids.length) parts.push('also inherited by: ' + kids.join(', '));
+  if (parsed.flagN) parts.push('not passed further down');
+  return parts;
 }
 
 // modeText renders the mode the server reported the way an ls -l would:
-// "0770 (rwxrwx---)". 0 is the backend's "the transport reported no mode"
-// sentinel (app.go CaptureResult), so it renders as the empty string and the
-// screen says the mode was not reported instead of inventing one.
+// "0770 (rwxrwx---)", with the special bits in BOTH forms — a fourth octal
+// digit ("1770") and the matching s/S/t/T in the symbolic string (setuid and
+// setgid set the execute slot to s, or S when the execute bit is absent;
+// sticky sets it to t, or T without execute). 0 is a REAL mode: "0000
+// (----------)" — nobody may do anything — and is never shown as missing.
+// Only missing data (undefined/null) returns the empty string, which the
+// screen words as "not available".
 export function modeText(mode) {
-  if (mode === undefined || mode === null) return '';
+  if (mode === undefined || mode === null || mode === '') return '';
   const m = Number(mode);
-  if (!isFinite(m) || m <= 0) return '';
+  if (!isFinite(m) || m < 0) return '';
   const bits = (m >>> 0) & 0o7777;
-  const tri = (v) => (v & 4 ? 'r' : '-') + (v & 2 ? 'w' : '-') + (v & 1 ? 'x' : '-');
-  const rwx = tri((bits >> 6) & 7) + tri((bits >> 3) & 7) + tri(bits & 7);
+  // sp: the special bit for this triad; onChar/offChar: what the execute slot
+  // shows when the bit is set (with and without the execute bit itself).
+  const tri = (v, sp, onChar, offChar) =>
+    (v & 4 ? 'r' : '-') +
+    (v & 2 ? 'w' : '-') +
+    (sp ? (v & 1 ? onChar : offChar) : (v & 1 ? 'x' : '-'));
   const special = (bits >> 9) & 7; // setuid / setgid / sticky, as one octal digit
+  const rwx =
+    tri((bits >> 6) & 7, !!(special & 4), 's', 'S') +
+    tri((bits >> 3) & 7, !!(special & 2), 's', 'S') +
+    tri(bits & 7, !!(special & 1), 't', 'T');
   const three = (bits & 0o777).toString(8).padStart(3, '0');
   return special.toString(8) + three + ' (' + rwx + ')';
 }

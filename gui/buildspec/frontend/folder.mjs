@@ -31,6 +31,26 @@ export function cleanPosix(p) {
   return joined;
 }
 
+// PADDED_PATH_MESSAGE is the operator sentence both sides use to refuse a
+// path whose NAME (any '/'-separated segment) starts or ends with whitespace.
+// The Go side (scan.go checkScanRoot, build.go BuildSpec) refuses with these
+// exact words; keep them byte-identical.
+export const PADDED_PATH_MESSAGE =
+  'A folder name has a space at its start or end. Remove it so the right folder is scanned.';
+
+// hasPaddedSegment reports whether ANY '/'-separated segment of the path has
+// leading or trailing whitespace. The whole-string rule is not enough:
+// "/data/projects /" ends in '/' so it passes a start/end test, yet cleaning
+// drops the trailing slash and leaves a segment "projects " — a DIFFERENT
+// object than "/data/projects". Refusing per segment closes that sibling-path
+// window on both sides of the wire.
+export function hasPaddedSegment(p) {
+  for (const seg of String(p).split('/')) {
+    if (/^\s|\s$/.test(seg)) return true;
+  }
+  return false;
+}
+
 // validateFolder checks one candidate folder. Returns
 //   {ok, code, message, clean, cleaned}
 // code is a stable machine word ('empty', 'padded-path', 'not-absolute',
@@ -49,13 +69,14 @@ export function validateFolder(folder, exportPath, wholeExport) {
     // root, never blank.
     return refuse('empty', 'choose the folder to repair');
   }
-  if (/^\s|\s$/.test(given)) {
-    // Paths are sent EXACTLY as typed (review item 17): a server-side name
-    // may legitimately contain a leading or trailing space, and quietly
-    // trimming would make the app walk — and could repair — a different
-    // object than the operator wrote. So a padded field is refused in plain
-    // words instead of being silently rewritten.
-    return refuse('padded-path', 'the folder has leading or trailing whitespace; the app sends paths exactly as typed, so remove it (a path that truly starts or ends with a space is not supported here)');
+  if (hasPaddedSegment(given)) {
+    // Paths are sent EXACTLY as typed (review item 17, widened by the
+    // sibling-path review): quietly trimming OR cleaning away a padding
+    // space (e.g. "/data/projects /" cleaning to "/data/projects ") makes the
+    // app walk — and could repair — a different object than the operator
+    // wrote. Any segment with a space at its start or end is therefore
+    // refused in plain words, not rewritten.
+    return refuse('padded-path', PADDED_PATH_MESSAGE);
   }
   if (!given.startsWith('/')) {
     // cmdflags ErrTargetNotAbsolute via scan.go: a host path (\x, C:\x) never

@@ -22,7 +22,7 @@ import { STEPS, stepStatus } from './flow.mjs';
 import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './verdicts.mjs';
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
-import { parseAce, modeText, rulesSummary } from './aclview.mjs';
+import { parseAce, modeText, rulesSummary, inheritText } from './aclview.mjs';
 
 // esc is the ONE escaping helper; every interpolation in this file uses it.
 export function esc(v) {
@@ -172,12 +172,36 @@ export function logsBlock(logs) {
 
 // treeBlock is the Details row that opens the full tree browser (design 13.3)
 // from the Build spec and Scan pre-scan screens. Choose fills the last path
-// field the operator focused; the hint says so on the row itself.
-function treeBlock() {
+// field the operator focused; the hint says so on the row itself. While a
+// read is in flight the button is frozen with the rest of the pickers (a
+// result must not be typed over mid-flight).
+function treeBlock(busy) {
   return (
-    '<div class="field"><button type="button" class="btn btn--sm" id="browse-tree" data-action="browse-tree">Browse the full tree</button>' +
+    '<div class="field"><button type="button" class="btn btn--sm" id="browse-tree" data-action="browse-tree"' + (busy ? ' disabled' : '') + '>Browse the full tree</button>' +
     '<p class="field__hint">Opens a directory tree with a filter and a breadcrumb; Choose fills the path field you focused last.</p></div>'
   );
+}
+
+// reportTargetBlock is the result screens' scope block: it names the
+// BACKEND's actual walk — report.root/server/export are the exact values the
+// finished run used — and falls back to the committed form target only for
+// what the report does not carry. A result screen must never name a folder
+// the scan did not walk (review: the result block names the backend's real
+// root), even when the editable field or a loaded history left it elsewhere.
+function reportTargetBlock(vm) {
+  const rep = (vm && vm.report) || {};
+  const t = (vm && vm.target) || {};
+  const folder = rep.root || t.folder || '';
+  const exportP = rep.export || t.export || '';
+  return targetBlock({
+    target: {
+      server: rep.server || t.server || '',
+      export: exportP,
+      folder,
+      wholeExport: !!(exportP && folder && cleanPosix(folder) === cleanPosix(exportP)),
+      excludes: t.excludes || [],
+    },
+  });
 }
 
 function targetBlock(vm) {
@@ -339,8 +363,10 @@ export function renderConnect(vm) {
 const ACE_TYPE_WORD = { allow: 'Allow', deny: 'Deny', audit: 'Audit', alarm: 'Alarm' };
 
 // aceItem is one numbered entry in plain words. An unparseable line shows its
-// raw text (esc'd) — never a guess.
-function aceItem(parsed) {
+// raw text (esc'd) — never a guess. objectWord names the panel's exemplar
+// kind ("folder"/"file") so the inheritance line can truthfully say
+// "applies to: this folder".
+function aceItem(parsed, objectWord) {
   if (parsed.type === 'unknown') {
     return '<li class="ace ace--unknown"><code>' + esc(parsed.raw) + '</code></li>';
   }
@@ -350,8 +376,9 @@ function aceItem(parsed) {
   const perms = parsed.perms.length
     ? '<p class="ace__perms">' + esc(parsed.perms.join(', ')) + '</p>'
     : '<p class="ace__perms">no permissions listed</p>';
-  const inherit = parsed.inherit.length
-    ? '<p class="ace__inherit">applies to: ' + esc(parsed.inherit.join(', ')) + '</p>'
+  const phrases = inheritText(parsed, objectWord);
+  const inherit = phrases.length
+    ? '<p class="ace__inherit">' + esc(phrases.join('; ')) + '</p>'
     : '';
   return (
     '<li class="ace ace--' + esc(parsed.type) + inherited + '">' +
@@ -368,12 +395,17 @@ function aceItem(parsed) {
 // Owner/Group ENTRIES instead of guessing ids.
 function acePanel(kind, path, mode, aces) {
   const list = Array.isArray(aces) ? aces : [];
+  // modeText distinguishes the two states: a REAL mode — including 0000,
+  // which means "no permissions at all" — renders in full; only MISSING data
+  // (undefined/null) falls to the "not available" line. An absent mode is
+  // never shown as a permission statement.
   const mt = modeText(mode);
   const modeLine = mt
     ? '<p class="aclpanel__mode">Mode ' + esc(mt) + ' (read from the server)</p>'
-    : '<p class="aclpanel__mode">Mode not reported by the server</p>';
+    : '<p class="aclpanel__mode">Mode not available</p>';
+  const objectWord = String(kind).toUpperCase() === 'FILE' ? 'file' : 'folder';
   const items = list.length
-    ? '<ol class="aclpanel__aces">' + list.map((line) => aceItem(parseAce(line))).join('') + '</ol>'
+    ? '<ol class="aclpanel__aces">' + list.map((line) => aceItem(parseAce(line), objectWord)).join('') + '</ol>'
     : '<p class="aclpanel__empty">No entries.</p>';
   return (
     '<div class="aclpanel">' +
@@ -477,7 +509,7 @@ export function renderBuild(vm) {
       : '';
     const rawPre = rawLines ? '<p class="spec__label">ACE lines as stored</p><pre class="pre--raw">' + esc(rawLines) + '</pre>' : '';
     const refuseRaw = v.refusal && v.refusal.details ? '<pre class="pre--raw">' + esc(v.refusal.details) + '</pre>' : '';
-    const phase2Details = readFields + readDetails + probe + treeBlock() + specPre + rawPre + (v.cli ? cliBlock(v.cli) : '') + refuseRaw + errBlock + logsBlock(v.logs);
+    const phase2Details = readFields + readDetails + probe + treeBlock(v.busy) + specPre + rawPre + (v.cli ? cliBlock(v.cli) : '') + refuseRaw + errBlock + logsBlock(v.logs);
     const panels = aclGridBlock(read);
 
     if (v.refusal) {
@@ -545,7 +577,7 @@ export function renderBuild(vm) {
     pathField('f-dir', 'Folder', v.dir) +
     pathField('f-file', 'File', v.file) +
     savedLine +
-    details(probe + daclOff + treeBlock() + committedSpec + (v.cli ? cliBlock(v.cli) : '') + errBlock + logsBlock(v.logs), 'Details — probe folder, DACL switch, tree browser, CLI equivalent, logs') +
+    details(probe + daclOff + treeBlock(v.busy) + committedSpec + (v.cli ? cliBlock(v.cli) : '') + errBlock + logsBlock(v.logs), 'Details — probe folder, DACL switch, tree browser, CLI equivalent, logs') +
     actionRow(actions)
   );
 }
@@ -601,7 +633,7 @@ export function renderScan(vm) {
       heading(head.headline.replace(/\.$/, '')) +
       verdictBlock(head) +
       hist +
-      targetBlock(v) +
+      reportTargetBlock(v) +
       known +
       warningsList(v.report, v.errorText) +
       saveErr +
@@ -614,7 +646,11 @@ export function renderScan(vm) {
         logsBlock(v.logs),
         'Details — extra excludes, full report, CLI equivalent, logs'
       ) +
-      actionRow([primaryBtn, secondaryBtn, backBtn('build')])
+      // Review item 5: "Edit folder" returns to the pre-scan inputs (the
+      // Scan screen's ready phase) WITHOUT launching a scan, on every
+      // verdict screen here — the operator may simply want to point the next
+      // run at a different folder.
+      actionRow([primaryBtn, secondaryBtn, ghost('Edit folder', 'edit-folder'), backBtn('build')])
     );
   }
 
@@ -651,12 +687,15 @@ export function renderScan(vm) {
     details(
       '<div class="field"><label class="field__label" for="excludes-text">Extra excludes</label>' +
       '<textarea class="field__input" id="excludes-text" data-field="excludes-text" rows="2">' + esc(v.excludesText || '') + '</textarea></div>' +
-      treeBlock() +
+      treeBlock(v.busy) +
       cliBlock(v.cli) +
       logsBlock(v.logs),
       'Details — extra excludes, tree browser, CLI equivalent, logs'
     ) +
-    actionRow([primary(again, 'start-scan', v.busy || !v.canRun), backBtn('build')])
+    // When this ready view is the "Edit folder" escape opened from a finished
+    // apply/verify (Build is locked then), Back exits to Verify; otherwise it
+    // is the ordinary pre-scan screen and Back is Build.
+    actionRow([primary(again, 'start-scan', v.busy || !v.canRun), backBtn(v.backTo || 'build')])
   );
 }
 
@@ -861,7 +900,7 @@ export function renderVerify(vm) {
       heading(head.headline.replace(/\.$/, '')) +
       verdictBlock(head) +
       doneNote +
-      targetBlock(v) +
+      reportTargetBlock(v) +
       warningsList(v.report, v.errorText) +
       saveErr +
       details(
@@ -870,7 +909,9 @@ export function renderVerify(vm) {
         logsBlock(v.logs),
         'Details — full report, CLI equivalent, logs'
       ) +
-      actionRow([primaryBtn, backBtn('apply')])
+      // Review item 5: same pre-scan escape hatch as the Scan result screens
+      // — point the next run at another folder without launching anything.
+      actionRow([primaryBtn, ghost('Edit folder', 'edit-folder'), backBtn('apply')])
     );
   }
 
@@ -1020,12 +1061,16 @@ function treeCrumbs(v) {
   return out;
 }
 
-// treeStatus is one expanded folder's own listing state.
+// treeStatus is one expanded folder's own listing state. ERROR FIRST: a
+// failed listing keeps entries null and loading false, so checking the
+// loading/entries state before the error rendered a permanent "Loading…"
+// line over the refusal — the operator never learned the listing had failed
+// (review: a failed child listing must show its error).
 function treeStatus(nodes, path) {
   const n = (nodes || {})[path];
-  if (!n || n.entries === null || n.entries === undefined) return '<p class="field__hint">Loading…</p>';
-  if (n.loading) return '<p class="field__hint">Loading…</p>';
+  if (!n) return '<p class="field__hint">Loading…</p>';
   if (n.error) return '<p class="field__msg is-bad">' + esc(n.error) + '</p>';
+  if (n.loading || n.entries === null || n.entries === undefined) return '<p class="field__hint">Loading…</p>';
   if (!n.entries.length) return '<p class="field__hint">Empty folder.</p>';
   return '';
 }

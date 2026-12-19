@@ -231,7 +231,10 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   contains('group label', out, 'Group (group@)');
   contains('everyone label', out, 'Everyone (everyone@)');
   contains('numeric shown as stored', out, '10010');
-  contains('g-flag entry', out, 'applies to: files, subfolders');
+  // An f/d entry applies to the exemplar object itself too, then passes down
+  // (review item 11: two parts, never the inheritance half alone).
+  contains('g-flag entry applies here and down', out, 'applies to: this folder; also inherited by: files, subfolders');
+  contains('g-flag entry names inheritance', out, 'also inherited by: files, subfolders');
   contains('inherited entry marked', out, '(inherited)');
   contains('deny type shown', out, 'Deny');
   contains('numbered entries list', out, 'aclpanel__aces');
@@ -251,9 +254,14 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   const rawAt = out.indexOf('A:fd:OWNER@:rwaDxtTcCoy');
   const detAt = out.indexOf('<details');
   ok('raw ACE lines are inside Details', detAt >= 0 && rawAt > detAt);
-  // The mode 0 sentinel says not reported, never 0000.
-  const noMode = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::OWNER@:r'], fileAces: [], dirMode: 0, fileMode: 0, yaml: 'x' } });
-  contains('mode 0 says not reported', noMode, 'Mode not reported by the server');
+  // Review item 12: 0000 is a real mode ("nobody may do anything") and
+  // renders in full; only MISSING data gets the not-available line.
+  const zeroMode = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::OWNER@:r'], fileAces: [], dirMode: 0, fileMode: 0, yaml: 'x' } });
+  contains('mode 0 renders as 0000', zeroMode, 'Mode 0000 (---------) (read from the server)');
+  notContains('mode 0 is never shown as missing', zeroMode, 'Mode not available');
+  const noMode = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::OWNER@:r'], fileAces: [], dirMode: null, fileMode: undefined, yaml: 'x' } });
+  contains('missing mode says not available', noMode, 'Mode not available');
+  notContains('missing mode invents no 0000', noMode, '0000 (---------)');
   // An unparseable ACE line shows its raw text, never a fabricated row.
   const badLine = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['total-garbage'], fileAces: ['A::OWNER@:r'], dirMode: 0o700, fileMode: 0o600, yaml: 'x' } });
   contains('garbage line shown raw', badLine, '<code>total-garbage</code>');
@@ -536,6 +544,46 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
   contains('mismatches screen offers Preview apply', mism, '>Preview apply</button>');
   contains('mismatches screen also offers Scan again', mism, '>Scan again</button>');
   eq('still exactly one primary', (mism.match(/btn--primary/g) || []).length, 1);
+}
+
+// ---------- Review item 5: every verdict screen offers "Edit folder" ----------
+// It routes back to the pre-scan inputs (app.js launches nothing); the button
+// itself is a ghost, so the one-primary rule survives on every verdict.
+{
+  const verdicts = {
+    mismatch: { verdict: 'mismatches', complete: true, counts: countsMismatch, warnings: [], problems: [] },
+    incomplete: { verdict: 'incomplete', complete: false, counts: countsMismatch, warnings: [] },
+    'nothing-compared': { verdict: 'nothing-compared', complete: true, counts: { enumerated: 3, noConstraint: 3 }, warnings: [] },
+    'all match': { verdict: 'all match', complete: true, counts: { matched: 5 }, warnings: [] },
+    cancelled: { verdict: 'cancelled', complete: false, counts: { enumerated: 9 }, warnings: [] },
+  };
+  for (const [name, rep] of Object.entries(verdicts)) {
+    const out = renderScan({ phase: 'result', target, report: rep });
+    contains('scan ' + name + ' screen offers Edit folder', out, 'data-action="edit-folder">Edit folder');
+    eq('scan ' + name + ' screen keeps one primary', primaries(out), 1);
+    const vout = renderVerify({ phase: 'result', target, report: rep });
+    contains('verify ' + name + ' screen offers Edit folder', vout, 'data-action="edit-folder">Edit folder');
+    eq('verify ' + name + ' screen keeps one primary', primaries(vout), 1);
+  }
+  // The pre-scan and running screens do NOT grow the button (it is a result-
+  // screen escape, and the running screen stays button-honest).
+  notContains('scan ready has no Edit folder', renderScan({ phase: 'ready', target, folder: '/data/projects', folderCheck: { ok: true }, canRun: true }), 'edit-folder');
+  notContains('verify ready has no Edit folder', renderVerify({ phase: 'ready', target }), 'edit-folder');
+}
+
+// ---------- Review item 1: result screens name the BACKEND's actual root ----------
+{
+  const rep = { verdict: 'mismatches', complete: true, root: '/data/projects /keep-me', server: 'srv.actual', export: '/data', counts: countsMismatch, warnings: [], problems: [] };
+  const staleTarget = { server: 'old.host', export: '/old', folder: '/something/else', wholeExport: false, excludes: [] };
+  const out = renderScan({ phase: 'result', target: staleTarget, report: rep });
+  contains('scan result names the scanned root, not the form', out, '<code>/data/projects /keep-me</code>');
+  contains('scan result names the scanned server', out, '<code>srv.actual</code>');
+  notContains('scan result drops the drifted form folder', out, '/something/else');
+  const vout = renderVerify({ phase: 'result', target: staleTarget, report: rep });
+  contains('verify result names the scanned root', vout, '<code>/data/projects /keep-me</code>');
+  // No report root (a refused run): fall back to the committed target.
+  const noRoot = renderScan({ phase: 'result', target, report: { verdict: 'incomplete', complete: false, counts: {} } });
+  contains('no report.root falls back to the form folder', noRoot, '<code>/data/projects</code>');
 }
 
 // ---------- Fatal backend screen (item 18) ----------

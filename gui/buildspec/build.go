@@ -49,6 +49,15 @@ type BuildResult struct {
 // Errors route through handleSessionErr like Capture's, so a lost session
 // detaches and announces itself the same way.
 func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
+	// Exemplars are read EXACTLY as sent: a name padded with whitespace
+	// ("/data/projects /") is a different object than the clean one, and the
+	// UI refuses it before launch too (folder.mjs). Refuse here rather than
+	// read the sibling, with the same sentence the field shows.
+	for _, ex := range []string{req.Folder, req.File} {
+		if ex != "" && hasPaddedPathSegment(ex) {
+			return BuildResult{}, errors.New(paddedPathMessage)
+		}
+	}
 	if req.ProbeDir == "" {
 		return BuildResult{}, errProbeRequired
 	}

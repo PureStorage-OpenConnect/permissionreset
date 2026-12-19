@@ -49,7 +49,7 @@ import {
   opReplyIsCurrent,
 } from './scanid.mjs';
 import { plainError } from './errors.mjs';
-import { validateFolder, cleanPosix } from './folder.mjs';
+import { validateFolder, cleanPosix, hasPaddedSegment, PADDED_PATH_MESSAGE } from './folder.mjs';
 import { scanHeadline, applyHeadline } from './verdicts.mjs';
 import { acksFor, ackKey } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
@@ -69,7 +69,22 @@ const S = {
   // flow: showing both examples' ACLs is phase 2 of the screen, and only
   // "Use this spec" commits the bytes (reduce specBuilt) and advances.
   // read: {dir, file, dirAces, fileAces, dirMode, fileMode, yaml, daclOnly}.
-  build: { dir: '', file: '', probe: '', busy: false, refusal: null, refusalYaml: '', savedPath: '', read: null },
+  // probeOverride is ONLY what the operator typed/chose for the probe folder;
+  // the probe actually used and displayed is probeOverride || dir, derived at
+  // every render and at capture (typing the folder char by char therefore
+  // never stores a partial probe, and changing the example moves the default
+  // unless an override stands).
+  // seq/reqGen/reqRev freeze a read in flight: the reply is accepted only for
+  // the newest launch, the same connection generation, and the same input
+  // revision it started under; a Back or a session loss during the read bumps
+  // seq so the late reply can never land a result "Use this spec" could take.
+  // frozen: the exemplar+probe paths as they stood at launch — the request is
+  // built from the freeze, never from the live fields.
+  build: { dir: '', file: '', probeOverride: '', busy: false, refusal: null, refusalYaml: '', savedPath: '', read: null, seq: 0, reqGen: null, reqRev: null, frozen: null },
+  // scanEdit: the "Edit folder" view (design section 5). True shows the
+  // pre-scan folder inputs INSTEAD of a finished result, without launching
+  // anything; a scan launch, a Back or any step change clears it.
+  scanEdit: false,
   scan: { running: false, asVerify: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', saveError: '' },
   preview: { running: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', expiresAt: 0 },
   applyOp: { running: false, id: null, latestSeq: 0, progress: null, errorText: '', saveError: '', shownResult: false },
@@ -260,20 +275,28 @@ function applyPhase() {
   return 'preview';
 }
 
+// effectiveProbe is the probe the app uses and displays: the operator's typed
+// or browsed override when there is one, else the folder example (design
+// section 13.1). It is never stored — the default follows the example every
+// render, and only an explicit override survives an example change.
+function effectiveProbe() {
+  return String(S.build.probeOverride || '') || String(S.build.dir || '');
+}
+
 function buildVm() {
   // The probe defaults to the folder example (design section 13.1), so the
   // review-item-15 test — the capture refuses a probe AT the export root —
   // applies to the effective probe: the typed value, or the default.
-  const effProbe = S.build.probe || S.build.dir;
+  const effProbe = effectiveProbe();
   const exportP = (S.flow.target && S.flow.target.export) || '';
   const read = S.build.read;
   return {
     dir: S.build.dir,
     file: S.build.file,
-    probeDir: S.build.probe,
+    probeDir: effProbe,
     busy: S.build.busy,
     probeBlocked: !!(effProbe && exportP && cleanPosix(effProbe) === cleanPosix(exportP)),
-    canBuild: !S.build.busy && !!(S.build.dir && S.build.file && S.build.probe),
+    canBuild: !S.build.busy && !!(S.build.dir && S.build.file && effProbe),
     refusal: S.build.refusal,
     // The read result drives phase 2 of the screen; it is NOT the flow's
     // spec — only "Use this spec" freezes the bytes (reduce specBuilt).
@@ -294,17 +317,18 @@ function buildVm() {
     specReady: !!S.flow.spec && !S.build.read && !S.build.refusal && !S.build.busy,
     specText: S.flow.spec ? S.flow.spec.specYaml : '',
     savedPath: S.build.savedPath,
-    cli: cliBlock('build', cliVm({ dir: S.build.dir, file: S.build.file, probeDir: S.build.probe })),
+    cli: cliBlock('build', cliVm({ dir: S.build.dir, file: S.build.file, probeDir: effProbe })),
     logs: S.logs,
   };
 }
+
 
 function scanVm() {
   const t = committedTarget();
   if (S.scan.running && !S.scan.asVerify) {
     return { phase: 'running', target: t, progress: S.scan.progress, cancelling: S.scan.cancelling };
   }
-  if (S.flow.scan && S.flow.scan.report) {
+  if (S.flow.scan && S.flow.scan.report && !S.scanEdit) {
     return {
       phase: 'result',
       target: t,
@@ -319,6 +343,9 @@ function scanVm() {
   }
   const c = folderCheck();
   return {
+    // "Edit folder" (S.scanEdit) shows these pre-scan inputs instead of a
+    // finished result WITHOUT launching anything (review item 5); starting a
+    // scan from here simply runs a fresh one.
     phase: 'ready',
     target: t,
     folder: S.form.folder,
@@ -331,7 +358,11 @@ function scanVm() {
     // section 4: a blank field keeps Scan locked).
     canRun: !!S.flow.spec && !S.build.busy && c.ok,
     busy: S.build.busy,
-    hasResult: false,
+    hasResult: !!(S.flow.scan && S.flow.scan.report),
+    // The "Edit folder" view opened from a finished VERIFY must be able to
+    // back out: Build is locked after a completed apply, so the honest exit
+    // there is the Verify result. Everywhere else Back goes to Build.
+    backTo: (S.flow.verify && S.flow.verify.report) || S.flow.applyFinished ? 'verify' : 'build',
     logs: S.logs,
   };
 }
@@ -483,6 +514,13 @@ function render() {
   for (let i = 0; keepBefore && i < keepBefore.length; i++) {
     if (keepBefore[i].open) openKeep[keepBefore[i].getAttribute('data-keep')] = true;
   }
+  // A listing response re-renders the dialog; the filter box (or any dialog
+  // control with focus) is destroyed and rebuilt by that, so its caret is
+  // captured here and restored below. (The fake-DOM driver models both.)
+  const focusKeep = S.browse ? S.browse.focusKeep : null;
+  const ae = focusKeep ? document.activeElement : null;
+  const keepActive = !!(focusKeep && ae && ae.id === focusKeep);
+  const keepCaret = keepActive && typeof ae.setSelectionRange === 'function' ? ae.selectionStart : null;
   main.innerHTML = screens.renderStepBar(S.flow) + screens.renderNotice({ items: notices }) + scr.html;
   const keepAfter = main.querySelectorAll('details[data-keep]:not([data-logs])');
   for (let i = 0; keepAfter && i < keepAfter.length; i++) {
@@ -525,8 +563,26 @@ function render() {
     S.focusId = null;
     S.focusCaret = null;
   } else {
-    const target = dialogHost.querySelector('[tabindex="-1"]') || document.getElementById('screen-heading');
-    if (target) target.focus();
+    // A tree/listing response must NOT steal focus from a control the
+    // operator is using: while the dialog is open and one of its named
+    // controls held focus when the re-render started, focus (and the filter
+    // box's caret) goes right back to it instead of jumping to the heading.
+    let target = null;
+    if (S.browse && focusKeep && keepActive) {
+      target = document.getElementById(focusKeep) || null;
+      if (target) {
+        target.focus();
+        if (keepCaret !== null && typeof target.setSelectionRange === 'function') {
+          const L = String(target.value || '');
+          const pos = Math.max(0, Math.min(Number(keepCaret), L.length));
+          try { target.setSelectionRange(pos, pos); } catch (e) { /* non-text inputs */ }
+        }
+      }
+    }
+    if (!target) {
+      target = dialogHost.querySelector('[tabindex="-1"]') || document.getElementById('screen-heading');
+      if (target) target.focus();
+    }
   }
 }
 
@@ -620,22 +676,44 @@ async function doConnect() {
   }
 }
 
+// discardPendingBuild drops a read still in flight: its reply must not land a
+// result the operator has moved past (Back mid-read, a lost or replaced
+// session), so "Use this spec" can never take it. Bumping the launch token
+// makes every older reply fail buildReplyIsCurrent; busy and the frozen
+// request die with it so the fields unlock.
+function discardPendingBuild() {
+  S.build.seq++;
+  S.build.busy = false;
+  S.build.frozen = null;
+}
+
+// buildReplyIsCurrent is the stale-capture guard: accept a read's reply only
+// while it is still the newest launch (seq), on the same connection generation
+// (reqGen — a reconnect or session loss replaced the session the read dialed),
+// and under the same input revision it stamped (reqRev — a scope edit moved
+// the tree out from under it).
+function buildReplyIsCurrent(seq) {
+  return S.build.seq === seq && S.build.reqGen === S.sessionGen && S.build.reqRev === S.inputRev;
+}
+
 async function doBuild() {
   if (S.build.busy) return;
-  // Item 17: paths are sent EXACTLY as typed. A padded value is refused in
-  // plain words here (folder.mjs does the same for the repair folder) rather
-  // than trimmed into capturing a different object.
-  const padded = ['dir', 'file', 'probe']
-    .map((k) => String(S.build[k] || ''))
-    .find((v) => v !== '' && /^\s|\s$/.test(v));
+  const frozen = {
+    dir: String(S.build.dir || ''),
+    file: String(S.build.file || ''),
+    probe: effectiveProbe(),
+  };
+  // Review item 17, widened by the sibling-path review: paths are sent
+  // EXACTLY as typed, and a NAME with a space at its start or end
+  // ("/data/projects /") is refused in the same plain words the Scan folder
+  // field shows (folder.mjs) — trimming or cleaning it would capture a
+  // different object than the operator wrote.
+  const padded = [frozen.dir, frozen.file].find((v) => v !== '' && hasPaddedSegment(v));
   if (padded !== undefined) {
-    showError('build', 'paths are sent exactly as typed — remove the leading or trailing whitespace from "' + padded + '" (or re-choose it with Browse).');
+    showError('build', PADDED_PATH_MESSAGE);
     render();
     return;
   }
-  // The probe defaults to the folder example (design section 13.1) whenever
-  // it is empty — including here, for a re-read whose probe was cleared.
-  syncProbeDefault();
   S.build.busy = true;
   S.build.refusal = null;
   S.build.refusalYaml = '';
@@ -650,26 +728,45 @@ async function doBuild() {
   // spec"), which is what reduces specBuilt.
   S.flow = reduce(S.flow, { type: 'specChanged' });
   S.inputRev++;
+  // Freeze the request and its stamps NOW (stale-capture review): the reply
+  // is judged against these, never against the live fields.
+  S.build.frozen = frozen;
+  const seq = ++S.build.seq;
+  S.build.reqGen = S.sessionGen;
+  S.build.reqRev = S.inputRev;
   render();
   try {
     const res = await api.buildSpec({
-      folder: S.build.dir,
-      file: S.build.file,
-      probeDir: S.build.probe,
+      folder: frozen.dir,
+      file: frozen.file,
+      probeDir: frozen.probe,
     });
+    if (S.build.seq !== seq) return; // a Back/reconnect/newer read discarded it
+    if (S.build.reqGen !== S.sessionGen || S.build.reqRev !== S.inputRev) {
+      // Same launch, but the connection or the scope moved underneath it:
+      // the reply describes an object this screen no longer names.
+      S.build.busy = false;
+      S.build.frozen = null;
+      render();
+      return;
+    }
     S.build.busy = false;
     // The read result lives on the screen until it is used or discarded;
-    // daclOnly/refusal decide which phase-2 form it renders as.
+    // daclOnly/refusal decide which phase-2 form it renders as. The paths it
+    // names are the FROZEN launch values, not whatever the fields hold now.
     S.build.read = {
-      dir: S.build.dir,
-      file: S.build.file,
+      dir: frozen.dir,
+      file: frozen.file,
       dirAces: (res && res.dirAces) || [],
       fileAces: (res && res.fileAces) || [],
-      dirMode: (res && res.dirMode) || 0,
-      fileMode: (res && res.fileMode) || 0,
+      // A MISSING mode stays missing (null) — review item 12: 0 is a real
+      // mode (0000) and must not be conflated with "the server said nothing".
+      dirMode: res && res.dirMode !== undefined && res.dirMode !== null ? res.dirMode : null,
+      fileMode: res && res.fileMode !== undefined && res.fileMode !== null ? res.fileMode : null,
       yaml: (res && res.yaml) || '',
       daclOnly: !!(res && res.daclOnly),
     };
+    S.build.frozen = null;
     if (res && res.refusal) {
       S.build.refusal = plainError(res.refusal);
       // The refused spec still comes back: "Save spec for CLI" must be able
@@ -681,7 +778,13 @@ async function doBuild() {
     S.build.refusalYaml = '';
     render();
   } catch (e) {
+    if (S.build.seq !== seq) return; // a discarded read's rejection is not this screen's error
     S.build.busy = false;
+    S.build.frozen = null;
+    if (S.build.reqGen !== S.sessionGen || S.build.reqRev !== S.inputRev) {
+      render();
+      return; // it failed on a connection/scope that no longer exists
+    }
     showError('build', (e && e.message) || String(e));
     render();
   }
@@ -705,6 +808,7 @@ function clearBuildRead() {
 function doUseSpec() {
   const read = S.build.read;
   if (!read || S.build.busy || read.daclOnly === false) return;
+  S.scanEdit = false;
   S.flow = reduce(S.flow, { type: 'specBuilt', specYaml: read.yaml || '' });
   S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
   S.build.read = null;
@@ -740,6 +844,9 @@ async function doSaveSpec() {
 function startScanCommon(asVerify) {
   if (S.scan.running) return;
   if (S.preview.running || S.applyOp.running) return;
+  // Any launched scan replaces the "Edit folder" view with its own running
+  // screen; the edit view is no longer on screen.
+  S.scanEdit = false;
   const spec = S.flow.spec && S.flow.spec.specYaml;
   if (!spec || S.build.busy) {
     showError('scan', 'scan needs a spec: capture one in this window or load a spec file');
@@ -925,6 +1032,7 @@ function doApplyNow() {
 }
 
 function enterApplyFresh() {
+  S.scanEdit = false;
   S.flow = reduce(S.flow, { type: 'enter', step: 'apply' });
   S.applySub = 'summary';
   if (canPreview(S.flow)) launchPreview();
@@ -933,6 +1041,11 @@ function enterApplyFresh() {
 }
 
 function doBack(to) {
+  S.scanEdit = false;
+  // Back mid-read discards the pending read (stale-capture review): the
+  // operator has left the screen that result belongs to, so its reply must
+  // not land a result "Use this spec" could take on the way back.
+  if (S.build.busy) discardPendingBuild();
   const dropId = S.flow.current === 'apply' && S.flow.preview && to !== 'apply';
   S.flow = reduce(S.flow, { type: 'back', to });
   if (dropId) api.invalidatePreview().catch(() => {});
@@ -941,6 +1054,7 @@ function doBack(to) {
 }
 
 function doRedo() {
+  S.scanEdit = false;
   const step = S.flow.current;
   const next = reduce(S.flow, { type: 'redo' });
   S.flow = next;
@@ -1057,6 +1171,11 @@ onSessionLost((payload) => {
   S.preview.running = false;
   S.preview.id = null;
   S.browse = null; // item 20: a dialog browsing a dead session has nothing left to list
+  // Stale capture: a read in flight dialed the session that just died.
+  // Discard it so its late reply cannot land a result "Use this spec"
+  // could take; the reconnect's generation change guards it too.
+  S.scanEdit = false;
+  discardPendingBuild();
   S.flow = reduce(S.flow, { type: 'sessionLost' });
   render();
 });
@@ -1087,7 +1206,7 @@ const FIELD_MAP = {
   'f-retrydelay': ['form', 'retryBaseMs'],
   'f-dir': ['build', 'dir'],
   'f-file': ['build', 'file'],
-  'f-probe': ['build', 'probe'],
+  'f-probe': ['build', 'probeOverride'],
   'excludes-text': ['form', 'excludesText'],
 };
 
@@ -1100,12 +1219,20 @@ function liveConnectGate() {
   if (btn) btn.disabled = !connectVm().canConnect || !!S.connecting;
 }
 
-// syncProbeDefault applies design section 13.1's probe rule: the probe
-// defaults to the FOLDER EXAMPLE's own path, the same place a human would
-// test, and only while the field is empty — an operator choice (or a cleared
-// field left alone) is never overwritten behind their back.
-function syncProbeDefault() {
-  if (!String(S.build.probe || '').trim() && S.build.dir) S.build.probe = S.build.dir;
+// exemplarEdited is review item 4's invalidation: an example path moved
+// after a scan result, so the scan result, the apply gate, the preview and
+// the verify — all of which stand under the spec these examples produced —
+// are void. It reduces specChanged (the flow keeps the spec bytes and the
+// session, and drops everything downstream), stamps a new input revision so
+// any in-flight scan/preview result is dropped when it lands, and releases
+// an outstanding backend preview id. A fresh read + "Use this spec" is then
+// required before Preview apply can be offered again.
+function exemplarEdited() {
+  S.inputRev++;
+  S.flow = reduce(S.flow, { type: 'specChanged' });
+  if (S.flow.preview || S.preview.running) {
+    api.invalidatePreview().catch(() => {});
+  }
 }
 
 function liveScanGate() {
@@ -1148,13 +1275,18 @@ main.addEventListener('input', (ev) => {
   if (map) {
     S[map[0]][map[1]] = t.value;
     if (t.id === 'f-server' || t.id === 'f-export' || t.id === 'f-uid' || t.id === 'f-gid') liveConnectGate();
-    if (t.id === 'f-dir') syncProbeDefault();
     if (t.id === 'f-dir' || t.id === 'f-file' || t.id === 'f-probe') {
       // Design 13.2: editing an example (or the probe) after a read discards
       // the read — the screen must never keep showing a result for a pair it
-      // no longer names. The keystroke that drops phase 2 re-renders and puts
-      // the caret back at the end of the field being typed.
-      if (clearBuildRead()) {
+      // no longer names. Review item 4: editing an EXEMPLAR goes further and
+      // invalidates everything downstream of the spec (scan result, apply
+      // gate, preview, verify) — those results describe bytes whose examples
+      // just changed, so a fresh read + "Use this spec" is required before
+      // any of them can be offered again. The keystroke that changes the
+      // screen re-renders and puts the caret back at the end of the field.
+      let repainted = clearBuildRead();
+      if (t.id === 'f-dir' || t.id === 'f-file') exemplarEdited();
+      if (repainted) {
         S.focusId = t.id;
         S.focusCaret = t.id;
         render();
@@ -1222,10 +1354,9 @@ main.addEventListener('click', (ev) => {
       S.build.refusalYaml = '';
       S.build.savedPath = '';
       if (wasRefusal) {
-        // A probe still equal to the example folder was the auto-default
-        // (13.1) — clear it with its source so the next example re-defaults.
-        // A hand-chosen probe survives.
-        if (S.build.probe === S.build.dir) S.build.probe = '';
+        // The probe default is DERIVED (probeOverride || folder example), so
+        // clearing the example re-defaults the probe on its own; a hand-typed
+        // or hand-browsed override is the operator's and survives.
         S.build.dir = '';
         S.build.file = '';
       }
@@ -1234,8 +1365,19 @@ main.addEventListener('click', (ev) => {
     }
     case 'continue-scan':
       if (S.build.busy) break; // item 3: no downstream action mid-rebuild
+      S.scanEdit = false;
       S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
       S.err = null;
+      render();
+      break;
+    case 'edit-folder':
+      // Review item 5: show the pre-scan folder inputs WITHOUT launching a
+      // scan. The finished result stays in the flow untouched — editing the
+      // folder from here invalidates downstream as usual (folderInputChanged),
+      // and pressing Scan simply runs a fresh one.
+      S.scanEdit = true;
+      S.err = null;
+      if (S.flow.current !== 'scan') S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
       render();
       break;
     case 'start-scan': startScanCommon(false); break;
@@ -1245,6 +1387,7 @@ main.addEventListener('click', (ev) => {
     case 'preview-again': enterApplyFresh(); break;
     case 'to-step':
       if (S.build.busy && (step === 'scan' || step === 'verify' || step === 'apply')) break; // item 3
+      S.scanEdit = false;
       if (step === 'apply') enterApplyFresh();
       else if (step === 'scan') { S.flow = reduce(S.flow, { type: 'enter', step: 'scan' }); startScanCommon(false); }
       else if (step === 'build') { S.flow = reduce(S.flow, { type: 'enter', step: 'build' }); render(); }
@@ -1271,9 +1414,14 @@ main.addEventListener('click', (ev) => {
 });
 
 // Details > Logs (design 13.3): opening the disclosure fetches once per
-// first open; Refresh (data-action) always refetches. The toggle bubbles to
-// main; only the logs disclosure carries data-logs. Closing just records the
-// state so a re-render does not silently pop it open again.
+// first open; Refresh (data-action) always refetches. "toggle" does NOT
+// bubble (unlike click), so the old bubble-phase listener never fired in a
+// real browser — the disclosure is re-created by every render's innerHTML, so
+// the durable option is the CAPTURE phase on the stable container: the event
+// passes main on its way down to the details element, and the listener sees
+// it before the element is ever replaced. Only the logs disclosure carries
+// data-logs. Closing just records the state so a re-render does not silently
+// pop it open again.
 main.addEventListener('toggle', (ev) => {
   const d = ev.target;
   if (!d || !d.dataset || !('logs' in d.dataset)) return;
@@ -1283,7 +1431,7 @@ main.addEventListener('toggle', (ev) => {
   } else {
     render(); // the disclosure's open state is state-backed; repaint it closed
   }
-});
+}, true); // capture — a non-bubbling event is only seen this way (or on the element itself)
 
 // The full-tree browser fills "the last-focused path field" (design 13.3):
 // remember which of the path fields the operator touched last.
@@ -1323,11 +1471,12 @@ async function refreshBrowse() {
 }
 
 function openBrowse(fieldId) {
+  if (S.build.busy) return; // a read in flight freezes every path picker
   const kind = fieldId === 'f-file' ? 'file' : 'folder';
   const val = fieldId === 'f-file' ? S.build.file
     : fieldId === 'f-dir' ? S.build.dir
     : fieldId === 'f-folder' ? S.form.folder
-    : S.build.probe;
+    : effectiveProbe(); // the probe field SHOWS the effective value; browse it from there
   // Start from the CONNECTED export for the scan-input field (that is the
   // tree a scan of this folder would live in); the draft field elsewhere.
   const start = val ? parentPath(String(val))
@@ -1350,11 +1499,24 @@ function openBrowse(fieldId) {
 
 const PATH_FIELDS = ['f-dir', 'f-file', 'f-probe', 'f-folder'];
 
+// treeTargetField is the full-tree browser's Choose target, scoped to the
+// CURRENT screen: Build offers f-dir/f-file; the Scan pre-scan screen offers
+// f-folder. A last-focused field from another screen (or the probe field,
+// which lives behind Details and is fed by its own one-level Browse) is a
+// hidden field here — Choose never writes one. Default per screen when the
+// remembered focus is not on this screen: Folder on Build, Folder to repair
+// on Scan.
+function treeTargetField() {
+  const allowed = S.flow.current === 'scan' ? ['f-folder'] : ['f-dir', 'f-file'];
+  if (allowed.indexOf(S.lastPathField) >= 0) return S.lastPathField;
+  return S.flow.current === 'scan' ? 'f-folder' : 'f-dir';
+}
+
 function fieldValue(fieldId) {
   return fieldId === 'f-file' ? S.build.file
     : fieldId === 'f-dir' ? S.build.dir
     : fieldId === 'f-folder' ? S.form.folder
-    : S.build.probe;
+    : effectiveProbe();
 }
 
 function treeNodeAt(my, path) {
@@ -1406,9 +1568,9 @@ function expandChainTo(my, target) {
 }
 
 function openTree() {
-  const fieldId = PATH_FIELDS.indexOf(S.lastPathField) >= 0
-    ? S.lastPathField
-    : S.flow.current === 'scan' ? 'f-folder' : 'f-dir';
+  if (S.build.busy) return; // a read in flight freezes every path picker
+  if (S.flow.current !== 'build' && S.flow.current !== 'scan') return; // no tree button off these screens
+  const fieldId = treeTargetField();
   const kind = fieldId === 'f-file' ? 'file' : 'folder';
   const val = fieldValue(fieldId);
   // Same starting rule as openBrowse: from the focused field's own parent,
@@ -1505,6 +1667,15 @@ dialogHost.addEventListener('click', (ev) => {
 
 // The tree dialog's filter box (design 13.3): view state only — no re-fetch.
 // Focus and caret go back to the box after the re-render so typing stays put.
+// Remember which dialog control holds focus, so an async listing response
+// (which re-renders the dialog) can hand focus back to it instead of
+// stealing it for the heading (review: listing must not steal focus).
+dialogHost.addEventListener('focusin', (ev) => {
+  const id = ev.target && ev.target.id;
+  if (!S.browse || !id) return;
+  S.browse.focusKeep = id;
+});
+
 dialogHost.addEventListener('input', (ev) => {
   const t = ev.target;
   if (!t || !t.dataset || t.dataset.field !== 'tree-filter') return;
@@ -1531,15 +1702,16 @@ function applyBrowseValue(path) {
   if (my.field === 'f-file') {
     S.build.file = path;
     clearBuildRead(); // a re-picked example discards the read like a typed edit (13.2)
+    exemplarEdited(); // and invalidates downstream like one (review item 4)
   } else if (my.field === 'f-dir') {
     S.build.dir = path;
-    syncProbeDefault(); // the probe follows the example only while empty (13.1)
     clearBuildRead(); // a re-picked example discards the read like a typed edit (13.2)
+    exemplarEdited(); // and invalidates downstream like one (review item 4)
   } else if (my.field === 'f-folder') {
     S.form.folder = path;
     folderInputChanged(); // a browse pick invalidates like a typed one
   } else {
-    S.build.probe = path;
+    S.build.probeOverride = path; // a browsed probe is an explicit override (13.1)
     clearBuildRead(); // a re-picked probe discards the read too (13.2)
   }
   S.browse = null;
@@ -1550,7 +1722,11 @@ function applyBrowseValue(path) {
 document.addEventListener('keydown', (ev) => {
   if (S.browse && ev.key === 'Tab') {
     // Item 20's focus trap: while the dialog is up, Tab cycles inside it.
-    const focusables = dialogHost.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex="-1"]');
+    // The cycle counts only REAL tab stops — enabled buttons and inputs. The
+    // dialog wrapper and its title carry tabindex="-1" (programmatically
+    // focusable, never a Tab stop), so counting them would make Shift+Tab
+    // from the first control "wrap" to the title instead of the last control.
+    const focusables = dialogHost.querySelectorAll('button:not([disabled]), input:not([disabled])');
     if (focusables && focusables.length) {
       const first = focusables[0];
       const last = focusables[focusables.length - 1];

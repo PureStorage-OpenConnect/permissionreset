@@ -97,8 +97,10 @@ function realApi() {
     connect: (req) => App.Connect(req),
     exports: () => App.Exports(),
     listDir: (path, limit) => App.ListDir(path, limit),
-    capture: (dir, file, withDacl, acceptUnproven) => App.Capture(dir, file, !!withDacl, !!acceptUnproven),
-    verify: (scratch, dir, file, withDacl) => App.Verify(scratch, dir, file, !!withDacl),
+    // BuildSpec is the ONLY capture path: the legacy Capture/Verify bindings
+    // (which forwarded AcceptUnprovenRead/WithDACL for the old single-screen
+    // UI) are removed — the linear flow always proves the safe read via the
+    // probe folder and forces both unsafe options off (build.go).
     buildSpec: (req) => App.BuildSpec(req), // BuildRequest{folder,file,probeDir}
     saveSpec: (yaml, suggestedName) => App.SaveSpec(yaml, suggestedName),
     saclPlan: () => App.SaclPlan(),
@@ -143,8 +145,6 @@ function unavailableApi() {
     connect: fail,
     exports: fail,
     listDir: fail,
-    capture: fail,
-    verify: fail,
     buildSpec: fail,
     saveSpec: fail,
     saclPlan: fail,
@@ -328,6 +328,10 @@ const ERR_PREVIEW_RUNNING = 'a preview is already running; wait for it or cancel
 const ERR_APPLY_RUNNING = 'an apply is already running; wait for it to finish';
 const ERR_PROBE_REQUIRED =
   'pick a probe folder: an existing folder on the export where a temporary test folder can be created and removed';
+// Same words as build.go's paddedPathMessage and folder.mjs's
+// PADDED_PATH_MESSAGE — the mock refuses a padded exemplar exactly as
+// production does.
+const ERR_PADDED_PATH = 'A folder name has a space at its start or end. Remove it so the right folder is scanned.';
 const REFUSAL_SACL_UNSUPPORTED =
   'These examples carry audit entries (SACL). Applying audit entries is not supported in the app yet: choose different examples, or save the spec and use the command line.';
 const ERR_NO_PREVIEW_GATE = 'scan first: only a complete scan that finds differences can be previewed';
@@ -632,20 +636,22 @@ function mockApi() {
         return { entries: truncated ? entries.slice(0, limit) : entries, truncated };
       });
     },
-    capture: (dir, file, withDacl) => {
-      fireBusy('capturing');
-      return captureLike(dir, file, false, withDacl).finally(() => fireBusy(''));
-    },
-    verify: (scratch, dir, file, withDacl) => {
-      fireBusy('verifying');
-      return captureLike(dir, file, true, withDacl).finally(() => fireBusy(''));
-    },
     // Build spec: the linear flow's probe-first capture. Mirrors build.go:
     // no probeDir is refused outright, and an audit-carrying exemplar comes
     // back as a Refusal (with the spec still handed back), never a stripped
-    // DACL-only spec.
+    // DACL-only spec. (The legacy capture()/verify() mock entries left with
+    // their App.Capture and App.Verify bindings — BuildSpec is the only
+    // capture path; the captureLike helper stays for buildSpec.)
     buildSpec: (req) => {
       if (!session) return Promise.reject(new Error(ERR_NO_SESSION));
+      // Mirrors build.go's exemplar guard: a name padded with whitespace is
+      // a different object than its clean form, so it is refused, not read.
+      const exemplars = [req && req.folder, req && req.file];
+      for (const v of exemplars) {
+        if (v && String(v).split('/').some((seg) => /^\s|\s$/.test(seg))) {
+          return Promise.reject(new Error(ERR_PADDED_PATH));
+        }
+      }
       if (!req || !String(req.probeDir || '').trim()) return Promise.reject(new Error(ERR_PROBE_REQUIRED));
       // Mirrors session.checkPath (review item 15): the probe cannot sit at
       // the session/export root itself — Capture refuses it with these words.

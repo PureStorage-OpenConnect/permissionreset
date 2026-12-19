@@ -17,10 +17,13 @@ import (
 //     else shows the text as stored;
 //   - permission chars become the plain words of the task's table; "full
 //     control" replaces them ONLY for the exact full set;
-//   - inheritance phrases name f/d/n/i and "this object only";
+//   - inheritance is described in two parts — "applies to: this folder/file"
+//     (unless i) plus "also inherited by: files/subfolders" (per f/d), n =
+//     "not passed further down"; i alone says the entry has no effect;
 //   - a line that cannot be parsed never throws: it comes back
 //     {type:'unknown', raw} so the screen can show the raw text;
-//   - modeText renders "0770 (rwxrwx---)" and no mode for the 0 sentinel;
+//   - modeText renders "0770 (rwxrwx---)" — 0000 is a REAL mode and renders
+//     in full; only undefined/null (missing data) renders nothing;
 //   - rulesSummary is the two "The spec will apply" sentences with entry
 //     counts, plus the two "what this view cannot show" notes.
 //
@@ -28,7 +31,7 @@ import (
 func TestFrontendAclView(t *testing.T) {
 	url := frontendModuleURL(t, "aclview.mjs")
 	driver := fmt.Sprintf(nodeHarness+`
-import { parseAce, modeText, rulesSummary } from %q;
+import { parseAce, modeText, rulesSummary, inheritText } from %q;
 
 // ---------- types and principals ----------
 {
@@ -37,7 +40,10 @@ import { parseAce, modeText, rulesSummary } from %q;
   eq('owner label', a.whoLabel, 'Owner (owner@)');
   eq('owner who as stored', a.who, 'OWNER@');
   eq('raw carried', a.raw, 'A:fd:OWNER@:rwaDxtTcCoy');
-  eq('fd inherit words', a.inherit, ['files', 'subfolders']);
+  // An f/d entry applies HERE too AND passes down — two parts, never just
+  // "files, subfolders" alone (the inheritable-ACE review).
+  eq('fd words: this folder + inherited by', inheritText(a, 'folder'), ['applies to: this folder', 'also inherited by: files, subfolders']);
+  eq('fd on the file panel names the file', inheritText(a, 'file'), ['applies to: this file', 'also inherited by: files, subfolders']);
   eq('fd is not inherited-flagged', a.inherited, false);
   // The 11-char mask is NOT the full 14-char set: words, never "full control".
   // Words follow the task's grammar order (r w a n N x D t T d c C o y).
@@ -46,7 +52,7 @@ import { parseAce, modeText, rulesSummary } from %q;
   const d = parseAce('D::EVERYONE@:waDdo');
   eq('deny type', d.type, 'deny');
   eq('everyone label', d.whoLabel, 'Everyone (everyone@)');
-  eq('no f/d is this object only', d.inherit, ['this object only']);
+  eq('no f/d applies only here', inheritText(d, 'file'), ['applies to: this file']);
   eq('deny words', d.perms, ['write', 'append', 'delete child', 'delete', 'take ownership']);
 
   eq('audit type', parseAce('U:fdS:EVERYONE@:wadD').type, 'audit');
@@ -67,20 +73,32 @@ import { parseAce, modeText, rulesSummary } from %q;
   eq('lower-case OWNER@ matches', parseAce('A::owner@:r').whoLabel, 'Owner (owner@)');
 }
 
-// ---------- the I flag: inherited entries ----------
+// ---------- the I flag: inherited entries (row mark, not a phrase) ----------
 {
   const a = parseAce('A:fdInI:EVERYONE@:rxtncy');
   eq('I flag marks inherited', a.inherited, true);
-  ok('I flag phrase in inherit list', a.inherit.indexOf('inherited from a parent') >= 0);
-  ok('n flag phrase', a.inherit.indexOf('do not pass further') >= 0);
+  // The I flag rides the row's "(inherited)" mark; the inheritance text keeps
+  // to the entry's OWN reach: applies here, passes down, stops after that.
+  eq('fdInI text', inheritText(a, 'folder'), ['applies to: this folder', 'also inherited by: files, subfolders', 'not passed further down']);
+  eq('n flag fact', a.flagN, true);
   const plain = parseAce('A:fd:OWNER@:r');
   eq('no I flag is not inherited', plain.inherited, false);
 }
 
-// ---------- i flag ----------
+// ---------- i flag: inherit-only ----------
 {
+  // i with neither f nor d: inherit-only with nothing to inherit into it —
+  // the entry has NO effect, and "applies to: ..." would be a lie.
   const a = parseAce('A:i:OWNER@:r');
-  ok('i phrase present', a.inherit.indexOf('only inherited by children (not this object)') >= 0);
+  eq('i-only has no effect', a.noEffect, true);
+  eq('i-only text says no effect', inheritText(a, 'folder'), ['this entry has no effect (inherit-only with no inheritance)']);
+  // i WITH f/d: children get it, the object itself does NOT.
+  const iff = parseAce('A:if:GROUP@:rxtncy');
+  eq('if is not no-effect', iff.noEffect, false);
+  eq('if skips the applies-here part', inheritText(iff, 'folder'), ['also inherited by: files']);
+  const ifd = parseAce('A:id:GROUP@:r');
+  eq('id names subfolders only', inheritText(ifd, 'folder'), ['also inherited by: subfolders']);
+  eq('i fact carried', iff.flagI, true);
 }
 
 // ---------- permissions: full control is exact-set only ----------
@@ -115,10 +133,22 @@ import { parseAce, modeText, rulesSummary } from %q;
   eq('0660 file', modeText(0o660), '0660 (rw-rw----)');
   eq('0755', modeText(0o755), '0755 (rwxr-xr-x)');
   eq('0007', modeText(0o007), '0007 (------rwx)');
-  eq('setuid digit kept', modeText(0o4770), '4770 (rwxrwx---)');
-  eq('the 0 sentinel renders nothing', modeText(0), '');
-  eq('null renders nothing', modeText(null), '');
-  eq('undefined renders nothing', modeText(undefined), '');
+  // MODE 0 IS A REAL MODE: nothing may do anything. It renders in full and is
+  // never worded as missing (the old code showed it as "not reported", which
+  // stated a permission fact backwards).
+  eq('mode 0 is valid', modeText(0), '0000 (---------)');
+  // Special bits ride BOTH forms: a fourth octal digit and the symbolic
+  // s/S/t/T in the execute slot (S/T when the execute bit is absent).
+  eq('setuid digit and s', modeText(0o4770), '4770 (rwsrwx---)');
+  eq('setgid digit and s', modeText(0o2770), '2770 (rwxrws---)');
+  eq('sticky digit and t', modeText(0o1770), '1770 (rwxrwx--T)');
+  eq('setuid without owner exec is S', modeText(0o4660), '4660 (rwSrw----)');
+  eq('setgid without group exec is S', modeText(0o2660), '2660 (rw-rwS---)');
+  eq('sticky without other exec is T', modeText(0o1660), '1660 (rw-rw---T)');
+  eq('all three specials with exec', modeText(0o7777), '7777 (rwsrwsrwt)');
+  // MISSING data is its own state — never a rendered mode.
+  eq('null is missing, not zero', modeText(null), '');
+  eq('undefined is missing, not zero', modeText(undefined), '');
   // JSON carries uint32 as a number; a large value keeps its low 12 bits.
   eq('high bits masked', modeText(0o1000000 + 0o770), '0770 (rwxrwx---)');
 }

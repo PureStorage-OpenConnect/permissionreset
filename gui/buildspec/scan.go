@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -223,6 +224,30 @@ func (a *App) StartScan(req ScanRequest) (ScanStartResult, error) {
 	return a.launchScan(ctx, gen, req, server, export, auth)
 }
 
+// paddedPathMessage is the operator sentence refusing a path with a padded
+// NAME. It is the Go twin of folder.mjs's PADDED_PATH_MESSAGE -- keep the two
+// byte-identical (TestFrontendPaddedPathMessage pins the JS text against it).
+const paddedPathMessage = "A folder name has a space at its start or end. Remove it so the right folder is scanned."
+
+// hasPaddedPathSegment reports whether any '/'-separated segment of p starts
+// or ends with whitespace (including the whole string). Cleaning drops a
+// trailing slash and with it the visible proof that "projects " was typed,
+// silently retargeting the walk at a sibling object -- so padded segments are
+// refused everywhere a path is taken as typed, not normalized away.
+func hasPaddedPathSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" {
+			continue
+		}
+		// TrimFunc walks RUNES, so a legal multi-byte name is judged by its
+		// first and last code points, never by a stray continuation byte.
+		if strings.TrimFunc(seg, unicode.IsSpace) != seg {
+			return true
+		}
+	}
+	return false
+}
+
 // checkScanRoot is the scan/preview/apply target guard: it names the folder to
 // repair (a blank field is refused, never defaulted to the session root), runs
 // the SHARED cmdflags userspace root guard (whole-server refusal, absolute
@@ -232,9 +257,17 @@ func (a *App) StartScan(req ScanRequest) (ScanStartResult, error) {
 // It returns the canonicalized (cleaned) root to walk, or a plain operator
 // sentence. It issues no I/O.
 func checkScanRoot(root, export string, wholeExport bool) (string, error) {
-	root = strings.TrimSpace(root)
-	if root == "" {
+	if strings.TrimSpace(root) == "" {
 		return "", errors.New("choose the folder to repair")
+	}
+	// REFUSE, never trim: a field that starts or ends with whitespace, or
+	// holds a NAME that does ("/data/projects /" cleans to "/data/projects ",
+	// a different object than "/data/projects"), used to be quietly rewritten
+	// here while the UI sent it as typed. The walk must name exactly the
+	// object the operator wrote, so any padded segment is refused with the
+	// same plain sentence folder.mjs's instant check shows.
+	if hasPaddedPathSegment(root) {
+		return "", errors.New(paddedPathMessage)
 	}
 	clean, err := cmdflags.TargetForUserspace(root, export)
 	if err != nil {

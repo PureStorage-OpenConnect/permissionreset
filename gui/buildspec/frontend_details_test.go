@@ -185,6 +185,18 @@ function primaries(html) { return (String(html).match(/btn--primary/g) || []).le
 	const errOut = renderTreeDialog(Object.assign({}, folderVm, { nodes: errNodes }));
 	contains('tree: failed folder shows its error escaped-or-plain', errOut, 'no active session; connect first');
 	contains('tree: Choose disabled on a failed selected folder', errOut, 'data-action="browse-choose" disabled');
+	// Review item: a REJECTED child listing keeps entries:null and
+	// loading:false — checking the loading state before the error rendered a
+	// permanent "Loading…" line and hid the refusal (treeStatus checks error
+	// FIRST).
+	const failNodes = JSON.parse(JSON.stringify(nodes));
+	failNodes['/data/templates'] = { entries: null, expanded: true, loading: false, error: 'listing failed: NFS4ERR_ACCESS denied', truncated: false };
+	const failOut = renderTreeDialog(Object.assign({}, folderVm, { nodes: failNodes }));
+	contains('tree: failed child (entries null) shows its error', failOut, 'listing failed: NFS4ERR_ACCESS denied');
+	notContains('tree: failed child does not fake a Loading line', failOut, 'Loading…');
+	const failEsc = renderTreeDialog(Object.assign({}, folderVm, { nodes: { '/data/templates': { entries: null, expanded: true, loading: false, error: 'boom ' + nasty, truncated: false }, '/data': nodes['/data'] }, path: '/data/templates' }));
+	notContains('tree: failed child error is escaped', failEsc, '<img onerror=1>');
+	contains('tree: failed child error escaped shown', failEsc, 'boom &lt;img onerror=1&gt;');
 }
 
 // ---------- "Browse the full tree" scope: Build spec + Scan pre-scan ------

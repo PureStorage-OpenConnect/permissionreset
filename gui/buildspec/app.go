@@ -45,8 +45,12 @@ type sess interface {
 	Transport() session.Transport
 	ListDir(string, int) ([]session.Entry, bool, error)
 	Exports(context.Context) ([]string, bool, error)
+	// Capture is the read BuildSpec (build.go) runs its exemplar pair
+	// through -- always with ProbeDir set and WithDACL/AcceptUnprovenRead
+	// forced off. The old App.Capture/App.Verify bindings that forwarded
+	// those unsafe options (the pre-linear-flow UI) are gone; session.Verify
+	// has no caller here anymore and is not part of this interface.
 	Capture(string, string, speccapture.Options) (*speccapture.Result, error)
-	Verify(string, string, string, speccapture.Options) (*speccapture.Result, error)
 	Expired() bool
 	Close() error
 }
@@ -860,53 +864,15 @@ func toCaptureResult(r *speccapture.Result) CaptureResult {
 	}
 }
 
-// Capture reads the ACLs from dir and file and returns the generated spec.
-// withDACL is build-spec's --with-dacl: when the exemplars carry audit ACEs,
-// also write their DACLs as acl: instead of keeping each object's own.
-// acceptUnprovenRead is build-spec's --accept-unproven-read: without it a
-// plain Capture refuses, because only Verify has a scratch folder to prove the
-// audit bypass in before the exemplars are read.
-//
-// The linear-flow UI's Build spec step uses BuildSpec (build.go) instead: it
-// makes the probe proof mandatory and refuses audit-carrying exemplars. This
-// binding stays for today's single-screen UI.
-func (a *App) Capture(dir, file string, withDACL, acceptUnprovenRead bool) (CaptureResult, error) {
-	s := a.session()
-	if s == nil {
-		return CaptureResult{}, errNoSession
-	}
-	a.emit("busy", "capturing")
-	defer a.emit("busy", "")
-
-	res, err := s.Capture(dir, file, speccapture.Options{WithDACL: withDACL, AcceptUnprovenRead: acceptUnprovenRead})
-	if err != nil {
-		return CaptureResult{}, a.handleSessionErr(s, err)
-	}
-	return toCaptureResult(res), nil
-}
-
-// Verify captures dir and file, then replays the result through scratch.
-// withDACL is as for Capture. scratch is also where the audit bypass is
-// proven before the exemplars are read.
-//
-// The linear-flow UI's Build spec step supersedes this with BuildSpec
-// (build.go), which proves the bypass on an on-export probe folder and never
-// replays through a local scratch directory. This binding stays for today's
-// single-screen UI.
-func (a *App) Verify(scratch, dir, file string, withDACL bool) (CaptureResult, error) {
-	s := a.session()
-	if s == nil {
-		return CaptureResult{}, errNoSession
-	}
-	a.emit("busy", "verifying")
-	defer a.emit("busy", "")
-
-	res, err := s.Verify(scratch, dir, file, speccapture.Options{WithDACL: withDACL})
-	if err != nil {
-		return CaptureResult{}, a.handleSessionErr(s, err)
-	}
-	return toCaptureResult(res), nil
-}
+// Capture/Verify note (legacy bindings removed): the old single-screen UI
+// reached the session through App.Capture(dir, file, withDACL,
+// acceptUnprovenRead) and App.Verify(scratch, dir, file, withDACL), the two
+// call sites that could forward build-spec's --with-dacl and
+// --accept-unproven-read. The linear flow's Build spec step replaced both:
+// BuildSpec (build.go) is the ONLY capture path, it makes the probe proof
+// mandatory, and it forces WithDACL and AcceptUnprovenRead off at the request
+// — there is no binding left that can ask for an unproven read or a DACL
+// rewrite. toCaptureResult stays because BuildResult embeds it.
 
 // SaveResult is the outcome of SaveSpec and ChooseScratch.
 type SaveResult struct {

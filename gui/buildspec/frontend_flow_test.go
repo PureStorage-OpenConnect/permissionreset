@@ -478,6 +478,10 @@ mapped('whole export unconfirmed (engine)', 'repair: whole-export repair not con
   'Repairing the whole export needs its own confirmation.');
 mapped('whole export ack (apply)', 'this repairs the whole export; tick the whole-export confirmation to continue',
   'Repairing the whole export needs its own confirmation.');
+// the padded-name refusal (scan.go/build.go paddedPathMessage == folder.mjs):
+// the sentence is already plain, so screen and raw agree.
+mapped('padded folder name', 'A folder name has a space at its start or end. Remove it so the right folder is scanned.',
+  'A folder name has a space at its start or end. Remove it so the right folder is scanned.');
 mapped('no folder (GUI)', 'choose the folder to repair', 'No folder is chosen to repair.');
 mapped('no folder (engine)', 'repair: no folder chosen', 'No folder is chosen to repair.');
 mapped('spec not ACL-only', 'repair: spec is not ACL-only',
@@ -581,12 +585,19 @@ eq('subfolder of root export ok', validateFolder('/projects', '/', false), { ok:
 eq('no export given: only structural checks', validateFolder('/x', '', false).ok, true);
 eq('null folder is blank', validateFolder(null, '/data', false).code, 'empty');
 
-// review item 17: paths are never silently trimmed. Leading/trailing
-// whitespace is refused in plain words; a clean path keeps its exact bytes.
+// review item 17, widened by the sibling-path review: NO segment may start
+// or end with whitespace — "/data/projects /" ends in '/', so a whole-string
+// test misses it, yet cleaning drops the slash and leaves the segment
+// "projects " (a different object). Every padded name is refused with one
+// plain sentence; a clean path keeps its exact bytes.
 eq('leading space refused', validateFolder(' /data/projects', '/data', false).code, 'padded-path');
 eq('trailing space refused', validateFolder('/data/projects ', '/data', false).code, 'padded-path');
 eq('trailing tab refused', validateFolder('/data/projects\t', '/data', false).code, 'padded-path');
-ok('padding message is plain', validateFolder('/data/projects ', '/data', false).message.indexOf('whitespace') >= 0);
+eq('padded segment mid-path refused', validateFolder('/data /projects', '/data', false).code, 'padded-path');
+eq('padded name before trailing slash refused', validateFolder('/data/projects /', '/data', false).code, 'padded-path');
+eq('padded name mid-path before slash refused', validateFolder('/data/projects /alpha', '/data', false).code, 'padded-path');
+const padMsg = validateFolder('/data/projects /', '/data', false).message;
+eq('padding message is the plain sentence', padMsg, 'A folder name has a space at its start or end. Remove it so the right folder is scanned.');
 eq('unpadded path keeps its bytes', validateFolder('/data/projects', '/data', false).clean, '/data/projects');
 eq('internal space stays legal', validateFolder('/data/my projects', '/data', false), { ok: true, code: null, message: '', clean: '/data/my projects', cleaned: false });
 
@@ -660,13 +671,17 @@ globalThis.window = {};
 {
   const m = await import(%q + '?nostub');
   eq('isMock true without bindings', m.isMock, true);
-  const calls = ['capabilities','connect','exports','listDir','capture','verify','buildSpec','saveSpec','saclPlan','savePlan','chooseScratch','chooseSpec','startScan','cancelScan','lastScan','previewApply','invalidatePreview','startApply','lastApply','logs','disconnect'];
+  const calls = ['capabilities','connect','exports','listDir','buildSpec','saveSpec','saclPlan','savePlan','chooseScratch','chooseSpec','startScan','cancelScan','lastScan','previewApply','invalidatePreview','startApply','lastApply','logs','disconnect'];
   for (const fn of calls) {
     ok('api.' + fn + ' exists', typeof m.api[fn] === 'function');
     let msg = 'NO-REJECT';
     try { await m.api[fn]({}); } catch (e) { msg = e.message; }
     eq('no bindings: ' + fn + ' rejects visibly', msg, BACKEND_MISSING);
   }
+  // The legacy unproven-capture bindings are gone from the surface: no
+  // api.capture / api.verify on ANY transport (BuildSpec is the only path).
+  eq('api.capture is gone', m.api.capture, undefined);
+  eq('api.verify is gone', m.api.verify, undefined);
 }
 
 // 1b) bindings WITHOUT the event runtime: the app is as dead as without the
@@ -686,7 +701,13 @@ globalThis.location = { search: '?mock=1' };
 {
   const m = await import(%q + '?mock=1');
   await m.api.connect({ transport: 'userspace', server: '192.0.2.50', export: '/data', authUid: 1000, authGid: 1000 });
+  eq('mock api.capture is gone with the binding', m.api.capture, undefined);
+  eq('mock api.verify is gone with the binding', m.api.verify, undefined);
+  // The mock refuses a padded exemplar with production's exact sentence
+  // (build.go's exemplar guard), never reading the sibling object.
   let msg = '';
+  try { await m.api.buildSpec({ folder: '/data/templates /', file: '/data/templates/file.txt', probeDir: '/data/scratch' }); msg = 'NO-REJECT'; } catch (e) { msg = e.message; }
+  eq('mock refuses a padded exemplar', msg, 'A folder name has a space at its start or end. Remove it so the right folder is scanned.');
   try { await m.api.buildSpec({ folder: '/data/templates', file: '/data/templates/file.txt', probeDir: '' }); } catch (e) { msg = e.message; }
   ok('mock buildSpec needs the probe', msg.indexOf('pick a probe folder') === 0);
   const b = await m.api.buildSpec({ folder: '/data/templates', file: '/data/templates/file.txt', probeDir: '/data/scratch' });

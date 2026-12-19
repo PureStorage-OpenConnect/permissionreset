@@ -132,6 +132,14 @@ const RULES = [
     sentence: 'Repairing the whole export needs its own confirmation.',
     action: 'Tick the whole-export confirmation to continue, or choose a folder inside the export.',
   },
+  // scan.go/build.go paddedPathMessage == folder.mjs PADDED_PATH_MESSAGE:
+  // a name with a space at its start or end is refused, never trimmed.
+  {
+    name: 'padded-path',
+    test: /space at its start or end/,
+    sentence: 'A folder name has a space at its start or end. Remove it so the right folder is scanned.',
+    action: 'Delete the extra space (or re-choose the folder with Browse) and try again; the app reads paths exactly as typed.',
+  },
   // scan.go "choose the folder to repair", repair guards ErrEmptyRoot.
   {
     name: 'no-folder',

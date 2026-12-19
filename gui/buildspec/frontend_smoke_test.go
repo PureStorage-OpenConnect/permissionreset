@@ -52,10 +52,10 @@ function setDisabledOnTag(html, start, end, on) {
 }
 
 class El {
-  constructor(id) { this.id = id; this._html = ''; this.handlers = {}; this.attrs = {}; }
+  constructor(id) { this.id = id; this._html = ''; this.handlers = {}; this.cap = {}; this.attrs = {}; }
   set innerHTML(v) { this._html = v; }
   get innerHTML() { return this._html; }
-  addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); }
+  addEventListener(type, fn, capture) { (this.handlers[type] ||= []).push(fn); (this.cap[type] ||= []).push(!!capture); }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
@@ -294,6 +294,7 @@ await waitForHtml('Folder to repair', 'Use this spec lands on Scan');
 // ---- 3 Scan (design 13.1: the folder to repair is chosen HERE) ----
 click('continue-scan');
 has('scan ready screen asks for the folder', 'Folder to repair');
+has('the ordinary pre-scan screen still backs to Build', 'data-action="back" data-step="build">Back');
 has('scan offers Browse for the folder', 'data-field-target="f-folder"');
 has('scan offers the whole-export box', 'Repair the whole export (needs an extra confirm at Apply)');
 if (controlState('start-scan') !== 'disabled') fail('Scan enabled before the folder was chosen'); else ok('Scan locked while the folder is blank (13.1)');
@@ -383,6 +384,16 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
   has('verify running screen', 'Verifying /data/projects');
   must(await scanDone, 'verify completion');
   await waitForHtml('Preview apply again', 'drift needs a new preview');
+  // Review item 5: the verify screen's "Edit folder" opens the pre-scan
+  // folder inputs and launches NOTHING; leaving and returning keeps the
+  // verify result (Back never clears a result).
+  click('edit-folder');
+  await waitForHtml('Folder to repair', 'verify Edit folder shows the pre-scan inputs');
+  lacks('Edit folder launched no scan', 'found so far');
+  lacks('edit view shows no verdict block', 'verdict--');
+  has('the edit view backs to Verify (Build is locked post-apply)', 'data-action="back" data-step="verify">Back');
+  click('back', { step: 'verify' });
+  await waitForHtml('Preview apply again', 'the verify result survived the folder detour');
   const previewDone = nextPreviewDone();
   click('preview-again');
   const pd2 = must(await previewDone, 'drift preview completion');
@@ -470,9 +481,22 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
 	has('Details carries the Logs disclosure', 'data-logs');
 	has('Logs block offers Refresh', 'data-action="logs-refresh"');
 	lacks('Logs is not fetched before it opens', 'app started');
-	// The disclosure's open event (toggle bubbles to main) triggers the ONE
-	// on-open fetch.
-	for (const fn of (main.handlers.toggle || [])) fn({ target: { dataset: { logs: '' }, open: true } });
+	// Review item 10: "toggle" does NOT bubble. The dispatch below models the
+	// browser: the event is raised ON the details element with bubbles:false,
+	// and an ancestor (main) only ever sees it through a CAPTURE-phase
+	// listener. A listener registered the bubble way would never fire here —
+	// which is exactly how the old code missed the disclosure in a real
+	// webview while this test still passed by calling handlers directly.
+	function fireToggle(open) {
+		const details = { dataset: { logs: '' }, open: !!open, id: '', __parent: main };
+		const ev = { type: 'toggle', target: details, bubbles: false, cancelable: false, preventDefault() {}, stopPropagation() {} };
+		const list = main.handlers.toggle || [];
+		const caps = main.cap.toggle || [];
+		for (let i = 0; i < list.length; i++) if (caps[i]) list[i](ev);
+		return ev;
+	}
+	ok('main registers a capture-phase toggle listener', (main.cap.toggle || []).some(Boolean));
+	fireToggle(true);
 	has('Refresh shows its loading state', 'data-action="logs-refresh" disabled');
 	await waitForHtml('(mock) app started', 'opening Details > Logs fetched the session log');
 	has('Logs names the connect line', 'connect: fb.example export /data');
@@ -480,7 +504,7 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
 	click('logs-refresh'); // strict click: enabled and dispatched
 	has('Refresh re-enters its loading state', 'data-action="logs-refresh" disabled');
 	await waitForHtml('data-action="logs-refresh"><svg', 'Refresh re-enables after the refetch');
-	for (const fn of (main.handlers.toggle || [])) fn({ target: { dataset: { logs: '' }, open: false } });
+	fireToggle(false); // the same non-bubbling dispatch closes it
 	has('closing repaints the disclosure closed', '<details class="logs" data-logs>');
 }
 {
