@@ -68,9 +68,9 @@ A fixed step indicator sits at the top of every screen:
 
 | Step | Enabled when | Primary action | Success result | Back does | Redo does |
 |---|---|---|---|---|---|
-| 1 Connect | Always | Connect | Live session; export **and folder to repair** chosen | n/a | Reconnect; fresh confirmation after it |
-| 2 Build spec | Step 1 done | Build spec | Spec produced, named, bytes frozen | Return to Connect | Re-run capture with same marks |
-| 3 Scan | Step 2 done | Scan | One of five verdicts (section 6) | Return to Build spec | Re-run scan, same spec |
+| 1 Connect | Always | Connect | Live session on the chosen server and export (no folder yet) | n/a | Reconnect; fresh confirmation after it |
+| 2 Build spec | Step 1 done | Read examples, then Use this spec | Both example ACLs shown, the resulting rules shown, spec bytes frozen on accept | Return to Connect | Re-run capture with same marks |
+| 3 Scan | Step 2 done | Scan | **Folder to repair chosen here**; one of five verdicts (section 6) | Return to Build spec | Re-run scan, same spec |
 | 4 Apply | Last scan verdict = **mismatches, complete** | Preview apply | One-time preview ID, then confirm (section 7) | Return to Scan | Re-run the preview (never a write) |
 | 5 Verify | An apply finished | Verify | One of five verdicts; drift needs a **new** preview and confirm | Return to Apply result | Re-run the verify scan |
 
@@ -85,13 +85,16 @@ A fixed step indicator sits at the top of every screen:
   → a new preview and confirmation. Back or Redo never repeats a write; the original Apply
   report stays as history.
 
-**Folder to repair.** The operator picks the exact server-side folder **before the scan**, on
-Connect. It is never inferred from an exemplar and never blank: a blank field keeps Scan
-locked. Repairing the whole export is a separate, deliberate checkbox that needs an extra
-confirmation at Apply (section 12, Q1). The server root under export `/` is refused by the
-shared CLI root guard — the GUI calls the same code, not a weaker copy. Every preview and
-confirm shows server, export, full folder, and effective exclusions. v1 sets the engine's
-one-filesystem mode: nested mounts under the folder are skipped and listed, not repaired.
+**Folder to repair.** The operator picks the exact server-side folder on the **Scan** step,
+after the examples and their ACLs have been seen (revision 3, section 13). Connect asks only
+for server, export, and identity. The folder is never inferred from an exemplar and never
+blank: a blank field keeps Scan locked. Repairing the whole export is a separate, deliberate
+checkbox on the Scan screen that needs an extra confirmation at Apply (section 12, Q1). The
+server root under export `/` is refused by the shared CLI root guard — the GUI calls the same
+code, not a weaker copy. Every preview and confirm shows server, export, full folder, and
+effective exclusions. v1 sets the engine's one-filesystem mode: nested mounts under the folder
+are skipped and listed, not repaired. The folder belongs to the scan, not the connection:
+changing it clears Scan, Apply, and Verify but never the spec or the session.
 
 **Invalidation rules.** A downstream result is thrown away when its input changes:
 
@@ -120,37 +123,73 @@ layout only. All paths, ids, and times are illustrative; no field arrives filled
 1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
 
 Connect to your FlashBlade
-Connect using this identity, then pick the export and the folder to repair.
+Connect using this identity and pick the export.
 
   Server   [ server.example          ]
   Export   [ (v) pick, or type the path ]
   uid      [            ]   gid [            ]   both required
-
-  Folder to repair   [                          ]   (required)
-  [ ] Repair the whole export (needs an extra confirm later)
 
   > Details — transport, auxiliary gids, timeouts
 
   [            Connect            ]   (primary)
 ```
 
-**Build spec**
+**Build spec: pick the examples**
 ```
 1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
 
 Build the spec
-Mark one folder and one file. Their permissions become the rules.
-Their ACLs are read only after a safe-read proof on a probe folder.
+Mark one folder and one file whose permissions are right. This step only reads.
 
-  Probe folder  [                        ]  (server-side, exists, writable)
-  Folder        [ /export/projects       ]  (Browse)
-  File          [ /export/projects/plan.xlsx ]  (Browse)
+  Folder   [ /export/projects          ]  (Browse)
+  File     [ /export/projects/plan.xlsx ]  (Browse)
 
-  Spec ready: two rules: folders and files throughout the selected target.
+  > Details — probe folder, DACL switch, full tree browser
 
-  > Details — audit ACEs, with-DACL
+  [        Read examples         ]   (primary)
+```
 
-  [          Build spec           ]   (primary)
+**Build spec: the ACLs are shown before anything continues**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+These are the permissions you marked
+Read with a safe-read proof. Nothing was written to either example.
+
+  FOLDER  /export/projects             FILE  /export/projects/plan.xlsx
+  Mode 0770 (read from the server)     Mode 0660
+  Owner / group: not shown (see below)
+  1 Allow  Owner (owner@)              1 Allow  Owner (owner@)
+      read, write, delete, change          read, write, delete, change
+      permissions, take ownership          permissions, take ownership
+      applies to: this folder, files,      applies to: this file only
+      subfolders
+  2 Allow  Group (group@) ...          2 Allow  Group (group@) ...
+  3 Allow  Everyone (everyone@)  ...   3 Allow  Everyone (everyone@) ...
+  (inherited entries are marked)
+
+  The spec will apply:
+    Every folder under the folder to repair gets the folder permissions (3 entries).
+    Every file gets the file permissions (3 entries).
+
+  > Details — the spec text, ACE lines as stored, CLI equivalent
+
+  [       Use this spec        ]   (primary)    Choose different examples
+```
+
+**Scan: choose the folder to repair, then scan**
+```
+1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
+
+Scan
+Checks existing permissions against the spec without changing them.
+
+  Folder to repair  [                       ]  (Browse)   required
+  [ ] Repair the whole export (needs an extra confirm at Apply)
+
+  > Details — excludes, full tree browser
+
+  [             Scan             ]   (primary)    Back
 ```
 
 **Scan running**
@@ -496,20 +535,20 @@ footer, cliline). Each item: **removed**, **behind Details**, or **kept**.
 | Today's control | Decision | Where it goes |
 |---|---|---|
 | Titlebar "SACL plan from spec…" button | Removed in v1 | SACL is out of the linear flow (Q6) |
-| Rail transport selector (kernel / userspace) | Removed / hidden | v1 is userspace only |
+| Rail transport selector (kernel / userspace) | **Restored (fixed)** | Connect > Details shows "Userspace" as the only choice, with the reason (revision 3) |
 | Server, Export, uid, gid fields | Kept | Connect screen |
-| **Scan root field** (today inside the scan panel) | **Promoted** | Connect: "Folder to repair", required before Scan |
+| **Scan root field** (today inside the scan panel) | **Promoted** | Scan step: "Folder to repair", required before Scan (revision 3: not on Connect) |
 | **Load file** (spec chooser) | Kept | Build spec > Load file (imported specs in v1? — Q4) |
 | **Use captured** | Kept (implicit) | The captured spec is the default active spec |
 | **Extra excludes** | Kept | Scan > Details; shown expanded on preview/confirm |
 | Auxiliary gids; Advanced (rpc-timeout, retry-budget, retry-base-delay) | Behind Details | Connect > Details |
-| Explorer full directory tree + filter box + breadcrumb | Demoted | "Browse…" dialog; default is path fields (Q7) |
+| Explorer full directory tree + filter box + breadcrumb | **Restored behind Details** | Details > "Browse the full tree": tree, filter box, breadcrumb; its pick fills the focused path field (revision 3). Default is path fields (Q7) |
 | Folder / file mark slots | Kept (simplified) | Build spec, two path fields with Browse |
 | Inspector spec block (Copy/Save) | Kept (simplified) | Build spec result; Capture returns YAML, Save is a separate action, and the applied run freezes its own copy |
 | Inspector SACL plan view | Removed in v1 | Q6 |
 | Inspector scan panel + verdict banner | Kept | Becomes the Scan and Verify result screens (section 6) |
 | "Verify by replay" toggle | Kept (renamed) | Build spec's mandatory **probe folder** — the safe-read proof is no longer optional |
-| "Also write the DACL" toggle | Behind Details | Build spec > Details; only reachable if SACL work returns (Q6) |
+| "Also write the DACL" toggle | **Restored, disabled** | Build spec > Details; disabled with the reason "Audit entries are not supported in this version" while SACL is out (revision 3) |
 | "Read without proof" toggle | **Removed in v1, Details included** | An unproven exemplar read can empty inheriting audit; no override in the basic flow |
 | Footer output-file note ("never overwrites") | Kept (moved inline) | Build spec Save row |
 | Footer scratch-path picker | Merged | It becomes the probe-folder field |
@@ -517,7 +556,7 @@ footer, cliline). Each item: **removed**, **behind Details**, or **kept**.
 | Footer CLI line (cliline) | Behind Details | Every screen > Details (Q8). **New work:** today's formatter builds POSIX-quoted capture/plan strings only; shell-appropriate rendering per platform does not exist yet |
 | Inspector "Open runbook" button | Kept | Errors > Details |
 | Error "fix" quick actions | Behind Details | Errors > Details |
-| Log view (`Logs`) | **New work** | The Go side already has `Logs()`; the frontend adapter and a Details tab do not exist yet |
+| Log view (`Logs`) | **Restored** | Every screen > Details > "Logs": the session log, refreshed live (revision 3) |
 
 Where a decision is not yet firm it appears in section 12. Reports and history are keyed by
 **run id + spec digest**, not one "last result" file: a report loaded from disk reads as
@@ -622,3 +661,44 @@ run natively against FlashBlade — SMB read-back included wherever inheritance 
 8. **Keep a CLI-equivalent line behind Details?** **Recommendation: yes,** with two honest
    labels: it is the capture/plan command (POSIX-quoted today), and shell-appropriate
    rendering per platform is new work. Details only.
+
+## 13. Revision 3: order of the flow and what the operator sees (maintainer feedback)
+
+The first run of the linear flow worked end to end. Two flow problems and one omission came
+back, and this revision answers them. The flow itself (five steps, verdict-driven transitions,
+the apply gate, the recovery gate) is unchanged.
+
+**13.1 Folder to repair moves from Connect to Scan.** Connect asks for server, export, and
+identity only. The folder is chosen at the Scan step, after the examples were seen. Effects:
+the flow target is `{server, export}` after Connect; `folder` and `wholeExport` live on the
+scan input; a changed folder clears Scan, Apply, and Verify, not the spec and not the session.
+Because the probe folder can no longer default to the folder to repair, it defaults to the
+**folder example's own path**, the same place a human would test; it stays editable under
+Details. Safe-read proof rules do not change: the probe is mandatory and there is no override.
+
+**13.2 The examples' ACLs are shown, and so is the resulting spec.** Build spec has two
+phases. "Read examples" does the same read-only, probe-proven capture as before. The result
+screen shows both examples side by side before the operator can continue, in plain words:
+mode as read from the server; each entry in order with type (allow or deny), the principal
+(special names as Owner, Group, Everyone; others as stored), the permission bits as plain
+words (read, write, append, execute, delete, delete child, read/write attributes, read/write
+named attributes, read/change permissions, take ownership, synchronize), and the inheritance
+flags (applies to: this object, files, subfolders, only inherited, do not propagate, inherited
+from a parent). Below it, "The spec will apply" states the resulting rules in the same words:
+which objects get the folder entries and which get the file entries, and how many entries
+each. "Use this spec" freezes the bytes and moves to Scan; "Choose different examples" goes
+back. Audit entries stay refused exactly as before (section 8, example 7): the refusal
+appears here, with Save spec for CLI. Reads only; nothing writes to either example.
+
+What the screen cannot show, and says so instead of guessing: the NFS view carries no owner or
+group id for these examples (the transport reports mode, not ids), so the screen shows the
+Owner/Group *entries* and the mode, and states that owner and group ids are not read. The SMB
+"protected" and "auto-inherit" bits are not carried over NFS; the screen shows each entry's
+inherited flag and a one-line note that SMB-only state is not visible here.
+
+**13.3 Restored as optional, behind Details.** Tree browser (tree, filter box, breadcrumb;
+fills the focused path field); transport (shown fixed to userspace with the reason: the kernel
+transport needs a mount, which Windows and macOS do not have); Logs view; the CLI-equivalent
+line (already behind Details); the DACL switch (disabled, reason shown). **Not restored:**
+"Read without proof" (an unproven read can empty inheriting audit; never offered), and the SACL
+plan view (SACL is still out, Q6).
