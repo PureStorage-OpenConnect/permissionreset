@@ -59,11 +59,13 @@ const S = {
   flow: initialFlow(),
   form: {
     server: '', export: '', uid: '', gid: '', gids: '',
+    // folder/wholeExport are the SCAN input (design section 13.1): the Scan
+    // screen's field, not part of the connection.
     folder: '', wholeExport: false,
     rpcTimeoutMs: '', retryBudget: '', retryBaseMs: '',
   },
   exports: [],
-  build: { dir: '', file: '', probe: '', probeTouched: false, busy: false, refusal: null, refusalYaml: '', savedPath: '' },
+  build: { dir: '', file: '', probe: '', busy: false, refusal: null, refusalYaml: '', savedPath: '' },
   scan: { running: false, asVerify: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', saveError: '' },
   preview: { running: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', expiresAt: 0 },
   applyOp: { running: false, id: null, latestSeq: 0, progress: null, errorText: '', saveError: '', shownResult: false },
@@ -110,8 +112,22 @@ function id32(s) {
   return Number(t) <= 4294967295;
 }
 
+// folderCheck validates the SCAN-input folder against the CONNECTED export
+// (the one a scan would actually walk), never the draft export field.
 function folderCheck() {
-  return validateFolder(S.form.folder, S.form.export, S.form.wholeExport);
+  const t = S.flow.target || {};
+  return validateFolder(S.form.folder, t.export || '', S.form.wholeExport);
+}
+
+// wholeExportAvailable is the review-item-14 gate for the Scan screen's
+// checkbox: it is live only when the folder (as far as it is well formed) IS
+// the export root. It deliberately does NOT require the folder check to pass
+// as a whole — validateFolder refuses the export root precisely while the
+// box is unticked, so requiring ok would make the box unreachable.
+function wholeExportAvailable(c) {
+  const t = S.flow.target || {};
+  const exp = t.export || '';
+  return !!(c && c.clean && exp && cleanPosix(c.clean) === cleanPosix(exp) && cleanPosix(exp) !== '/');
 }
 
 function excludesList() {
@@ -121,24 +137,21 @@ function excludesList() {
     .filter(Boolean);
 }
 
-// committedTarget is the target as CONNECTED (the values sent in the Connect
-// request), not the live draft form (review item 2): every screen past
-// Connect names that tree. Draft edits stay on the Connect screen until the
-// next Connect, and they invalidate downstream results on the way (item 1).
+// committedTarget is the server/export as CONNECTED (the values sent in the
+// Connect request), not the live draft form (review item 2): every screen
+// past Connect names that pair. The FOLDER, however, is scan input (design
+// section 13.1) — it comes from the Scan screen's field, and editing it
+// invalidates downstream results on the way (item 1) without touching the
+// session.
 function committedTarget() {
   const t = S.flow.target || {};
   return {
     server: t.server || '',
     export: t.export || '',
-    folder: t.folder || '',
-    wholeExport: !!t.wholeExport,
+    folder: S.form.folder || '',
+    wholeExport: !!S.form.wholeExport,
     excludes: excludesList(),
   };
-}
-
-function isCommittedExportRoot() {
-  const t = S.flow.target || {};
-  return !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export));
 }
 
 // frozenTarget builds the Confirm/Preview screens' scope block from the
@@ -149,7 +162,7 @@ function frozenTarget(preview) {
   const p = preview || {};
   const rep = p.report || {};
   const committed = S.flow.target || {};
-  const folder = rep.root || committed.folder || '';
+  const folder = rep.root || S.form.folder || '';
   const exportP = rep.export || committed.export || '';
   const server = rep.server || committed.server || '';
   return {
@@ -170,12 +183,25 @@ function applyTarget() {
 // scopeChanged is the one answer to "the scope moved under a finished
 // result": bump the revision (stamps in-flight launches stale), void the
 // flow's downstream state, and drop any outstanding backend preview id.
-function scopeChanged() {
+// The event says WHICH scope moved: a scan-input edit (folder, whole-export)
+// reduces as folderChanged; an export or excludes edit as scopeChanged. Both
+// invalidate the same downstream results and clear neither the spec nor the
+// session (design section 13.1).
+function scopeChanged(event) {
   S.inputRev++;
-  S.flow = reduce(S.flow, { type: 'scopeChanged' });
+  S.flow = reduce(S.flow, event || { type: 'scopeChanged' });
   if (S.flow.preview || S.preview.running) {
     api.invalidatePreview().catch(() => {});
   }
+}
+
+function folderInputChanged() {
+  // The whole-export tick only means something AT the export root: a folder
+  // that is not the root unticks it, so a stale tick can never ride a later
+  // scan's request (the box's rendered state follows in liveScanGate).
+  const c = folderCheck();
+  if (S.form.wholeExport && !wholeExportAvailable(c)) S.form.wholeExport = false;
+  scopeChanged({ type: 'folderChanged', folder: S.form.folder, wholeExport: !!S.form.wholeExport });
 }
 
 function cliVm(kindExtra) {
@@ -220,15 +246,17 @@ function applyPhase() {
 }
 
 function buildVm() {
-  const t = committedTarget();
+  // The probe defaults to the folder example (design section 13.1), so the
+  // review-item-15 test — the capture refuses a probe AT the export root —
+  // applies to the effective probe: the typed value, or the default.
+  const effProbe = S.build.probe || S.build.dir;
+  const exportP = (S.flow.target && S.flow.target.export) || '';
   return {
     dir: S.build.dir,
     file: S.build.file,
     probeDir: S.build.probe,
     busy: S.build.busy,
-    // A whole-export target can never default its probe (the capture
-    // refuses the export root): the field must be chosen (review item 15).
-    probeBlocked: !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export)),
+    probeBlocked: !!(effProbe && exportP && cleanPosix(effProbe) === cleanPosix(exportP)),
     canBuild: !S.build.busy && !!(S.build.dir && S.build.file && S.build.probe),
     refusal: S.build.refusal,
     // Item 3: rebuilding invalidates downstream at its START — while one
@@ -257,12 +285,19 @@ function scanVm() {
       cli: cliBlock('scan', cliVm()),
     };
   }
+  const c = folderCheck();
   return {
     phase: 'ready',
     target: t,
+    folder: S.form.folder,
+    wholeExport: !!S.form.wholeExport,
+    folderCheck: c,
+    wholeExportAvailable: wholeExportAvailable(c),
     excludesText: S.form.excludesText,
     cli: cliBlock('scan', cliVm()),
-    canRun: !!S.flow.spec && !S.build.busy,
+    // Scan stays locked until the folder passes the instant checks (design
+    // section 4: a blank field keeps Scan locked).
+    canRun: !!S.flow.spec && !S.build.busy && c.ok,
     busy: S.build.busy,
     hasResult: false,
   };
@@ -352,11 +387,9 @@ function screenFor() {
 }
 
 function connectVm() {
-  const c = folderCheck();
   const committed = S.flow.target || {};
-  const wholeAvailable = !!(
-    c.ok && c.clean && S.form.export.trim() && cleanPosix(c.clean) === cleanPosix(S.form.export.trim())
-  );
+  // Design section 13.1: Connect carries no folder — server, export and
+  // identity are all it needs. The folder to repair gates the Scan screen.
   return {
     server: S.form.server,
     export: S.form.export,
@@ -364,13 +397,9 @@ function connectVm() {
     uid: S.form.uid,
     gid: S.form.gid,
     gids: S.form.gids,
-    folder: S.form.folder,
-    wholeExport: !!S.form.wholeExport,
-    wholeExportAvailable: wholeAvailable,
     rpcTimeoutMs: S.form.rpcTimeoutMs,
     retryBudget: S.form.retryBudget,
     retryBaseMs: S.form.retryBaseMs,
-    folderCheck: c,
     busy: !!S.connecting,
     connected: !!S.flow.connected && !!S.connectRes,
     committedServer: committed.server || '',
@@ -381,8 +410,7 @@ function connectVm() {
       S.form.server.trim() &&
       S.form.export.trim() &&
       id32(S.form.uid) &&
-      id32(S.form.gid) &&
-      c.ok
+      id32(S.form.gid)
     ),
   };
 }
@@ -442,8 +470,9 @@ async function loadExports() {
 
 async function doConnect() {
   if (S.connecting) return;
-  const c = folderCheck();
-  if (!c.ok) return;
+  // No folder gate here (design section 13.1): Connect needs only server,
+  // export and identity; the folder to repair is validated on the Scan screen.
+  if (!connectVm().canConnect) return;
   S.connecting = true;
   S.err = null;
   render();
@@ -473,21 +502,14 @@ async function doConnect() {
     // session:lost events for an OLDER generation are stale teardowns.
     S.sessionGen = res && typeof res.gen === 'number' ? res.gen : null;
     S.connectRes = res || { warnings: [] };
-    S.form.folder = c.clean || S.form.folder;
-    // Item 15: the probe default is the folder to repair ONLY when that is
-    // not the export root — the real capture refuses a root-level probe, so
-    // for a whole-export target the field stays empty and Build waits for a
-    // chosen folder instead of setting up a guaranteed refusal.
-    if (!S.build.probeTouched) {
-      const isRoot = cleanPosix(S.form.folder) === cleanPosix(req.export);
-      S.build.probe = isRoot ? '' : S.form.folder;
-    }
+    // Design section 13.1: the connection carries server and export only.
+    // The folder to repair waits on the Scan screen, and the probe defaults
+    // to the FOLDER EXAMPLE (see the f-dir handler), never to the repair
+    // folder.
     S.flow = reduce(S.flow, {
       type: 'connected',
       server: req.server,
       export: req.export,
-      folder: S.form.folder,
-      wholeExport: S.form.wholeExport,
     });
     loadExports();
     render();
@@ -511,13 +533,9 @@ async function doBuild() {
     render();
     return;
   }
-  // Item 15: with a whole-export target the probe has no safe default; say
-  // so instead of dialing a call the capture will refuse.
-  if (!S.build.probe.trim() && isCommittedExportRoot()) {
-    showError('build', 'choose a probe folder: the export root itself cannot hold the safe-read proof. Pick a folder inside the export in Details, then Build spec.');
-    render();
-    return;
-  }
+  // The probe defaults to the folder example (design section 13.1) whenever
+  // it is empty — including here, for a Rebuild whose probe was cleared.
+  syncProbeDefault();
   S.build.busy = true;
   S.build.refusal = null;
   S.build.savedPath = '';
@@ -582,11 +600,20 @@ function startScanCommon(asVerify) {
     render();
     return;
   }
-  // Item 2: the scan walks the COMMITTED target, never the draft field;
-  // scope edits that never went through Connect cannot redirect a scan.
-  const t = S.flow.target;
-  if (!t || !t.folder) {
-    showError(asVerify ? 'verify' : 'scan', 'choose the folder to repair');
+  // Item 2 (revised by design section 13.1): the server/export must be the
+  // CONNECTED pair — draft edits that never went through Connect cannot
+  // redirect a scan — while the folder is the Scan screen's own input,
+  // refused here unless it passes the instant checks (the backend stays
+  // authoritative on top of them).
+  const c = folderCheck();
+  if (!c.ok) {
+    showError(asVerify ? 'verify' : 'scan', c.message || 'choose the folder to repair');
+    render();
+    return;
+  }
+  const conn = S.flow.target;
+  if (!conn || !conn.server || !conn.export) {
+    showError(asVerify ? 'verify' : 'scan', 'no active session; connect first');
     render();
     return;
   }
@@ -600,12 +627,14 @@ function startScanCommon(asVerify) {
   S.scan.saveError = '';
   const seq = ++S.scan.latestSeq;
   S.scan.rev = S.inputRev; // item 3: only this revision's result is accepted
-  // Item 14: whole-export is canonical (folder == export after cleaning),
-  // and the committed target is what the connection was made for.
-  const whole = !!(t.export && cleanPosix(t.folder) === cleanPosix(t.export));
+  // Item 14: whole-export is canonical (folder == export after cleaning).
+  // The scan walks the CANONICAL form of the field (validateFolder's clean;
+  // the Go guard accepts an unclean absolute path and walks the clean form).
+  const t = committedTarget();
+  const whole = !!(t.export && c.clean && cleanPosix(c.clean) === cleanPosix(t.export));
   const req = {
     specYaml: spec,
-    root: t.folder,
+    root: c.clean,
     excludes: excludesList(),
     wholeExport: whole,
   };
@@ -666,7 +695,9 @@ function launchPreview() {
   S.preview.expiresAt = 0;
   const seq = ++S.preview.latestSeq;
   S.preview.rev = S.inputRev;
-  const t = S.flow.target || {};
+  // Whole-export is canonical (scan-input folder == export after cleaning);
+  // the backend re-derives the same fact from the scan's frozen root.
+  const t = committedTarget();
   const whole = !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export));
   api.previewApply({ wholeExport: whole })
     .then((res) => {
@@ -915,17 +946,39 @@ const FIELD_MAP = {
 };
 
 function liveConnectGate() {
-  // Item 7: every dependent keystroke recomputes the Connect gate, not just
-  // the folder field's (a full re-render would drop the caret, so only the
-  // feedback line and the button change here).
+  // Item 7: every dependent keystroke recomputes the Connect gate (a full
+  // re-render would drop the caret, so only the button changes here).
+  // Design section 13.1: the folder field is not on this screen any more —
+  // Connect opens on server, export and identity alone.
+  const btn = main.querySelector('[data-action="connect"]');
+  if (btn) btn.disabled = !connectVm().canConnect || !!S.connecting;
+}
+
+// syncProbeDefault applies design section 13.1's probe rule: the probe
+// defaults to the FOLDER EXAMPLE's own path, the same place a human would
+// test, and only while the field is empty — an operator choice (or a cleared
+// field left alone) is never overwritten behind their back.
+function syncProbeDefault() {
+  if (!String(S.build.probe || '').trim() && S.build.dir) S.build.probe = S.build.dir;
+}
+
+function liveScanGate() {
+  // Item 7 for the Scan screen's folder field: every keystroke recomputes
+  // the feedback line, the whole-export box's availability and the Scan
+  // button (a full re-render would drop the caret). The button stays
+  // disabled until the folder passes (folder.mjs), and typing INTO the
+  // export root lights the box without waiting for a render — the operator
+  // can tick it against the very next refusal-free folder.
+  const c = folderCheck();
   const fb = document.getElementById('folder-feedback');
   if (fb) {
-    const c = folderCheck();
     fb.textContent = c.ok ? 'Folder looks well formed; the server confirms it exists.' : c.message;
     fb.className = 'field__msg ' + (c.ok ? 'is-ok' : 'is-bad');
   }
-  const btn = main.querySelector('[data-action="connect"]');
-  if (btn) btn.disabled = !connectVm().canConnect || !!S.connecting;
+  const box = main.querySelector('[data-field="f-whole"]');
+  if (box) box.disabled = !wholeExportAvailable(c);
+  const btn = main.querySelector('[data-action="start-scan"]');
+  if (btn) btn.disabled = !scanVm().canRun;
 }
 
 function liveBuildGate() {
@@ -937,6 +990,9 @@ function liveBuildGate() {
 
 // scopeField ids invalidate downstream results as the operator types
 // (review item 1): a finished scan/preview describes the OLD scope.
+// f-folder is the SCAN screen's own field now (design section 13.1): its
+// edits reduce as folderChanged, which clears results but never the spec or
+// the session.
 const SCOPE_FIELDS = new Set(['f-folder', 'f-export', 'excludes-text']);
 
 main.addEventListener('input', (ev) => {
@@ -945,10 +1001,14 @@ main.addEventListener('input', (ev) => {
   const map = FIELD_MAP[t.id];
   if (map) {
     S[map[0]][map[1]] = t.value;
-    if (t.id === 'f-probe') S.build.probeTouched = true;
-    if (t.id === 'f-folder' || t.id === 'f-export' || t.id === 'f-uid' || t.id === 'f-gid' || t.id === 'f-server') liveConnectGate();
+    if (t.id === 'f-server' || t.id === 'f-export' || t.id === 'f-uid' || t.id === 'f-gid') liveConnectGate();
+    if (t.id === 'f-dir') syncProbeDefault();
     if (t.id === 'f-dir' || t.id === 'f-file' || t.id === 'f-probe') liveBuildGate();
-    if (SCOPE_FIELDS.has(t.id)) scopeChanged();
+    if (SCOPE_FIELDS.has(t.id)) {
+      if (t.id === 'f-folder') folderInputChanged(); // model first (may untick whole-export)
+      else scopeChanged();
+    }
+    if (t.id === 'f-folder') liveScanGate(); // then the display follows the model
     return;
   }
 });
@@ -957,9 +1017,12 @@ main.addEventListener('change', (ev) => {
   const t = ev.target;
   if (!t || !t.dataset) return;
   if (t.id === 'f-whole') {
+    // The whole-export box is scan input (design section 13.1): ticking it
+    // invalidates results like a folder edit does, and it only ever lights
+    // when the folder IS the export root (wholeExportAvailable).
     S.form.wholeExport = !!t.checked;
     S.focusId = 'f-whole';
-    scopeChanged();
+    folderInputChanged();
     render();
     return;
   }
@@ -989,6 +1052,10 @@ main.addEventListener('click', (ev) => {
     case 'build': doBuild(); break;
     case 'save-spec': doSaveSpec(); break;
     case 'reset-examples':
+      // A probe still equal to the example folder was the auto-default
+      // (13.1) — clear it with its source so the next example re-defaults.
+      // A hand-chosen probe survives.
+      if (S.build.probe === S.build.dir) S.build.probe = '';
       S.build.dir = '';
       S.build.file = '';
       S.build.refusal = null;
@@ -1062,8 +1129,14 @@ async function refreshBrowse() {
 
 function openBrowse(fieldId) {
   const kind = fieldId === 'f-file' ? 'file' : 'folder';
-  const val = fieldId === 'f-file' ? S.build.file : fieldId === 'f-dir' ? S.build.dir : S.build.probe;
-  const start = val ? parentPath(String(val)) : (cleanPosix(S.form.export || '/'));
+  const val = fieldId === 'f-file' ? S.build.file
+    : fieldId === 'f-dir' ? S.build.dir
+    : fieldId === 'f-folder' ? S.form.folder
+    : S.build.probe;
+  // Start from the CONNECTED export for the scan-input field (that is the
+  // tree a scan of this folder would live in); the draft field elsewhere.
+  const start = val ? parentPath(String(val))
+    : cleanPosix((fieldId === 'f-folder' && S.flow.target && S.flow.target.export) || S.form.export || '/');
   S.browse = { field: fieldId, kind, path: start, entries: [], truncated: false, loading: true, error: '', reqSeq: 0 };
   render();
   refreshBrowse();
@@ -1115,10 +1188,14 @@ function applyBrowseValue(path) {
   // Item 17: the chosen value is the listing's EXACT characters — Browse
   // writes back precisely what was pointed at.
   if (my.field === 'f-file') S.build.file = path;
-  else if (my.field === 'f-dir') S.build.dir = path;
-  else {
+  else if (my.field === 'f-dir') {
+    S.build.dir = path;
+    syncProbeDefault(); // the probe follows the example only while empty (13.1)
+  } else if (my.field === 'f-folder') {
+    S.form.folder = path;
+    folderInputChanged(); // a browse pick invalidates like a typed one
+  } else {
     S.build.probe = path;
-    S.build.probeTouched = true;
   }
   S.browse = null;
   S.focusId = 'browse-' + my.field;

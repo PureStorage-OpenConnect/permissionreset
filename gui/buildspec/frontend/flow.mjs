@@ -10,11 +10,14 @@
 //     scan again and NEVER unlocks Apply. A historical (loaded) report can
 //     never unlock Apply either.
 //   - Verify unlocks only after a live apply finished.
-//   - Changing the spec or the folder invalidates scan, preview, apply and
-//     verify. Reconnecting to a DIFFERENT server/export/folder clears from
-//     step 1; reconnecting to the same target keeps results visible but every
-//     confirmation (the pending preview id, the scan's apply authorization)
-//     is fresh — the backend's gate is bound to the connection generation.
+//   - Connect's target is {server, export} only (design section 13.1): the
+//     folder to repair and the whole-export flag are SCAN input. Changing
+//     the spec or the folder invalidates scan, preview, apply and verify; a
+//     folder edit clears neither the spec nor the session. Reconnecting to a
+//     DIFFERENT server/export clears from step 1; reconnecting to the same
+//     target keeps results visible but every confirmation (the pending
+//     preview id, the scan's apply authorization) is fresh — the backend's
+//     gate is bound to the connection generation.
 //   - A completed apply locks Build: the applied spec's bytes are frozen for
 //     this Verify.
 //   - Back never clears a result. Leaving the confirm screen drops the pending
@@ -63,7 +66,7 @@ export function initialFlow() {
   return {
     current: 'connect', // the step on screen
     connected: false,
-    target: null, // {server, export, folder, wholeExport}
+    target: null, // {server, export} — the connection only; folder/wholeExport are scan input (section 13.1)
     spec: null, // {specYaml, specDigest, changed}
     scan: null, // {report, historical} — null until a scan report exists
     scanAuthorized: false, // true only while a LIVE complete mismatches scan (or a drift Verify) authorizes an apply
@@ -153,15 +156,15 @@ export function reduce(state, event) {
   const ev = event;
   switch (ev.type) {
     case 'connected': {
+      // The event carries server and export only (design section 13.1):
+      // Connect asks for no folder, and the folder to repair belongs to the
+      // scan, not to the connection.
       const target = {
         server: ev.server === undefined ? null : ev.server,
         export: ev.export === undefined ? null : ev.export,
-        folder: ev.folder === undefined ? null : ev.folder,
-        wholeExport: !!ev.wholeExport,
       };
       const prev = s.target;
-      const same =
-        !!prev && prev.server === target.server && prev.export === target.export && prev.folder === target.folder;
+      const same = !!prev && prev.server === target.server && prev.export === target.export;
       if (same) {
         // Reconnect to the same target after a session loss: results stay
         // viewable ("your fields are still filled in"), but every
@@ -174,7 +177,7 @@ export function reduce(state, event) {
         const next = s.spec ? 'scan' : 'build';
         return clamp({ ...s, connected: true, target, preview: null, scanAuthorized: false, current: next });
       }
-      // A different server, export or folder clears from step 1.
+      // A different server or export clears from step 1.
       const fresh = { ...initialFlow(), connected: true, target };
       fresh.current = 'build'; // Connect's success result lands on Build spec.
       return clamp(fresh);
@@ -199,17 +202,22 @@ export function reduce(state, event) {
       return clamp({ ...clearedDownstream(s), spec });
     }
     case 'scopeChanged': {
-      // The scan SCOPE moved under a finished result: excludes edited, or a
-      // folder/export/whole-export edit on Connect. The scan that authorized
-      // an apply walked a different tree than the form now names, so its
-      // authorization and any preview minted from it are void (design
-      // section 4's invalidation rules; review item 1). The spec survives —
-      // this event is about the tree, not the rules.
+      // The scan SCOPE moved under a finished result: excludes edited, or an
+      // export edit on Connect. The scan that authorized an apply walked a
+      // different tree than the form now names, so its authorization and any
+      // preview minted from it are void (design section 4's invalidation
+      // rules; review item 1). The spec survives — this event is about the
+      // tree, not the rules.
       return clamp({ ...clearedDownstream(s) });
     }
     case 'folderChanged': {
-      const target = s.target ? { ...s.target, folder: ev.folder === undefined ? s.target.folder : ev.folder } : s.target;
-      return clamp({ ...clearedDownstream(s), target });
+      // The folder to repair (or its whole-export flag) moved on the SCAN
+      // screen (design section 13.1). The scan input is not part of the
+      // connection target, so nothing is stored here: the edit invalidates
+      // scan, preview, apply and verify, and clears NEITHER the spec NOR the
+      // session — the operator keeps the spec and the live session and just
+      // scans the new folder.
+      return clamp({ ...clearedDownstream(s) });
     }
     case 'scanStarted':
       // A new scan supersedes the gate and any issued preview the moment it

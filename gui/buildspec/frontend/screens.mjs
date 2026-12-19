@@ -221,9 +221,11 @@ function connectResultBlock(v) {
   );
 }
 
+// renderConnect draws server, export and identity only (design section 13.1):
+// the folder to repair and the whole-export checkbox live on the Scan screen,
+// so Connect needs no folder and the Connect button opens without one.
 export function renderConnect(vm) {
   const v = vm || {};
-  const check = v.folderCheck || { ok: false, message: 'choose the folder to repair' };
   const fid = 'f-server';
   const busy = !!v.busy;
   // Review item 2: the inputs are frozen while the handshake runs, so the
@@ -240,10 +242,6 @@ export function renderConnect(vm) {
     '<input class="field__input" id="' + esc(id) + '" data-field="' + esc(id) + '" type="text" value="' + esc(value || '') + '"' + dis + (attrs || '') + ' />' +
     (hint ? '<p class="field__hint">' + esc(hint) + '</p>' : '') +
     '</div>';
-  const feedback = check.ok
-    ? '<p class="field__msg is-ok" id="folder-feedback">Folder looks well formed; the server confirms it exists.</p>'
-    : '<p class="field__msg is-bad" id="folder-feedback">' + esc(check.message) + '</p>';
-
   const adv =
     '<div class="field"><label class="field__label" for="f-gids">Auxiliary gids</label>' +
     '<input class="field__input" id="f-gids" data-field="f-gids" type="text" value="' + esc(v.gids || '') + '"' + dis + ' />' +
@@ -256,18 +254,9 @@ export function renderConnect(vm) {
     '<input class="field__input" id="f-retrydelay" data-field="f-retrydelay" type="text" inputmode="numeric" value="' + esc(v.retryBaseMs || '') + '"' + dis + ' placeholder="100" /></div>' +
     '<p class="field__hint">Transport: direct userspace NFSv4.1 (the only one this app uses).</p>';
 
-  // Review item 14: whole-export is a property of the CANONICAL folder vs
-  // export, not of a checkbox that can be ticked against any folder. The box
-  // is available only when the folder IS the export root; every later screen
-  // derives the same fact from the frozen root, not from this flag.
-  const wholeAvailable = !!v.wholeExportAvailable;
-  const wholeHint = wholeAvailable
-    ? ''
-    : '<p class="field__hint">Available when the folder to repair is the export root itself.</p>';
-
   return screen(
     heading('Connect to your FlashBlade') +
-    '<p class="screen__line">Connect using this identity, then pick the export and the folder to repair.</p>' +
+    '<p class="screen__line">Connect using this identity and pick the export.</p>' +
     connectResultBlock(v) +
     field(fid, 'Server', v.server, '') +
     '<div class="field"><label class="field__label" for="f-export">Export</label>' +
@@ -280,11 +269,7 @@ export function renderConnect(vm) {
     '<input class="field__input" id="f-gid" data-field="f-gid" type="text" inputmode="numeric" value="' + esc(v.gid || '') + '"' + dis + ' /></div>' +
     '</div>' +
     '<p class="field__hint">Both uid and gid are required.</p>' +
-    '<div class="field"><label class="field__label" for="f-folder">Folder to repair</label>' +
-    '<input class="field__input" id="f-folder" data-field="f-folder" type="text" value="' + esc(v.folder || '') + '" placeholder="/export/projects"' + dis + ' />' +
-    feedback + '</div>' +
-    '<div class="check"><input type="checkbox" id="f-whole" data-field="f-whole"' + (v.wholeExport && wholeAvailable ? ' checked' : '') + (wholeAvailable ? '' : ' disabled') + ' />' +
-    '<label for="f-whole">Repair the whole export (needs an extra confirm later)</label>' + wholeHint + '</div>' +
+    '<p class="field__hint">The folder to repair is chosen on the Scan screen, after the examples are seen.</p>' +
     details(adv, 'Details — transport, auxiliary gids, timeouts') +
     actionRow([primary('Connect', 'connect', busy || !v.canConnect)])
   );
@@ -343,13 +328,15 @@ export function renderBuild(vm) {
       (busy ? 'Building\u2026' : 'Build spec') + '</button>';
   }
 
-  // Review item 15: the real capture refuses a probe at the export root
-  // (session.checkPath), so the default NEVER lands there — the field stays
-  // empty for a whole-export target and Build stays disabled until the
-  // operator picks a folder inside the export.
+  // Design section 13.1: with the folder to repair gone from Connect, the
+  // probe defaults to the FOLDER EXAMPLE's own path — the same place a human
+  // would test — and stays editable here. Review item 15: the real capture
+  // refuses a probe at the export root (session.checkPath), so when the
+  // effective probe (the typed value, or the default) sits at the export
+  // root the screen says so instead of dialing a guaranteed refusal.
   const probeHint = v.probeBlocked
-    ? 'The export root itself cannot hold the probe. Pick a folder inside the export before Build.'
-    : 'Where the app creates and removes one temporary test folder to prove safe reads. Defaults to the folder to repair (never the export root).';
+    ? 'The export root itself cannot hold the probe. Pick another folder inside the export.'
+    : 'Where the app creates and removes one temporary test folder to prove safe reads. Defaults to the folder example; edit to choose another.';
   const probe =
     '<div class="field">' +
     '<label class="field__label" for="f-probe">Probe folder</label>' +
@@ -358,7 +345,7 @@ export function renderBuild(vm) {
     '<button type="button" class="btn btn--sm" id="browse-f-probe" data-action="browse" data-field-target="f-probe"' + dis + '>Browse</button>' +
     '</div>' +
     '<p class="field__hint">' + esc(probeHint) + '</p>' +
-    (v.probeBlocked && !String(v.probeDir || '').trim() ? '<p class="field__msg is-bad" id="probe-feedback">Choose a probe folder: the export root is refused by the capture.</p>' : '') +
+    (v.probeBlocked ? '<p class="field__msg is-bad" id="probe-feedback">' + (String(v.probeDir || '').trim() ? 'The export root cannot hold the probe; choose a different folder here.' : 'Choose a probe folder: the export root is refused by the capture.') + '</p>' : '') +
     '</div>';
 
   const specText =
@@ -449,12 +436,36 @@ export function renderScan(vm) {
     );
   }
 
-  // ready
+  // ready — pre-scan. Design section 13.1: the folder to repair is chosen
+  // HERE, after the examples and their ACLs have been seen, together with
+  // the deliberate whole-export checkbox. The Scan button stays locked until
+  // the folder passes the instant field checks (folder.mjs; the backend
+  // stays authoritative).
+  const check = v.folderCheck || { ok: false, message: 'choose the folder to repair' };
+  const feedback = check.ok
+    ? '<p class="field__msg is-ok" id="folder-feedback">Folder looks well formed; the server confirms it exists.</p>'
+    : '<p class="field__msg is-bad" id="folder-feedback">' + esc(check.message) + '</p>';
+  // Review item 14: whole-export is a property of the CANONICAL folder vs
+  // export, not of a checkbox that can be ticked against any folder. The box
+  // is available only when the folder IS the export root; every later screen
+  // derives the same fact from the frozen root, not from this flag.
+  const wholeAvailable = !!v.wholeExportAvailable;
+  const wholeHint = wholeAvailable
+    ? ''
+    : '<p class="field__hint">Available when the folder to repair is the export root itself.</p>';
+  const sdis = v.busy ? ' disabled' : '';
   const again = v.hasResult ? 'Scan again' : 'Scan';
   return screen(
-    heading('Scan the folder') +
-    '<p class="screen__line">Checks existing ACLs without changing them. Creates a temporary test folder.</p>' +
-    targetBlock(v) +
+    heading('Scan') +
+    '<p class="screen__line">Checks existing permissions against the spec without changing them. Creates a temporary test folder.</p>' +
+    '<div class="field"><label class="field__label" for="f-folder">Folder to repair</label>' +
+    '<div class="field__with-btn">' +
+    '<input class="field__input" id="f-folder" data-field="f-folder" type="text" value="' + esc(v.folder || '') + '" placeholder="/export/projects"' + sdis + ' />' +
+    '<button type="button" class="btn btn--sm" id="browse-f-folder" data-action="browse" data-field-target="f-folder"' + sdis + '>Browse</button>' +
+    '</div>' +
+    '<p class="field__hint">Required.</p>' + feedback + '</div>' +
+    '<div class="check"><input type="checkbox" id="f-whole" data-field="f-whole"' + (v.wholeExport && wholeAvailable ? ' checked' : '') + (wholeAvailable ? '' : ' disabled') + ' />' +
+    '<label for="f-whole">Repair the whole export (needs an extra confirm at Apply)</label>' + wholeHint + '</div>' +
     details(
       '<div class="field"><label class="field__label" for="excludes-text">Extra excludes</label>' +
       '<textarea class="field__input" id="excludes-text" data-field="excludes-text" rows="2">' + esc(v.excludesText || '') + '</textarea></div>' +

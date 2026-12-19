@@ -180,20 +180,24 @@ function change(id, checked) {
   for (const fn of main.handlers.change || []) fn({ target: { id, value: checked ? 'on' : '', checked: !!checked, dataset: {} } });
 }
 
-// ---- 1 Connect ----
+// ---- 1 Connect (design 13.1: server, export, identity only — no folder) ----
 has('boot renders Connect', 'Connect to your FlashBlade');
 has('step bar marks step 1 current', 'aria-current="step"');
+lacks('connect screen carries no folder field', 'Folder to repair');
+lacks('connect screen carries no whole-export box', 'Repair the whole export');
 if (controlState('connect') === 'enabled') fail('Connect button enabled with empty fields'); else ok('Connect gated off until the fields are filled');
 input('f-server', 'fb.example');
 input('f-export', '/data');
 input('f-uid', '1000');
+if (controlState('connect') !== 'disabled') fail('Connect enabled before gid'); else ok('Connect still locked mid-fields');
 input('f-gid', '1000');
-input('f-folder', '/data/projects');
-if (controlState('connect') !== 'enabled') fail('typing every field (folder last) did not enable Connect'); else ok('every dependent keystroke recomputes Connect');
+if (controlState('connect') !== 'enabled') fail('server/export/uid/gid did not enable Connect without any folder'); else ok('Connect opens with no folder (13.1)');
 click('connect');
 has('Connect disabled while working', 'data-action="connect" disabled');
 await waitForHtml('Build the spec', 'connect lands on Build spec');
-has('probe defaults to the folder', 'value="/data/projects"');
+// The probe no longer defaults to the folder to repair — it starts empty
+// and follows the FOLDER EXAMPLE once one is set (13.1).
+has('probe starts empty after Connect', 'id="f-probe" data-field="f-probe" type="text" value=""');
 // The Connect result line (identity + warnings, review item 25) lives on the
 // Connect screen: step back to it, assert, and reconnect the same target.
 click('back', { step: 'connect' });
@@ -225,6 +229,8 @@ await waitForHtml('legacy-smb.dat', 'dialog lists one level');
 click('browse-choose');
 await waitForHtml('value="/data/templates"', 'dialog writes the field');
 ok('background live again after the dialog closes', els.main.attrs.inert === undefined);
+// Design 13.1: the example set the probe by default (field stays editable).
+has('probe defaults to the folder example', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
 
 // ---- 2 Build: success (typing File LAST enables Build — review item 7) ----
 input('f-file', '/data/templates/file.txt');
@@ -258,9 +264,23 @@ has('CLI line labelled PowerShell', 'CLI equivalent — PowerShell');
   await waitForHtml('Continue to Scan', 'journey resumes after the refusal detour');
 }
 
-// ---- 3 Scan ----
+// ---- 3 Scan (design 13.1: the folder to repair is chosen HERE) ----
 click('continue-scan');
-has('scan ready screen', 'Scan the folder');
+has('scan ready screen asks for the folder', 'Folder to repair');
+has('scan offers Browse for the folder', 'data-field-target="f-folder"');
+has('scan offers the whole-export box', 'Repair the whole export (needs an extra confirm at Apply)');
+if (controlState('start-scan') !== 'disabled') fail('Scan enabled before the folder was chosen'); else ok('Scan locked while the folder is blank (13.1)');
+input('f-folder', '/data/projects');
+if (controlState('start-scan') !== 'enabled') fail('a valid folder did not enable Scan'); else ok('folder keystroke enables Scan');
+// The export root stays locked until the whole-export box (design Q1), and
+// the box only lights AT the root; leaving the root unticks it again.
+input('f-folder', '/data');
+if (controlState('start-scan') !== 'disabled') fail('export root did not keep Scan locked without the box'); else ok('export root needs the box (Q1)');
+ok('whole-export box lights at the export root', !/id="f-whole"[^>]*disabled/.test(hay()));
+change('f-whole', true);
+if (controlState('start-scan') !== 'enabled') fail('the whole-export box did not unlock Scan at the root'); else ok('whole-export box unlocks Scan at the root');
+input('f-folder', '/data/projects');
+if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan enabled'); else ok('subfolder keeps Scan enabled');
 {
   const scanDone = nextScanDone();
   click('start-scan');
@@ -369,7 +389,7 @@ has('scan ready screen', 'Scan the folder');
 {
   input('excludes-text', '.snapshot');
   click('to-step', { step: 'apply' }); // must NOT open an authorized apply screen
-  has('scope edit voids the scan result', 'Scan the folder');
+  has('scope edit voids the scan result', 'Folder to repair'); // back on the pre-scan screen
   lacks('stale mismatch verdict is gone', 'Some objects differ');
   input('excludes-text', '');
   const scanDone = nextScanDone();

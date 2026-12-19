@@ -59,7 +59,7 @@ eq('esc numbers pass through', esc(7), '7');
 
 // ---------- step bar ----------
 let fs = initialFlow();
-fs = reduce(fs, { type: 'connected', server: 'a.example', export: '/data', folder: '/data/projects' });
+fs = reduce(fs, { type: 'connected', server: 'a.example', export: '/data' });
 fs = reduce(fs, { type: 'specBuilt', specYaml: 'protocol: nfsv4' });
 const flowMismatch = reduce(fs, { type: 'scanDone', report: { verdict: 'mismatches', complete: true, counts: { mismatched: 3, matched: 4 } } });
 const bar = renderStepBar(flowMismatch);
@@ -76,12 +76,12 @@ const countsMismatch = { enumerated: 10, matched: 4, mismatched: 3, noConstraint
 const repMismatch = { verdict: 'mismatches', complete: true, counts: countsMismatch, warnings: [], problems: [] };
 
 const screens = {
-  'connect': renderConnect({ server: 'fb.example', export: '/data', uid: '1000', gid: '1000', folder: '/data/projects', folderCheck: { ok: true }, canConnect: true }),
-  'connect-busy': renderConnect({ server: '', export: '', uid: '', gid: '', folder: '', folderCheck: { ok: false, message: 'choose the folder to repair' }, canConnect: false }),
+  'connect': renderConnect({ server: 'fb.example', export: '/data', uid: '1000', gid: '1000', canConnect: true }),
+  'connect-busy': renderConnect({ server: '', export: '', uid: '', gid: '', canConnect: false }),
   'build-idle': renderBuild({ dir: '', file: '', probeDir: '', canBuild: false, specReady: false }),
   'build-refusal': renderBuild({ dir: '/x', file: '/x/y', probeDir: '/x', refusal: { sentence: 'nope', action: 'choose other', details: 'raw' } }),
   'build-ready': renderBuild({ dir: '/x', file: '/x/y', probeDir: '/x', specReady: true, specText: 'protocol: nfsv4', cli: cliObj }),
-  'scan-ready': renderScan({ phase: 'ready', target, canRun: true, cli: cliObj }),
+  'scan-ready': renderScan({ phase: 'ready', target, folder: '/data/projects', wholeExport: false, folderCheck: { ok: true }, canRun: true, cli: cliObj }),
   'scan-running': renderScan({ phase: 'running', target, progress: { enumerated: 12480 } }),
   'scan-result': renderScan({ phase: 'result', target, report: repMismatch, cli: cliObj }),
   'apply-preview-running': renderApply({ phase: 'preview-running', target, progress: { enumerated: 5 } }),
@@ -105,7 +105,8 @@ for (const [name, html] of Object.entries(screens)) {
 // ---------- HTML-escaping at every interpolation point ----------
 const hostileTarget = { server: H, export: H, folder: H, wholeExport: false, excludes: [H] };
 const hostileRep = { verdict: 'mismatches', complete: true, counts: countsMismatch, warnings: [H], problems: [H], incomplete: [H] };
-escapedSomewhere('connect server/folder', renderConnect({ server: H, export: H, uid: '1', gid: '1', folder: H, folderCheck: { ok: false, message: H }, canConnect: false }));
+escapedSomewhere('connect server/export', renderConnect({ server: H, export: H, uid: '1', gid: '1', canConnect: false }));
+escapedSomewhere('scan ready folder field + feedback', renderScan({ phase: 'ready', target: hostileTarget, folder: H, wholeExport: false, folderCheck: { ok: false, message: H }, canRun: false, excludesText: H, cli: { command: H, note: H } }));
 escapedSomewhere('build paths + spec text', renderBuild({ dir: H, file: H, probeDir: H, specReady: true, specText: H, savedPath: H, cli: cliObj }));
 escapedSomewhere('build refusal text', renderBuild({ dir: H, file: H, probeDir: H, refusal: { sentence: H, action: H, details: H } }));
 escapedSomewhere('scan result paths/warnings/errors', renderScan({ phase: 'result', target: hostileTarget, report: hostileRep, errorText: H, saveError: H, excludesText: H, cli: { command: H, note: H } }));
@@ -321,8 +322,8 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
 // ---------- Connect result: committed target, identity, warnings (item 25) ----------
 {
   const out = renderConnect({
-    server: 'fb.example', export: '/data', uid: '1001', gid: '1001', folder: '/data/projects',
-    folderCheck: { ok: true }, canConnect: true, busy: false,
+    server: 'fb.example', export: '/data', uid: '1001', gid: '1001',
+    canConnect: true, busy: false,
     connected: true, committedServer: 'fb.example', committedExport: '/data',
     identity: 'uid 1001, gid 1001, no extra groups',
     warnings: ['WARNING: auxiliary group list is unavailable on Windows.'],
@@ -332,7 +333,7 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
   contains('connect warnings block appears', out, 'Warnings (1)');
   contains('connect warning text', out, 'auxiliary group list is unavailable on Windows');
   const hostile = renderConnect({
-    server: 's', export: '/data', uid: '1', gid: '1', folder: '/data/x', folderCheck: { ok: true }, canConnect: true,
+    server: 's', export: '/data', uid: '1', gid: '1', canConnect: true,
     connected: true, committedServer: H, committedExport: H, identity: H, warnings: [H],
   });
   escapedSomewhere('connect result fields', hostile);
@@ -340,20 +341,53 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
 
 // ---------- Connect inputs freeze during the handshake (item 2) ----------
 {
-  const busy = renderConnect({ server: 's', export: '/data', uid: '1', gid: '1', folder: '/data/x', folderCheck: { ok: true }, canConnect: true, busy: true });
+  const busy = renderConnect({ server: 's', export: '/data', uid: '1', gid: '1', canConnect: true, busy: true });
   ok('server frozen while connecting', /id="f-server"[^>]*disabled/.test(busy));
-  ok('folder frozen while connecting', /id="f-folder"[^>]*disabled/.test(busy));
   ok('gids frozen while connecting', /id="f-gids"[^>]*disabled/.test(busy));
   contains('connect button disabled mid-handshake', busy, 'data-action="connect" disabled');
 }
 
+// ---------- Connect carries NO folder (design section 13.1) ----------
+{
+  const out = renderConnect({ server: 'fb.example', export: '/data', uid: '1', gid: '1', canConnect: true });
+  notContains('connect has no folder field', out, 'Folder to repair');
+  notContains('connect has no folder input at all', out, 'f-folder');
+  notContains('connect has no whole-export box', out, 'Repair the whole export');
+  notContains('connect has no f-whole box', out, 'f-whole');
+  // The Connect button opens on server/export/uid/gid alone — no folder check.
+  ok('connect primary enabled with no folder anywhere', /data-action="connect">Connect<\/button>/.test(out));
+}
+
+// ---------- Scan pre-scan screen: the folder field, Browse, and the gate ----------
+{
+  const off = renderScan({
+    phase: 'ready', target, folder: '', wholeExport: false,
+    folderCheck: { ok: false, code: 'empty', message: 'choose the folder to repair' },
+    canRun: false,
+  });
+  contains('scan asks for the folder to repair', off, 'Folder to repair');
+  contains('scan folder field carries the typed value', off, 'id="f-folder" data-field="f-folder"');
+  contains('scan folder has a Browse button', off, 'data-action="browse" data-field-target="f-folder"');
+  contains('scan shows the field refusal', off, 'choose the folder to repair');
+  contains('scan is locked until the folder is valid', off, 'data-action="start-scan" disabled');
+  contains('whole-export box wording', off, 'Repair the whole export (needs an extra confirm at Apply)');
+  const on = renderScan({ phase: 'ready', target, folder: '/data/projects', folderCheck: { ok: true, clean: '/data/projects' }, canRun: true });
+  ok('scan enables once the folder passes', /data-action="start-scan">Scan<\/button>/.test(on) && !/data-action="start-scan" disabled/.test(on));
+  ok('no refusal line once valid', !/is-bad/.test(on));
+  const atRoot = renderScan({ phase: 'ready', target, folder: '/data', folderCheck: { ok: false, code: 'whole-export', message: 'repairing the whole export needs its own confirmation' }, canRun: false });
+  contains('whole-export refusal shown at the root', atRoot, 'repairing the whole export needs its own confirmation');
+  contains('whole-export root keeps Scan locked', atRoot, 'data-action="start-scan" disabled');
+}
+
 // ---------- whole-export checkbox is a property of the CANONICAL root (item 14) ----------
 {
-  const sub = renderConnect({ server: 's', export: '/data', uid: '1', gid: '1', folder: '/data/projects', folderCheck: { ok: true }, canConnect: true, wholeExport: false, wholeExportAvailable: false });
+  const sub = renderScan({ phase: 'ready', target, folder: '/data/projects', wholeExport: false, folderCheck: { ok: true, clean: '/data/projects' }, wholeExportAvailable: false, canRun: true });
   contains('checkbox disabled when the folder is not the export root', sub, 'id="f-whole" data-field="f-whole" disabled');
   contains('checkbox explains availability', sub, 'Available when the folder to repair is the export root itself');
-  const root = renderConnect({ server: 's', export: '/data', uid: '1', gid: '1', folder: '/data', folderCheck: { ok: true }, canConnect: true, wholeExport: true, wholeExportAvailable: true });
+  const root = renderScan({ phase: 'ready', target, folder: '/data', wholeExport: true, folderCheck: { ok: true, clean: '/data' }, wholeExportAvailable: true, canRun: true });
   ok('checkbox live at the export root', /id="f-whole"[^>]*checked/.test(root) && !/id="f-whole"[^>]*disabled/.test(root));
+  const busy = renderScan({ phase: 'ready', target, folder: '/data/projects', folderCheck: { ok: true, clean: '/data/projects' }, canRun: false, busy: true });
+  ok('scan folder frozen mid-rebuild', /id="f-folder"[^>]*disabled/.test(busy) && /id="browse-f-folder"[^>]*disabled/.test(busy));
   // A checkbox flag pointed at a subfolder must NOT raise the whole-export ack.
   const confirm = renderApply({ phase: 'confirm', target: { server: 's', export: '/data', folder: '/data/projects', wholeExport: true, excludes: [] }, previewId: 'p1', acks: { ackRecovery: true, ackCanary: true } });
   notContains('no ack-whole box for a subfolder flagged whole-export', confirm, 'ack-whole');
@@ -369,6 +403,13 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
   const blocked = renderBuild({ dir: '', file: '', probeDir: '', canBuild: false, specReady: false, probeBlocked: true });
   contains('export-root probe refused in the hint', blocked, 'The export root itself cannot hold the probe');
   contains('export-root probe asks for a folder', blocked, 'Choose a probe folder');
+  // Design section 13.1: the probe defaults to the FOLDER EXAMPLE, not the
+  // folder to repair, and the hint says so.
+  const plain = renderBuild({ dir: '/d', file: '/d/f', probeDir: '/d', canBuild: true, specReady: false });
+  contains('probe hint names the example default', plain, 'Defaults to the folder example');
+  notContains('probe hint no longer points at the repair folder', plain, 'Defaults to the folder to repair');
+  const atRoot = renderBuild({ dir: '/data', file: '/data/f', probeDir: '/data', canBuild: true, specReady: false, probeBlocked: true });
+  contains('export-root probe edit line when the default landed on the root', atRoot, 'The export root cannot hold the probe; choose a different folder here.');
 }
 
 // ---------- Preview/Confirm warnings and carried-forward lines (item 27) ----------

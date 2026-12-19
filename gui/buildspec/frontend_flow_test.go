@@ -91,9 +91,13 @@ eq('fresh indicator', Object.keys(stepStatus(s)).map((k) => stepStatus(s)[k].sta
 eq('fresh apply locked', canEnter(s, 'apply'), false);
 eq('connect always enterable', canEnter(s, 'connect'), true);
 
-// Connect success lands on Build spec.
-s = reduce(s, { type: 'connected', server: 'a.example', export: '/data', folder: '/data/projects' });
+// Connect success lands on Build spec. Design section 13.1: the connected
+// event carries NO folder — Connect's target is the server/export pair only,
+// and the folder to repair is scan input the machine never sees.
+s = reduce(s, { type: 'connected', server: 'a.example', export: '/data' });
 eq('connect lands on build', s.current, 'build');
+eq('connect target is {server, export}', Object.keys(s.target).sort(), ['export', 'server']);
+eq('connect carries no folder', s.target.folder, undefined);
 eq('connect done', stepStatus(s).connect.status, 'done');
 eq('scan locked without a spec', canEnter(s, 'scan'), false);
 eq('apply locked without a scan', canEnter(s, 'apply'), false);
@@ -195,14 +199,23 @@ eq('spec change flags the edit', iv.spec.changed, true);
 eq('spec change lands back on scan', iv.current, 'scan');
 iv = reduce(iv, { type:'specBuilt', specYaml: 'protocol: nfsv4 v2' });
 eq('rebuild clears the changed flag', iv.spec.changed, false);
+// The folder to repair is scan input (design section 13.1): editing it
+// invalidates scan/preview/apply/verify and clears NEITHER the spec NOR the
+// session — the machine keeps both, and the folder itself never enters the
+// connection target.
 let fb = reduce(sm, { type: 'enter', step: 'apply' });
 fb = reduce(fb, { type: 'previewDone', previewId: 'pB', report: {} });
 fb = reduce(fb, { type: 'applyStarted' });
 fb = reduce(fb, { type: 'applyDone', report: { verdict: 'applied' } });
 fb = reduce(fb, { type: 'folderChanged', folder: '/data/other' });
 eq('folder change clears the apply result', fb.apply, null);
+eq('folder change clears the scan', fb.scan, null);
+eq('folder change clears the preview', fb.preview, null);
 eq('folder change releases the build lock', canEnter(fb, 'build'), true);
-eq('folder change updates the target', fb.target.folder, '/data/other');
+eq('folder change keeps the spec', fb.spec && fb.spec.specYaml, 'protocol: nfsv4');
+eq('folder change keeps the session', fb.connected, true);
+eq('folder change keeps the connected server/export', [fb.target.server, fb.target.export], ['a.example', '/data']);
+eq('folder change lands on the scan step to rescan', fb.current, 'scan');
 
 // Session rules: losing it kills authorizations but not results; a
 // reconnect to the SAME target keeps results but its confirmation is fresh;
@@ -212,16 +225,20 @@ eq('session lost drops the unlock', sess.scanAuthorized, false);
 eq('session lost clamps to connect', sess.current, 'connect');
 eq('session lost keeps the spec', sess.spec && sess.spec.specYaml, 'protocol: nfsv4');
 eq('session lost keeps the scan report', sess.scan && sess.scan.report.verdict, 'mismatches');
-sess = reduce(sess, { type: 'connected', server: 'a.example', export: '/data', folder: '/data/projects' });
+sess = reduce(sess, { type: 'connected', server: 'a.example', export: '/data' });
 eq('same-target reconnect keeps the scan report', sess.scan && sess.scan.report.verdict, 'mismatches');
 eq('same-target reconnect does not unlock apply', canPreview(sess), false);
 let disc = reduce(sm, { type: 'disconnected' });
 eq('disconnect behaves like a session loss for the unlock', disc.scanAuthorized, false);
-let other = reduce(sm, { type: 'connected', server: 'b.example', export: '/data', folder: '/data/projects' });
+let other = reduce(sm, { type: 'connected', server: 'b.example', export: '/data' });
 eq('different server clears the spec', other.spec, null);
 eq('different server clears the scan', other.scan, null);
 eq('different server clears apply and verify', [other.apply, other.verify], [null, null]);
 eq('different server releases the build lock', canEnter(other, 'build'), true);
+let otherExp = reduce(sm, { type: 'connected', server: 'a.example', export: '/other' });
+eq('different export clears the spec', otherExp.spec, null);
+eq('different export clears the scan', otherExp.scan, null);
+eq('different export lands back on build', otherExp.current, 'build');
 
 // A historical apply never locks Build and never unlocks Verify.
 let ha = reduce(sm, { type: 'applyDone', report: { verdict: 'applied' }, historical: true });
@@ -275,11 +292,11 @@ eq('a failed preview stores no frozen scope', [fz.preview, fz.previewReport !== 
 // --- review item 12: same-target reconnect lands on a valid non-write step ---
 let rl = reduce(sm, { type: 'sessionLost' });
 eq('session loss clamps to connect', rl.current, 'connect');
-rl = reduce(rl, { type: 'connected', server: 'a.example', export: '/data', folder: '/data/projects' });
+rl = reduce(rl, { type: 'connected', server: 'a.example', export: '/data' });
 eq('same-target reconnect moves to Scan (spec exists)', rl.current, 'scan');
 eq('reconnect does not restore the unlock', canPreview(rl), false);
 eq('reconnect keeps Apply locked', canEnter(rl, 'apply'), false);
-const rl2 = reduce({ ...rl, spec: null, current: 'connect' }, { type: 'connected', server: 'a.example', export: '/data', folder: '/data/projects' });
+const rl2 = reduce({ ...rl, spec: null, current: 'connect' }, { type: 'connected', server: 'a.example', export: '/data' });
 eq('reconnect without a spec moves to Build', rl2.current, 'build');
 
 report();
