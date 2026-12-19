@@ -114,6 +114,12 @@ export function parseAce(line) {
 // entry arrived from a parent) is not part of this text — the entry row
 // carries its own "(inherited)" mark. Returns [] when there is nothing
 // inheritance-shaped to say.
+//
+// A FILE has no children for f/d/n to act on: on the file panel these flags
+// are only STORED on the entry (they ride along from where the entry was
+// created; they propagate nothing from a file). The file wording states them
+// as stored facts and claims no propagation — "also inherited by" /
+// "not passed further down" describe directory entries only.
 export function inheritText(parsed, objectWord) {
   if (!parsed || parsed.type === 'unknown') return [];
   if (parsed.noEffect) return ['this entry has no effect (inherit-only with no inheritance)'];
@@ -123,6 +129,12 @@ export function inheritText(parsed, objectWord) {
   const kids = [];
   if (parsed.flagF) kids.push('files');
   if (parsed.flagD) kids.push('subfolders');
+  if (word === 'file') {
+    const stored = kids.slice();
+    if (parsed.flagN) stored.push('no propagation');
+    if (stored.length) parts.push('inheritance flags stored: ' + stored.join(', '));
+    return parts;
+  }
   if (kids.length) parts.push('also inherited by: ' + kids.join(', '));
   if (parsed.flagN) parts.push('not passed further down');
   return parts;

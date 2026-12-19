@@ -362,6 +362,12 @@ export function renderConnect(vm) {
 
 const ACE_TYPE_WORD = { allow: 'Allow', deny: 'Deny', audit: 'Audit', alarm: 'Alarm' };
 
+// CONTINUE_STALE_NOTE is the static (never interpolated) reason line shown
+// when the accepted spec no longer matches the exemplar fields. screens.mjs
+// and app.js's keystroke handling share this one wording.
+const CONTINUE_STALE_NOTE =
+  'The examples changed since this spec was accepted: Read examples again and use that result to continue.';
+
 // aceItem is one numbered entry in plain words. An unparseable line shows its
 // raw text (esc'd) — never a guess. objectWord names the panel's exemplar
 // kind ("folder"/"file") so the inheritance line can truthfully say
@@ -559,8 +565,19 @@ export function renderBuild(vm) {
   if (v.specReady) {
     // A spec already stands accepted (an earlier "Use this spec", or a
     // refused rebuild of one): the read on this screen never touched it, and
-    // Continue still works from here.
+    // Continue still works from here. The stale note renders hidden so
+    // app.js's live keystroke handling can reveal it the moment an exemplar
+    // edit contradicts the accepted spec (review round 2, item 1).
     actions.push(ghost('Continue to Scan', 'continue-scan'));
+    actions.push('<p class="field__hint" data-note="continue-stale" hidden>' + CONTINUE_STALE_NOTE + '</p>');
+  } else if (v.specStale) {
+    // The fields now name a different exemplar pair than the accepted spec
+    // was built from: Continue cannot proceed on the old bytes. It stays on
+    // the row, DISABLED, with the reason — a fresh read + "Use this spec" is
+    // what re-arms it.
+    actions.push('<button type="button" class="btn btn--ghost" data-action="continue-scan" disabled>Continue to Scan</button>');
+    actions.push('<p class="field__hint" data-note="continue-stale">' + CONTINUE_STALE_NOTE + '</p>');
+    actions.push(backBtn('connect'));
   } else {
     actions.push(backBtn('connect'));
   }
@@ -673,9 +690,19 @@ export function renderScan(vm) {
     : '<p class="field__hint">Available when the folder to repair is the export root itself.</p>';
   const sdis = v.busy ? ' disabled' : '';
   const again = v.hasResult ? 'Scan again' : 'Scan';
+  // Review round 2, item 1: a spec whose exemplar fields have moved off the
+  // pair it was built from authorizes nothing — a scan run on it could
+  // re-arm Preview apply from bytes the operator has already contradicted.
+  // The same rule is reachable here through a same-target reconnect (the
+  // flow lands on Scan whenever a spec stands), so the lock states its
+  // reason on this screen too.
+  const staleSpecLine = v.specStale && !v.busy
+    ? '<p class="field__msg is-bad">The examples changed since this spec was accepted: Scan stays locked until they are read again on the Build spec screen.</p>'
+    : '';
   return screen(
     heading('Scan') +
     '<p class="screen__line">Checks existing permissions against the spec without changing them. Creates a temporary test folder.</p>' +
+    staleSpecLine +
     '<div class="field"><label class="field__label" for="f-folder">Folder to repair</label>' +
     '<div class="field__with-btn">' +
     '<input class="field__input" id="f-folder" data-field="f-folder" type="text" value="' + esc(v.folder || '') + '" placeholder="/export/projects"' + sdis + ' />' +
@@ -1041,12 +1068,22 @@ function treeSegs(p) {
   return String(p || '').split('/').filter(Boolean);
 }
 
+// treeKey is the stable focus key for one dialog control: every crumb, twist
+// and row button carries id "<role>-<encodeURIComponent(path)>". The dialog
+// re-renders wholesale as listings land, which destroys the clicked node;
+// the id lets app.js hand keyboard focus back to the SAME control (not the
+// dialog wrapper) across loading and completion renders. encodeURIComponent
+// is injective, so distinct paths never share an id.
+function treeKey(p) {
+  return encodeURIComponent(String(p));
+}
+
 function treeCrumbs(v) {
   const root = v.root || '/';
   const rootSegs = treeSegs(root);
   const rootLabel = rootSegs.length ? rootSegs[rootSegs.length - 1] : '/';
   let out =
-    '<button type="button" class="crumb" data-action="tree-crumb" data-path="' + esc(root) + '">' + esc(rootLabel) + '</button>';
+    '<button type="button" id="crumb-' + esc(treeKey(root)) + '" class="crumb" data-action="tree-crumb" data-path="' + esc(root) + '">' + esc(rootLabel) + '</button>';
   const sel = String(v.path || root);
   const rootClean = String(root).replace(/\/+$/, '');
   if (sel === root || (rootClean && sel.indexOf(rootClean + '/') === 0)) {
@@ -1055,7 +1092,7 @@ function treeCrumbs(v) {
       p = treeJoin(p, seg);
       out +=
         '<span class="crumb__sep" aria-hidden="true">/</span>' +
-        '<button type="button" class="crumb" data-action="tree-crumb" data-path="' + esc(p) + '">' + esc(seg) + '</button>';
+        '<button type="button" id="crumb-' + esc(treeKey(p)) + '" class="crumb" data-action="tree-crumb" data-path="' + esc(p) + '">' + esc(seg) + '</button>';
     }
   }
   return out;
@@ -1094,13 +1131,13 @@ function treeRows(v, path) {
       const child = (v.nodes || {})[e.path];
       const expanded = !!(child && child.expanded);
       const twist = kind === 'dir'
-        ? '<button type="button" class="browerow__twist" data-action="tree-toggle" data-path="' + esc(e.path) +
+        ? '<button type="button" id="twist-' + esc(treeKey(e.path)) + '" class="browerow__twist" data-action="tree-toggle" data-path="' + esc(e.path) +
           '" aria-label="' + esc((expanded ? 'Collapse ' : 'Expand ') + e.name) + '">' + (expanded ? '▾' : '▸') + '</button>'
         : '<span class="browerow__twist browerow__twist--leaf" aria-hidden="true"></span>';
       const selectable = kind === 'dir' || (kind === 'file' && v.kind === 'file');
       const isSel = e.path === v.path;
       const nameBtn =
-        '<button type="button" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
+        '<button type="button" id="row-' + esc(treeKey(e.path)) + '" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
         '" data-action="tree-select" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + esc(e.path) + '"' +
         (selectable ? '' : ' disabled') + '>' +
         icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +

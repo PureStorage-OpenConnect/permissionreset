@@ -49,11 +49,14 @@ type BuildResult struct {
 // Errors route through handleSessionErr like Capture's, so a lost session
 // detaches and announces itself the same way.
 func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
-	// Exemplars are read EXACTLY as sent: a name padded with whitespace
-	// ("/data/projects /") is a different object than the clean one, and the
-	// UI refuses it before launch too (folder.mjs). Refuse here rather than
-	// read the sibling, with the same sentence the field shows.
-	for _, ex := range []string{req.Folder, req.File} {
+	// Exemplars AND the probe are read EXACTLY as sent: a name padded with
+	// whitespace ("/data/projects /") is a different object than the clean
+	// one, and the UI refuses it before launch too (folder.mjs). Review round
+	// 2, item 4 brings the probe under the same rule: a padded probe would
+	// have the safe-read proof create and remove its folder under a name the
+	// operator did not write. Refuse here rather than act on the sibling,
+	// with the same sentence the field shows.
+	for _, ex := range []string{req.Folder, req.File, req.ProbeDir} {
 		if ex != "" && hasPaddedPathSegment(ex) {
 			return BuildResult{}, errors.New(paddedPathMessage)
 		}

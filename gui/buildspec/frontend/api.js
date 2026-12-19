@@ -644,9 +644,10 @@ function mockApi() {
     // capture path; the captureLike helper stays for buildSpec.)
     buildSpec: (req) => {
       if (!session) return Promise.reject(new Error(ERR_NO_SESSION));
-      // Mirrors build.go's exemplar guard: a name padded with whitespace is
-      // a different object than its clean form, so it is refused, not read.
-      const exemplars = [req && req.folder, req && req.file];
+      // Mirrors build.go's exemplar+probe guard: a name padded with
+      // whitespace is a different object than its clean form, so it is
+      // refused, not read (review round 2, item 4 added the probe).
+      const exemplars = [req && req.folder, req && req.file, req && req.probeDir];
       for (const v of exemplars) {
         if (v && String(v).split('/').some((seg) => /^\s|\s$/.test(seg))) {
           return Promise.reject(new Error(ERR_PADDED_PATH));

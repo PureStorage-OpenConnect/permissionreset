@@ -67,7 +67,7 @@ export function initialFlow() {
     current: 'connect', // the step on screen
     connected: false,
     target: null, // {server, export} — the connection only; folder/wholeExport are scan input (section 13.1)
-    spec: null, // {specYaml, specDigest, changed}
+    spec: null, // {specYaml, specDigest, changed, exemplar: {dir, file} | null}
     scan: null, // {report, historical} — null until a scan report exists
     scanAuthorized: false, // true only while a LIVE complete mismatches scan (or a drift Verify) authorizes an apply
     preview: null, // {previewId, report, differedAtLastScan, excludes, expiresAt} while a backend id is live
@@ -188,10 +188,20 @@ export function reduce(state, event) {
       // scan's apply authorization are.
       return clamp({ ...s, connected: false, preview: null, scanAuthorized: false });
     case 'specBuilt': {
+      // The event may carry the exemplar pair (folder/file) the bytes were
+      // READ FROM. Downstream authorization asks whether the fields still
+      // name that pair (review round 2, item 1): a spec whose examples have
+      // moved is contradicted, and a fresh read + "Use this spec" is what
+      // restamps it.
+      const exemplar =
+        ev.exemplar && typeof ev.exemplar === 'object'
+          ? { dir: String(ev.exemplar.dir || ''), file: String(ev.exemplar.file || '') }
+          : null;
       const spec = {
         specYaml: ev.specYaml === undefined ? '' : String(ev.specYaml),
         specDigest: ev.specDigest === undefined ? null : ev.specDigest,
         changed: false,
+        exemplar,
       };
       return clamp({ ...clearedDownstream(s), spec });
     }

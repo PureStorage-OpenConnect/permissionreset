@@ -18,8 +18,11 @@ import (
 //   - permission chars become the plain words of the task's table; "full
 //     control" replaces them ONLY for the exact full set;
 //   - inheritance is described in two parts — "applies to: this folder/file"
-//     (unless i) plus "also inherited by: files/subfolders" (per f/d), n =
-//     "not passed further down"; i alone says the entry has no effect;
+//     (unless i) plus, on a FOLDER, "also inherited by: files/subfolders"
+//     (per f/d) and n = "not passed further down"; on a FILE the same f/d/n
+//     flags are stated as STORED ("inheritance flags stored: …") because a
+//     file has no children to act on — propagation is directory wording;
+//     i alone says the entry has no effect;
 //   - a line that cannot be parsed never throws: it comes back
 //     {type:'unknown', raw} so the screen can show the raw text;
 //   - modeText renders "0770 (rwxrwx---)" — 0000 is a REAL mode and renders
@@ -43,7 +46,10 @@ import { parseAce, modeText, rulesSummary, inheritText } from %q;
   // An f/d entry applies HERE too AND passes down — two parts, never just
   // "files, subfolders" alone (the inheritable-ACE review).
   eq('fd words: this folder + inherited by', inheritText(a, 'folder'), ['applies to: this folder', 'also inherited by: files, subfolders']);
-  eq('fd on the file panel names the file', inheritText(a, 'file'), ['applies to: this file', 'also inherited by: files, subfolders']);
+  // A FILE has no children for f/d to act on: on the file panel the flags
+  // are stated as STORED, and no propagation is claimed (review round 2,
+  // item 9 — "also inherited by" is directory wording only).
+  eq('fd on the file panel states stored flags, not propagation', inheritText(a, 'file'), ['applies to: this file', 'inheritance flags stored: files, subfolders']);
   eq('fd is not inherited-flagged', a.inherited, false);
   // The 11-char mask is NOT the full 14-char set: words, never "full control".
   // Words follow the task's grammar order (r w a n N x D t T d c C o y).
@@ -99,6 +105,24 @@ import { parseAce, modeText, rulesSummary, inheritText } from %q;
   const ifd = parseAce('A:id:GROUP@:r');
   eq('id names subfolders only', inheritText(ifd, 'folder'), ['also inherited by: subfolders']);
   eq('i fact carried', iff.flagI, true);
+}
+
+// ---------- FILE entries: f/d/n are stored facts, never propagation ----------
+{
+  // Review round 2, item 9: a file has no children for these flags to act
+  // on. The file panel states what is STORED on the entry and claims no
+  // inheritance; the propagation wording belongs to directory entries only.
+  const fdn = parseAce('A:fdn:EVERYONE@:r');
+  eq('fdn on a file lists all three stored', inheritText(fdn, 'file'), ['applies to: this file', 'inheritance flags stored: files, subfolders, no propagation']);
+  const nOnly = parseAce('A:n:OWNER@:r');
+  eq('n alone on a file is still just stored', inheritText(nOnly, 'file'), ['applies to: this file', 'inheritance flags stored: no propagation']);
+  const dOnly = parseAce('A:d:GROUP@:r');
+  eq('d alone on a file says stored subfolders', inheritText(dOnly, 'file'), ['applies to: this file', 'inheritance flags stored: subfolders']);
+  // The same line on a FOLDER keeps the propagation wording: the file
+  // phrasing follows the object the entry sits on, not the entry itself.
+  eq('the folder wording is untouched', inheritText(fdn, 'folder'), ['applies to: this folder', 'also inherited by: files, subfolders', 'not passed further down']);
+  // No inheritance flags at all: still nothing to say (unchanged).
+  eq('a flag-free file entry adds nothing', inheritText(parseAce('A::OWNER@:r'), 'file'), ['applies to: this file']);
 }
 
 // ---------- permissions: full control is exact-set only ----------

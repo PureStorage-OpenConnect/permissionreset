@@ -178,8 +178,15 @@ const main = els.main;
 const dialog = els['dialog-host'];
 main.__parent = docRoot; dialog.__parent = docRoot;
 let failed = 0;
-const ok = (name) => console.log('ok   ' + name);
 const fail = (name) => { failed++; console.error('FAIL ' + name); };
+// ok asserts: with a condition argument it PASSES the condition or fails the
+// test (a one-argument ok() stays a label for checks already made by the
+// enclosing if/fail). The old helper ignored its condition, which silently
+// voided every two-argument check made with it.
+function ok(name, cond) {
+  if (arguments.length < 2 || cond) console.log('ok   ' + name);
+  else fail(name);
+}
 const hay = () => main._html + (dialog ? dialog._html : '');
 const has = (name, needle) => (hay().includes(needle) ? ok(name) : fail(name + ': missing ' + JSON.stringify(needle)));
 const lacks = (name, needle) => (hay().includes(needle) ? fail(name + ': present ' + JSON.stringify(needle)) : ok(name));
@@ -395,10 +402,13 @@ else fail('re-derivation failed: ' + JSON.stringify(r3));
 
 // TestFrontendExemplarEditInvalidates walks the review's downstream rule: a
 // finished scan authorizes Preview apply, and editing an EXAMPLE afterwards
-// (or re-reading) voids the scan result, the apply gate, the preview and the
-// verify. "Continue to Scan" may not carry the operator back to a Preview
-// apply earned by the old scan; a fresh read + "Use this spec" + a new scan
-// re-arms it.
+// voids the scan result, the apply gate, the preview and the verify. Review
+// round 2, item 1 adds the harder half: "Continue to Scan" must stop working
+// THE MOMENT the exemplar fields contradict the pair the accepted spec was
+// built from (disabled, with the reason), and a same-target reconnect —
+// which lands straight on Scan — must not let a fresh scan re-arm Preview
+// apply from those contradicted old bytes. A fresh read + "Use this spec" +
+// a new scan is what re-arms it.
 func TestFrontendExemplarEditInvalidates(t *testing.T) {
 	runReviewDriver(t, "exemplar_edit_invalidates.mjs", `
 await connectJourney();
@@ -417,26 +427,39 @@ has('the fresh scan offers Preview apply', '>Preview apply');
 
 click('back', { step: 'build' });
 await waitForHtml('Continue to Scan', 'Build phase 1 after the scan');
-// Edit an EXAMPLE after the scan result: the spec's provenance moved, so
-// everything downstream of it (scan result, apply gate, preview, verify) is
-// void before "Continue" is ever pressed.
+has('Continue is live while the fields still match the accepted pair', 'data-action="continue-scan">');
+
+// Edit an EXAMPLE after the scan result: the fields now name a pair the
+// accepted bytes were NOT read from. Continue must be disabled BY THAT
+// KEYSTROKE (no repaint happens on a plain phase-1 edit — the live gate has
+// to do it), with the reason on screen.
 input('f-dir', '/data/templates2');
-click('continue-scan');
-has('Scan is back on the pre-scan inputs', 'Folder to repair');
-lacks('the old scan result is gone', 'Some objects differ');
-lacks('Preview apply is not offered from the old scan', 'Preview apply');
-// (The step bar is not clickable and no armed result exists — the honest
-// check is that nothing on the screen can reach the old authorization.)
-lacks('Apply stays locked after the exemplar edit', 'Preview apply');
-has('still on the Scan inputs', 'Folder to repair');
-ok('a fresh Scan is the way back', /data-action="start-scan"[^>]*>Scan<\/button>/.test(main._html));
+has('the keystroke disabled Continue', 'data-action="continue-scan" disabled');
+lacks('no live Continue survives the edit', 'data-action="continue-scan">');
+has('the disabled Continue says why', 'The examples changed since this spec was accepted');
+
+// The same rule must hold on the Scan side: reconnect to the SAME target
+// (the flow lands there whenever a spec stands) — Scan starts with the
+// folder still filled, and its button must be locked for the contradicted
+// spec, or a fresh scan would re-open Preview apply from old bytes.
+click('back', { step: 'connect' });
+await waitForHtml('Connect to your FlashBlade', 'Back to Connect');
+click('connect');
+await waitForHtml('Folder to repair', 'reconnect lands on Scan (a spec stands)');
+has('Scan is locked for the contradicted spec', 'data-action="start-scan" disabled');
+has('the Scan screen says why', 'The examples changed since this spec was accepted');
+
+// Back on Build the contradiction is still what blocks Continue.
+click('back', { step: 'build' });
+await waitForHtml('Build the spec', 'Build again');
+has('Continue stays disabled on Build', 'data-action="continue-scan" disabled');
 
 // A fresh read + Use this spec + a new scan re-arms the gate honestly.
-click('back', { step: 'build' });
 click('build');
 await waitForHtml('Use this spec', 're-read reached phase 2');
 click('use-spec');
 await waitForHtml('Folder to repair', 'back on Scan after Use this spec');
+has('the fresh spec unlocks Scan again', 'data-action="start-scan">Scan</button>');
 const scanDone2 = new Promise((res) => m.onScanDone(res));
 click('start-scan');
 await scanDone2;
@@ -517,7 +540,10 @@ has('a listing is pending', 'data-action="browse-choose" disabled');
 focusIn(dialog, 'tree-filter');
 const stops = dialog.querySelectorAll('button:not([disabled]), input:not([disabled])');
 ok('the dialog has real tab stops', stops.length > 2);
-ok('every tab stop is a button or input (no wrapper, no title)', stops.every((p) => /^<(button|input)\\b/.test(p.rawTag)));
+// (The Go string here is RAW: this regex is written with ONE backslash. An
+// earlier copy double-escaped it, so it matched no tag at all and the old
+// condition-ignoring ok() hid the impossible check.)
+ok('every tab stop is a button or input (no wrapper, no title)', stops.every((p) => /^<(button|input)\b/.test(p.rawTag)));
 const first = stops[0];
 const last = stops[stops.length - 1];
 ok('the first real stop is the filter box', first.id === 'tree-filter');
@@ -544,6 +570,313 @@ ok('the listing response kept focus in the filter box', document.activeElement &
 if (fe.sel && fe.sel[0] === 2 && fe.sel[1] === 2) ok('the caret survived the listing response', true);
 else fail('caret after listing: ' + JSON.stringify(fe && fe.sel));
 ok('the listing response did NOT grab focus for the heading', document.activeElement.id !== 'screen-heading');
+`)
+}
+
+// TestFrontendReconnectDiscardsRead pins review round 2, item 2: a read
+// result that was never accepted is a claim about the connection it ran on.
+// A session loss drops it immediately, and the reconnect that follows must
+// find phase 1 — "Use this spec" can never freeze bytes whose safe-read
+// proof ran on the dead connection. (Phase 2 has no Back button of its own,
+// so the session-loss route is the one that puts an unaccepted read on
+// screen next to a live Connect — exactly the "session lost then connect"
+// the review names; doConnect clears the pending read for every reconnect,
+// including a server/export change made without a loss.)
+func TestFrontendReconnectDiscardsRead(t *testing.T) {
+	runReviewDriver(t, "reconnect_discards_read.mjs", `
+await connectJourney();
+input('f-dir', '/data/templates');
+input('f-file', '/data/templates/file.txt');
+click('build');
+await waitForHtml('Use this spec', 'a read landed (never accepted)');
+
+await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() });
+await waitForHtml('reconnect on the Connect screen', 'the loss lands on Connect');
+
+click('connect');
+await waitForHtml('Build the spec', 'reconnected to Build (no spec was accepted)');
+lacks('the previous connection read is gone', 'Use this spec');
+lacks('no refusal view survives the reconnect either', 'Choose different examples');
+has('phase 1 stands with the typed fields', 'Read examples');
+has('the folder example survived', 'id="f-dir" data-field="f-dir" type="text" value="/data/templates"');
+has('the probe default is still derived from it', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
+
+// A read on the NEW connection still works (the guard must not wedge the flow).
+click('build');
+await waitForHtml('Use this spec', 'fresh read on the new session');
+has('the fresh read is acceptable', 'data-action="use-spec">Use this spec');
+`)
+}
+
+// TestFrontendProbeDisplayLiveAndPaddedProbe walks review round 2's items 3
+// and 4 on the frontend: the Probe field's DISPLAYED value is the derived
+// default after EVERY folder keystroke (before any repaint — the assertion
+// runs before Read examples is even clicked, and the sent request must
+// match), an explicit override is never overwritten, and a padded probe is
+// refused in the plain padded-path words BEFORE any request leaves the app.
+func TestFrontendProbeDisplayLiveAndPaddedProbe(t *testing.T) {
+	runReviewDriver(t, "probe_live_padded.mjs", `
+await connectJourney();
+const orig = m.api.buildSpec;
+const reqs = [];
+m.api.buildSpec = (req) => { reqs.push(JSON.parse(JSON.stringify(req))); return orig(req); };
+
+const full = '/data/scratch';
+for (let i = 1; i <= full.length; i++) {
+  input('f-dir', full.slice(0, i));
+  const shown = 'id="f-probe" data-field="f-probe" type="text" value="' + full.slice(0, i) + '"';
+  if (!main._html.includes(shown)) {
+    fail('the Probe field lagged the folder at keystroke ' + i + ' (no repaint has happened): ' + shown);
+    break;
+  }
+}
+ok('the Probe field tracked the folder example keystroke by keystroke');
+input('f-file', '/data/scratch/x.txt');
+has('what is displayed equals what Read examples will send', 'id="f-probe" data-field="f-probe" type="text" value="/data/scratch"');
+
+click('build');
+await waitForHtml('Use this spec', 'the first read lands');
+if (reqs[0] && reqs[0].folder === full && reqs[0].probeDir === full) ok('the display was honest: the sent probe matched it');
+else fail('first request: ' + JSON.stringify(reqs[0]));
+
+// An explicit override is the operator's value: folder typing must not
+// overwrite it, live or rendered.
+click('reset-examples');
+input('f-probe', '/data/templates');
+click('build');
+await waitForHtml('Use this spec', 'the override read lands');
+click('reset-examples');
+has('the override is what the field shows', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
+input('f-dir', '/data/scratchY');
+has('folder typing does not overwrite the override', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
+
+// Clearing the override puts the live derivation back on the NEW folder.
+input('f-probe', '');
+input('f-dir', '/data/scratchY');
+has('a cleared override re-derives live', 'id="f-probe" data-field="f-probe" type="text" value="/data/scratchY"');
+
+// Review round 2, item 4: a padded PROBE gets the same refusal as a padded
+// exemplar, before any request leaves the app.
+input('f-probe', '/data/scratchY ');
+click('build');
+has('the padded probe is refused in the plain padded words', 'A folder name has a space at its start or end. Remove it so the right folder is scanned.');
+if (reqs.length === 2) ok('no request was dialed for a padded probe');
+else fail('the padded probe dialed a request: ' + JSON.stringify(reqs.map((r) => r.probeDir)));
+click('dismiss-error');
+has('back on Build after the refusal', 'Read examples');
+input('f-probe', '/data/scratch');
+click('build');
+await waitForHtml('Use this spec', 'the corrected probe read proceeds');
+const last = reqs[reqs.length - 1];
+if (reqs.length === 3 && last.folder === '/data/scratchY' && last.probeDir === '/data/scratch') ok('Read examples sends exactly what the field shows');
+else fail('final request: ' + JSON.stringify(last));
+m.api.buildSpec = orig;
+`)
+}
+
+// TestFrontendTreeProbeTarget pins review round 2, item 5: the full-tree
+// browser takes the Probe folder as its target when that field was the
+// last-focused field on the Build screen, and every open NAMES the field
+// Choose will write. The probe field is not on the Scan screen, so there
+// the remembered focus must fall back to Folder to repair.
+func TestFrontendTreeProbeTarget(t *testing.T) {
+	runReviewDriver(t, "tree_probe_target.mjs", `
+await connectJourney();
+const orig = m.api.buildSpec;
+const reqs = [];
+m.api.buildSpec = (req) => { reqs.push(JSON.parse(JSON.stringify(req))); return orig(req); };
+input('f-dir', '/data/templates');
+input('f-file', '/data/templates/file.txt');
+
+// The File field focused last: the dialog names it.
+focusIn(main, 'f-file');
+click('browse-tree');
+has('the dialog names its file target', 'Choosing a file for: File example');
+click('browse-close');
+
+// The Probe field (behind Details) is a valid target on Build.
+focusIn(main, 'f-probe');
+click('browse-tree');
+has('the dialog names the probe as its destination', 'Choosing a folder for: Probe folder');
+await waitForHtml('data-action="tree-select" data-isdir="1" data-path="/data/projects"', 'the probe tree lists the export');
+click('tree-select', { path: '/data/scratch', isdir: '1' });
+await waitForHtml('data-action="browse-choose">Choose this folder', 'Choose arms once the picked folder listed (empty counts as listed)');
+click('browse-choose');
+await waitForHtml('id="f-probe" data-field="f-probe" type="text" value="/data/scratch"', 'Choose fills the PROBE field');
+has('the folder example is untouched by the probe pick', 'id="f-dir" data-field="f-dir" type="text" value="/data/templates"');
+
+// And what it filled is what Read examples sends.
+click('build');
+await waitForHtml('Use this spec', 'the read with the browsed probe lands');
+const last = reqs[reqs.length - 1];
+if (last && last.probeDir === '/data/scratch' && last.folder === '/data/templates') ok('the request carries the browsed probe');
+else fail('probe request: ' + JSON.stringify(last));
+
+// The probe field is not on the Scan screen: its remembered focus must not
+// be a Choose target there.
+click('use-spec');
+await waitForHtml('Folder to repair', 'on the Scan screen');
+focusIn(main, 'f-probe');
+click('browse-tree');
+has('Scan names its own field, never the hidden probe', 'Choosing a folder for: Folder to repair');
+m.api.buildSpec = orig;
+`)
+}
+
+// TestFrontendApplyScopeAfterEditFolder walks review round 2, item 6 end to
+// end: after Apply+Verify on folder A, "Edit folder" re-points the scan at
+// B. From that point every Apply screen labels B — the preview screen that
+// replaces the old write's result screen ("Preview apply again" must show a
+// PREVIEW, not A's finished-apply screen), and especially the Preview screen
+// that opens with an EXPIRED id, where the old code fell through to
+// S.applyLast and named the folder of the PREVIOUS run. applyLast belongs to
+// the running/finished Apply screens only.
+func TestFrontendApplyScopeAfterEditFolder(t *testing.T) {
+	runReviewDriver(t, "apply_scope_edit_folder.mjs", `
+await connectJourney();
+input('f-dir', '/data/templates');
+input('f-file', '/data/templates/file.txt');
+click('build');
+await waitForHtml('Use this spec', 'read landed');
+click('use-spec');
+await waitForHtml('Folder to repair', 'on Scan');
+input('f-folder', '/data/projects');
+let scanDone = new Promise((res) => m.onScanDone(res));
+click('start-scan'); await scanDone;
+await waitForHtml('Some objects differ', 'scan A done');
+click('to-step', { step: 'apply' });
+await waitForHtml('Continue to confirm', 'preview A armed');
+click('enter-confirm');
+change('ack-recovery', true);
+change('ack-canary', true);
+const applyDoneA = new Promise((res) => m.onApplyDone(res));
+click('apply-now'); await applyDoneA;
+await waitForHtml('data-action="to-step" data-step="verify"', 'apply A finished');
+click('to-step', { step: 'verify' });
+await waitForHtml('Verify the repair', 'Verify ready');
+const verifyDone = new Promise((res) => m.onScanDone(res));
+click('start-verify'); await verifyDone;
+await waitForHtml('Preview apply again', 'verify drift offers a new preview');
+
+// A fresh preview replaces the finished write's screen.
+click('preview-again');
+await waitForHtml('Preview the apply', 'the new preview shows its own screen, not the old apply result');
+
+// Edit folder to B, scan it, enter Apply: the scope on screen is B. Then
+// let the minted id age out (Date.now jumps past the deadline) — the
+// expired-id Preview screen is where the old frozen-apply scope leaked.
+click('back', { step: 'scan' });
+await waitForHtml('Some objects differ', 'back on the scan result');
+click('edit-folder');
+input('f-folder', '/data/ediscovery');
+scanDone = new Promise((res) => m.onScanDone(res));
+click('start-scan'); await scanDone;
+await waitForHtml('Some objects differ', 'scan B done');
+click('to-step', { step: 'apply' });
+await waitForHtml('Continue to confirm', 'preview B armed');
+const realNow = Date.now;
+Date.now = () => realNow() + 16 * 60 * 60 * 1000;
+click('enter-confirm');
+await waitForHtml('This preview expired', 'the expired preview routes back to the Preview screen');
+Date.now = realNow;
+has('the Preview screen names the NEW folder', '<dt class="target__label">Folder</dt><dd class="target__value"><code>/data/ediscovery</code></dd>');
+lacks('the Preview screen never names the previous run folder', '<dt class="target__label">Folder</dt><dd class="target__value"><code>/data/projects</code></dd>');
+`)
+}
+
+// TestFrontendEditFolderBackRetarget pins review round 2, item 7: from a
+// finished Verify, "Edit folder" opens the pre-scan inputs and Back exits to
+// the Verify result. Typing a new path invalidates that result — and the
+// Back button must retarget ON THAT KEYSTROKE, so the next click (the first
+// one after the edit) leaves for good instead of dying against a step that
+// is no longer enterable.
+func TestFrontendEditFolderBackRetarget(t *testing.T) {
+	runReviewDriver(t, "edit_folder_back_retarget.mjs", `
+await connectJourney();
+input('f-dir', '/data/templates');
+input('f-file', '/data/templates/file.txt');
+click('build');
+await waitForHtml('Use this spec', 'read landed');
+click('use-spec');
+await waitForHtml('Folder to repair', 'on Scan');
+input('f-folder', '/data/projects');
+const scanDone = new Promise((res) => m.onScanDone(res));
+click('start-scan'); await scanDone;
+await waitForHtml('Some objects differ', 'scan done');
+click('to-step', { step: 'apply' });
+await waitForHtml('Continue to confirm', 'preview armed');
+click('enter-confirm');
+change('ack-recovery', true);
+change('ack-canary', true);
+const applyDone = new Promise((res) => m.onApplyDone(res));
+click('apply-now'); await applyDone;
+await waitForHtml('data-action="to-step" data-step="verify"', 'apply finished');
+click('to-step', { step: 'verify' });
+const verifyDone = new Promise((res) => m.onScanDone(res));
+click('start-verify'); await verifyDone;
+await waitForHtml('data-action="edit-folder"', 'Verify finished; Edit folder offered');
+
+click('edit-folder');
+has('Back leads to Verify while that result stands', 'data-action="back" data-step="verify"');
+
+input('f-folder', '/data/ediscovery');
+has('the folder keystroke re-targeted Back to Build', 'data-action="back" data-step="build"');
+lacks('the dead Verify is not a Back target anymore', 'data-action="back" data-step="verify"');
+click('back', { step: 'build' });
+await waitForHtml('Build the spec', 'the FIRST Back click after the edit lands on Build');
+`)
+}
+
+// TestFrontendTreeFocusKeys pins review round 2, item 8: the tree dialog's
+// rows, twists and breadcrumbs carry stable focus keys, and expanding a
+// folder, selecting a row or navigating keeps keyboard focus on the SAME
+// control across the dialog's re-renders — through the loading render AND
+// the completion render — instead of dropping to the dialog wrapper.
+func TestFrontendTreeFocusKeys(t *testing.T) {
+	runReviewDriver(t, "tree_focus_keys.mjs", `
+await connectJourney();
+input('f-dir', '/data/templates');
+input('f-file', '/data/templates/file.txt');
+focusIn(main, 'f-dir');
+click('browse-tree');
+await waitForHtml('data-action="tree-select" data-isdir="1" data-path="/data/projects"', 'the export root listed');
+
+// Stable focus keys on every interactive tree control.
+has('breadcrumb focus key', 'id="crumb-%2Fdata"');
+has('twist focus key', 'id="twist-%2Fdata%2Fprojects"');
+has('row focus key', 'id="row-%2Fdata%2Fprojects"');
+
+// Expand /data/projects with the twist focused: focus stays on the twist
+// through the loading render and the child-listing render.
+const tw = findControl(dialog, 'tree-toggle', { path: '/data/projects' });
+fire(tw, { type: 'focusin' });
+tw.focus();
+click('tree-toggle', { path: '/data/projects' });
+if (document.activeElement && document.activeElement.id === 'twist-%2Fdata%2Fprojects') ok('the expand click kept focus on the twist through the loading render');
+else fail('focus after expand (loading): ' + JSON.stringify(document.activeElement && document.activeElement.id));
+await waitForHtml('data-path="/data/projects/alpha"', 'the child listing landed');
+await sleep(30);
+if (document.activeElement && document.activeElement.id === 'twist-%2Fdata%2Fprojects') ok('the child listing kept focus on the same twist');
+else fail('focus after expand (completion): ' + JSON.stringify(document.activeElement && document.activeElement.id));
+
+// Selecting a row re-renders it (selection mark + expansion); focus stays.
+const row = findControl(dialog, 'tree-select', { path: '/data/ediscovery', isdir: '1' });
+fire(row, { type: 'focusin' });
+row.focus();
+click('tree-select', { path: '/data/ediscovery', isdir: '1' });
+if (document.activeElement && document.activeElement.id === 'row-%2Fdata%2Fediscovery') ok('selecting a row kept focus on the row control');
+else fail('focus after row select: ' + JSON.stringify(document.activeElement && document.activeElement.id));
+
+// A breadcrumb click rebuilds the crumb trail; focus stays on the crumb.
+const cr = findControl(dialog, 'tree-crumb', { path: '/data' });
+fire(cr, { type: 'focusin' });
+cr.focus();
+click('tree-crumb', { path: '/data' });
+if (document.activeElement && document.activeElement.id === 'crumb-%2Fdata') ok('the breadcrumb click kept focus on the crumb');
+else fail('focus after crumb click: ' + JSON.stringify(document.activeElement && document.activeElement.id));
+await sleep(260); // a late listing response must not steal it either
+if (document.activeElement && document.activeElement.id === 'crumb-%2Fdata') ok('a late listing kept focus on the crumb too');
+else fail('focus after late listing: ' + JSON.stringify(document.activeElement && document.activeElement.id));
 `)
 }
 
@@ -632,15 +965,25 @@ func TestBuildSpecRefusesPaddedExemplar(t *testing.T) {
 	if _, err := a.BuildSpec(BuildRequest{Folder: "/data/projects", File: "/data/projects/f ", ProbeDir: "/p"}); err == nil || err.Error() != want {
 		t.Errorf("padded file exemplar: err = %v, want the padded-name refusal", err)
 	}
-	if fake.gotDir != "" || fake.gotFile != "" {
-		t.Errorf("Capture must not run for a padded exemplar: gotDir=%q gotFile=%q", fake.gotDir, fake.gotFile)
+	// Review round 2, item 4: the PROBE is refused under the same rule — the
+	// safe-read proof must never create and remove its folder under a padded
+	// name the operator did not write.
+	if _, err := a.BuildSpec(BuildRequest{Folder: "/data/projects", File: "/data/projects/f", ProbeDir: "/data/scratch /"}); err == nil || err.Error() != want {
+		t.Errorf("padded probe (trailing, before slash): err = %v, want the padded-name refusal", err)
 	}
-	// A clean pair still reaches the session (the refusal is narrow).
-	if _, err := a.BuildSpec(BuildRequest{Folder: "/data/my projects", File: "/data/my projects/f", ProbeDir: "/p"}); err != nil {
+	if _, err := a.BuildSpec(BuildRequest{Folder: "/data/projects", File: "/data/projects/f", ProbeDir: " /p"}); err == nil || err.Error() != want {
+		t.Errorf("padded probe (leading space): err = %v, want the padded-name refusal", err)
+	}
+	if fake.gotDir != "" || fake.gotFile != "" {
+		t.Errorf("Capture must not run for a padded exemplar or probe: gotDir=%q gotFile=%q", fake.gotDir, fake.gotFile)
+	}
+	// Clean paths still reach the session (the refusal is narrow) — including
+	// a probe whose name merely contains an interior space.
+	if _, err := a.BuildSpec(BuildRequest{Folder: "/data/my projects", File: "/data/my projects/f", ProbeDir: "/data/my probe"}); err != nil {
 		t.Errorf("clean exemplars: err = %v, want nil", err)
 	}
-	if fake.gotDir != "/data/my projects" {
-		t.Errorf("clean exemplars must arrive byte-exact: gotDir = %q", fake.gotDir)
+	if fake.gotDir != "/data/my projects" || fake.gotOpts.ProbeDir != "/data/my probe" {
+		t.Errorf("clean paths must arrive byte-exact: gotDir = %q, probe = %q", fake.gotDir, fake.gotOpts.ProbeDir)
 	}
 }
 

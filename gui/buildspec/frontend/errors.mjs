@@ -132,6 +132,15 @@ const RULES = [
     sentence: 'Repairing the whole export needs its own confirmation.',
     action: 'Tick the whole-export confirmation to continue, or choose a folder inside the export.',
   },
+  // app.js launch guard (review round 2, item 1): the exemplar fields moved
+  // off the pair the accepted spec was read from; a scan launched on those
+  // bytes could re-arm the apply gate from an old spec read.
+  {
+    name: 'spec-exemplars-stale',
+    test: /examples changed since this spec was accepted/,
+    sentence: 'The examples changed since this spec was accepted.',
+    action: 'Read the examples again on the Build spec screen and use that result.',
+  },
   // scan.go/build.go paddedPathMessage == folder.mjs PADDED_PATH_MESSAGE:
   // a name with a space at its start or end is refused, never trimmed.
   {
