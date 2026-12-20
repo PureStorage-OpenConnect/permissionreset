@@ -28,13 +28,18 @@ import (
 //   - modeText renders "0770 (rwxrwx---)" — 0000 is a REAL mode and renders
 //     in full; only undefined/null (missing data) renders nothing;
 //   - rulesSummary is the two "The spec will apply" sentences with entry
-//     counts, plus the two "what this view cannot show" notes.
+//     counts, plus the single remaining "what this view cannot show" note
+//     (the owner-id disclaimer left when the panels started reading ids);
+//   - ownerText words one exemplar's owner/group id read in its three
+//     per-field states — numeric id, "a name, not a numeric id", and "not
+//     available" — and refuses to render any value that is not a non-negative
+//     safe integer, so the -1 sentinel never reaches the screen as an id.
 //
 // Skips (like the other frontend tests) when node is absent.
 func TestFrontendAclView(t *testing.T) {
 	url := frontendModuleURL(t, "aclview.mjs")
 	driver := fmt.Sprintf(nodeHarness+`
-import { parseAce, modeText, rulesSummary, inheritText } from %q;
+import { parseAce, modeText, rulesSummary, inheritText, ownerText } from %q;
 
 // ---------- types and principals ----------
 {
@@ -184,14 +189,73 @@ import { parseAce, modeText, rulesSummary, inheritText } from %q;
     'Every folder under the folder to repair gets the folder permissions (3 entries).',
     'Every file gets the file permissions (1 entries).',
   ]);
-  eq('notes are the two stated facts', rs.notes, [
-    'Owner and group ids are not read by this tool; the Owner and Group entries are shown.',
+  // The ids disclaimer is GONE now that the panels read owner ids per
+  // exemplar; only the SMB-only-state note remains. Pinning the exact array
+  // so a reintroduced disclaimer fails.
+  eq('notes: only the SMB-only-state fact remains', rs.notes, [
     'SMB-only state (protected, auto-inherit) is not visible over NFS; inherited flags are shown per entry.',
   ]);
+  ok('no ids-not-read disclaimer anywhere', !rs.notes.some((n) => /ids are not read/i.test(n)));
   eq('missing arrays count zero', rulesSummary(undefined, null).lines, [
     'Every folder under the folder to repair gets the folder permissions (0 entries).',
     'Every file gets the file permissions (0 entries).',
   ]);
+}
+
+// ---------- ownerText ----------
+{
+  // Numeric ids, both fields ok.
+  eq('numeric both', ownerText({ uid: 1000, gid: 100, uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: 1000',
+    group: 'Group id: 100',
+  });
+  // Root's id 0 is REAL, never missing.
+  eq('id 0 is a real numeric id', ownerText({ uid: 0, gid: 0, uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: 0',
+    group: 'Group id: 0',
+  });
+  // The name state: the server answered with a name for that field. The -1
+  // sentinel it rides in on is never displayed as an id.
+  eq('name state words the field', ownerText({ uid: -1, gid: 100, uidState: 'name', gidState: 'ok' }), {
+    owner: 'Owner: a name, not a numeric id',
+    group: 'Group id: 100',
+  });
+  eq('both name', ownerText({ uid: -1, gid: -1, uidState: 'name', gidState: 'name' }), {
+    owner: 'Owner: a name, not a numeric id',
+    group: 'Group: a name, not a numeric id',
+  });
+  // Unavailable, and every state the read did not actually produce: a
+  // missing object, a missing state word, an unknown word. Never a number.
+  eq('unavailable state', ownerText({ uid: 1000, gid: 100, uidState: 'unavailable', gidState: 'unavailable' }), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  eq('missing owner object', ownerText(undefined), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  eq('null owner object', ownerText(null), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  eq('unknown state word', ownerText({ uid: 7, gid: 7, uidState: 'ok maybe', gidState: '' }), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  // Number-safe: an "ok" field whose value is not a safe integer shows no
+  // id — the screen never renders a rounded or non-numeric claim.
+  eq('non-numeric uid under ok shows nothing', ownerText({ uid: '1000<script>', gid: NaN, uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  eq('unsafe-precision id under ok is refused', ownerText({ uid: 2 ** 53, gid: 100, uidState: 'ok', gidState: 'ok' }).owner, 'Owner id: not available');
+  eq('negative id under ok is refused (sentinel never leaks)', ownerText({ uid: -1, gid: 1, uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: not available',
+    group: 'Group id: 1',
+  });
+  // A -1 shown as a name is NOT treated as an id even if the caller's uid
+  // field says something else alongside it.
+  ok('no raw server string can appear', !JSON.stringify(ownerText({ uid: 'alice@x', uidState: 'ok', gidState: 'x' })).includes('alice@x'));
 }
 
 ok('every string check passed', true);

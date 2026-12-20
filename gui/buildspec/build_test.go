@@ -134,6 +134,83 @@ func TestBuildSpecCarriesModes(t *testing.T) {
 	}
 }
 
+// TestBuildSpecCarriesOwners pins the owner pass-through: BuildSpec's result
+// carries each exemplar's owner ids and per-field states from the capture,
+// and they reach the frontend as dirOwner/fileOwner objects with
+// uid/gid/uidState/gidState. It also pins the normalization: a state the
+// engine did not label "ok" or "name" (a Result that never attempted the
+// read leaves the zero value) ships as "unavailable", and ids are carried
+// ONLY for "ok" fields so a name or a failed read can never display a number.
+func TestBuildSpecCarriesOwners(t *testing.T) {
+	fake := &fakeSess{captureRes: plainResult()}
+	fake.captureRes.DirOwner = speccapture.OwnerInfo{Uid: 1000, Gid: 100, UidState: "ok", GidState: "ok"}
+	// The file exemplar's owner is a server-side name; its group is numeric.
+	fake.captureRes.FileOwner = speccapture.OwnerInfo{Gid: 101, UidState: "name", GidState: "ok"}
+	a := newTestApp(&fakeRuntime{})
+	a.sess = fake
+
+	res, err := a.BuildSpec(BuildRequest{Folder: "/d", File: "/f", ProbeDir: "/p"})
+	if err != nil {
+		t.Fatalf("BuildSpec: %v", err)
+	}
+	if res.DirOwner.Uid != 1000 || res.DirOwner.Gid != 100 ||
+		res.DirOwner.UidState != "ok" || res.DirOwner.GidState != "ok" {
+		t.Errorf("DirOwner = %+v, want 1000/100 both ok", res.DirOwner)
+	}
+	if res.FileOwner.UidState != "name" {
+		t.Errorf("FileOwner.UidState = %q, want name", res.FileOwner.UidState)
+	}
+	if res.FileOwner.Uid != 0 {
+		t.Errorf("FileOwner.Uid = %d, want 0: a name field carries no id", res.FileOwner.Uid)
+	}
+	if res.FileOwner.Gid != 101 || res.FileOwner.GidState != "ok" {
+		t.Errorf("FileOwner group = %d/%q, want 101/ok", res.FileOwner.Gid, res.FileOwner.GidState)
+	}
+
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		DirOwner struct {
+			Uid      int64  `json:"uid"`
+			Gid      int64  `json:"gid"`
+			UidState string `json:"uidState"`
+			GidState string `json:"gidState"`
+		} `json:"dirOwner"`
+		FileOwner struct {
+			Uid      int64  `json:"uid"`
+			Gid      int64  `json:"gid"`
+			UidState string `json:"uidState"`
+			GidState string `json:"gidState"`
+		} `json:"fileOwner"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.DirOwner.Uid != 1000 || got.DirOwner.UidState != "ok" || got.DirOwner.GidState != "ok" {
+		t.Errorf("JSON dirOwner = %+v, want uid 1000 states ok: %s", got.DirOwner, raw)
+	}
+	if got.FileOwner.UidState != "name" || got.FileOwner.Gid != 101 || got.FileOwner.GidState != "ok" {
+		t.Errorf("JSON fileOwner = %+v, want name uid + 101 ok group: %s", got.FileOwner, raw)
+	}
+
+	// Normalization: a Result whose owner read never ran (zero OwnerInfo)
+	// ships every field as "unavailable", not as an empty word the frontend
+	// would have to guess about.
+	zero := toCaptureResult(&speccapture.Result{YAML: []byte("protocol: nfsv4\n")})
+	if zero.DirOwner.UidState != "unavailable" || zero.DirOwner.GidState != "unavailable" ||
+		zero.FileOwner.UidState != "unavailable" || zero.FileOwner.GidState != "unavailable" {
+		t.Errorf("zero-value owner states = %+v / %+v, want all unavailable", zero.DirOwner, zero.FileOwner)
+	}
+	// An "ok" state keeps its id; a "name" state drops even a bogus number
+	// (never invent an id, never display the -1 sentinel).
+	dropped := toOwnerInfo(speccapture.OwnerInfo{Uid: -1, Gid: 5, UidState: "name", GidState: "ok"})
+	if dropped.Uid != 0 || dropped.Gid != 5 {
+		t.Errorf("dropped = %+v, want uid 0 (name field) and gid 5 kept (ok field)", dropped)
+	}
+}
+
 // TestBuildSpecRefusesAuditExemplar pins the refusal shape: the spec still
 // arrives (so Save spec for CLI works from this very result), the flow does
 // not continue, and nothing was stripped.

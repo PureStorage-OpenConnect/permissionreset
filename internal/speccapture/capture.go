@@ -109,6 +109,70 @@ func (r IdentityReport) String() string {
 	return b.String()
 }
 
+// Owner id states, as OwnerInfo names each field of an exemplar's ownership.
+// The states are per field, not per exemplar: a server that reports a NAME
+// for FATTR4_OWNER may still report a numeric id for FATTR4_OWNER_GROUP, and
+// vice versa.
+const (
+	// OwnerStateOK: the id is the numeric id the server reported.
+	OwnerStateOK = "ok"
+	// OwnerStateName: the server reported a name ("alice@domain") for this
+	// field, not a numeric id. The transport surfaces that as -1; no id is
+	// invented for it.
+	OwnerStateName = "name"
+	// OwnerStateUnavailable: the read could not be made — the reader cannot
+	// read owner at all, or its Owner returned an error.
+	OwnerStateUnavailable = "unavailable"
+)
+
+// OwnerInfo is one exemplar's numeric owner and group ids as the server
+// reported them. Uid is meaningful only when UidState is OwnerStateOK, and
+// Gid only when GidState is OwnerStateOK; in every other state the number
+// carries no claim and a caller must not show it. A field the server reports
+// as a name, and a field whose read failed or was not attempted, are distinct
+// states on purpose: "the server says this owner has no numeric id here" is
+// information; "we could not ask" is not.
+type OwnerInfo struct {
+	Uid      int64
+	Gid      int64
+	UidState string // one of the OwnerState constants
+	GidState string // one of the OwnerState constants
+}
+
+// readOwnerInfo reads one exemplar's owner ids when r can read them at all.
+// It is deliberately infallible: an Owner read failing is a display gap, not
+// a capture failure, so the result says "unavailable" and the capture keeps
+// the YAML and ACE lines it built from the ACL reads. It must be called only
+// after the read-safety proof and the exemplar ACL reads have succeeded —
+// never before (PS-02: nothing touches the exemplars ahead of the proof).
+func readOwnerInfo(r Reader, ref transport.Ref) OwnerInfo {
+	info := OwnerInfo{UidState: OwnerStateUnavailable, GidState: OwnerStateUnavailable}
+	or, ok := r.(transport.OwnerReader)
+	if !ok {
+		return info
+	}
+	uid, gid, err := or.Owner(ref)
+	if err != nil {
+		return info
+	}
+	// -1 is transport.OwnerReader's sentinel for "the server reported a name
+	// for this field" (see its doc): the read succeeded, the field has no
+	// numeric answer. It is never a numeric id, so it is never kept as one.
+	if uid == -1 {
+		info.UidState = OwnerStateName
+	} else {
+		info.Uid = uid
+		info.UidState = OwnerStateOK
+	}
+	if gid == -1 {
+		info.GidState = OwnerStateName
+	} else {
+		info.Gid = gid
+		info.GidState = OwnerStateOK
+	}
+	return info
+}
+
 // Options selects what a capture with audit ACEs emits and how the capture
 // makes reading the exemplars safe. WithDACL has no effect when neither
 // exemplar carries an audit (U) ACE: that spec is the DACL spec it has always
@@ -217,12 +281,19 @@ func proveReadSafe(r Reader, opts Options) (note string, err error) {
 
 // Result holds the output of a successful Capture call.
 type Result struct {
-	DirACEs   []string       // formatted DACL (A/D) ACE strings for the directory exemplar
-	FileACEs  []string       // formatted DACL (A/D) ACE strings for the file exemplar
-	DirSACL   []string       // formatted audit (U) ACE strings for the directory exemplar
-	FileSACL  []string       // formatted audit (U) ACE strings for the file exemplar
-	DirMode   uint32         // mode bits of the directory exemplar, from its Stat (0 when the transport reports none)
-	FileMode  uint32         // mode bits of the file exemplar, from its Stat (0 when the transport reports none)
+	DirACEs  []string // formatted DACL (A/D) ACE strings for the directory exemplar
+	FileACEs []string // formatted DACL (A/D) ACE strings for the file exemplar
+	DirSACL  []string // formatted audit (U) ACE strings for the directory exemplar
+	FileSACL []string // formatted audit (U) ACE strings for the file exemplar
+	DirMode  uint32   // mode bits of the directory exemplar, from its Stat (0 when the transport reports none)
+	FileMode uint32   // mode bits of the file exemplar, from its Stat (0 when the transport reports none)
+	// DirOwner and FileOwner carry each exemplar's numeric owner/group ids
+	// when the reader can read them (transport.OwnerReader), with per-field
+	// states for the name and unavailable cases. A reader without that
+	// capability, or a failed read, yields OwnerStateUnavailable without
+	// failing the capture; the ids never alter the YAML or the ACE lines.
+	DirOwner  OwnerInfo      // directory exemplar's owner ids, after the ACL reads
+	FileOwner OwnerInfo      // file exemplar's owner ids, after the ACL reads
 	KeepsDACL bool           // the YAML has DACL-keeping rules (sacl: without acl:)
 	Notes     []string       // operator notes for stderr, one line each, without a NOTE: prefix
 	YAML      []byte         // validated spec YAML, ready to write to a file
@@ -301,6 +372,15 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		return nil, fmt.Errorf("get ACL for file %q: %w", file.Path, err)
 	}
 
+	// Read the exemplars' owner ids after the proof and the ACL reads, never
+	// before: proveReadSafe ran above (it gates every exemplar ACL read), so
+	// this sits behind the same guarantee. Like the proof, this is display
+	// data: a reader without transport.OwnerReader, or an Owner error, marks
+	// the fields unavailable and the capture proceeds unchanged — it must
+	// never fail here and never invents an id.
+	owner := readOwnerInfo(r, dir)
+	fileOwner := readOwnerInfo(r, file)
+
 	// Format ACEs. FormatACL rejects unsupported mask bits and names the ACE index.
 	dirACEs, err := nfs4acl.FormatACL(dirRaw)
 	if err != nil {
@@ -320,6 +400,8 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	res.Identity = idReport
 	res.DirMode = dirAttr.Mode
 	res.FileMode = fileAttr.Mode
+	res.DirOwner = owner
+	res.FileOwner = fileOwner
 	res.addProofNote(proofNote)
 	return res, nil
 }

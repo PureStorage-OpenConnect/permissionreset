@@ -215,6 +215,13 @@ const MOCK_FILE_ACES = [
   'A::10010:rwaTcCoy',
   'D::EVERYONE@:waDdo',
 ];
+// Mock exemplar owner ids, shaped exactly like app.go's OwnerInfo JSON
+// ({uid,gid,uidState,gidState}). The folder is numeric on both fields; the
+// file's owner is a name on the server ('name' state — its uid is the -1
+// sentinel and is never displayed as an id) with a numeric group, so the
+// mock UI shows both panel states without a backend.
+const MOCK_DIR_OWNER = { uid: 1000, gid: 100, uidState: 'ok', gidState: 'ok' };
+const MOCK_FILE_OWNER = { uid: -1, gid: 101, uidState: 'name', gidState: 'ok' };
 
 function mockYaml() {
   const dirLines = MOCK_DIR_ACES.map((a) => `      - "${a}"`).join('\n');
@@ -670,6 +677,13 @@ function mockApi() {
           // Build spec phase-2 panels show these in plain form.
           dirMode: res.dirMode || 0o770,
           fileMode: res.fileMode || 0o660,
+          // The exemplars' owner ids as the server reported them (app.go
+          // CaptureResult DirOwner/FileOwner): the folder answers numerically
+          // for both fields, the file's owner is a name (uid -1 on the wire,
+          // state 'name') while its group is numeric — the panels show both
+          // display states side by side.
+          dirOwner: res.dirOwner || MOCK_DIR_OWNER,
+          fileOwner: res.fileOwner || MOCK_FILE_OWNER,
         }))
         .finally(() => fireBusy(''));
     },

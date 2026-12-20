@@ -827,6 +827,43 @@ func toIdentity(r speccapture.IdentityReport) Identity {
 	}
 }
 
+// OwnerInfo mirrors speccapture.OwnerInfo: one exemplar's numeric owner and
+// group ids with per-field states. Uid is a real id only when UidState is
+// "ok", and Gid only when GidState is "ok"; "name" means the server reported
+// a name instead of an id for that field, and "unavailable" means the read
+// was not possible (no OwnerReader, or a failed Owner call). The frontend
+// must never show a number whose field state is not "ok".
+type OwnerInfo struct {
+	Uid      int64  `json:"uid"`
+	Gid      int64  `json:"gid"`
+	UidState string `json:"uidState"`
+	GidState string `json:"gidState"`
+}
+
+// ownerState normalizes a speccapture state word for the wire: anything the
+// engine did not label "ok" or "name" (including the empty state of a Result
+// that never attempted the read) reaches the frontend as "unavailable", so
+// the frontend has exactly three states to render and never shows a stale
+// zero as a real id.
+func ownerState(s string) string {
+	switch s {
+	case speccapture.OwnerStateOK, speccapture.OwnerStateName:
+		return s
+	}
+	return speccapture.OwnerStateUnavailable
+}
+
+func toOwnerInfo(o speccapture.OwnerInfo) OwnerInfo {
+	out := OwnerInfo{UidState: ownerState(o.UidState), GidState: ownerState(o.GidState)}
+	if out.UidState == speccapture.OwnerStateOK {
+		out.Uid = o.Uid
+	}
+	if out.GidState == speccapture.OwnerStateOK {
+		out.Gid = o.Gid
+	}
+	return out
+}
+
 // CaptureResult mirrors speccapture.Result with camelCase JSON tags.
 type CaptureResult struct {
 	Yaml     string   `json:"yaml"`
@@ -839,6 +876,11 @@ type CaptureResult struct {
 	// "mode as read from the server" display.
 	DirMode  uint32 `json:"dirMode"`
 	FileMode uint32 `json:"fileMode"`
+	// DirOwner and FileOwner carry each exemplar's owner/group ids with the
+	// per-field states ("ok"/"name"/"unavailable"); the panels show a number
+	// only for an "ok" field.
+	DirOwner  OwnerInfo `json:"dirOwner"`
+	FileOwner OwnerInfo `json:"fileOwner"`
 	// HasSacl is true when either exemplar carried an audit (U) ACE.
 	HasSacl bool `json:"hasSacl"`
 	// KeepsDacl is true when the spec's rules are sacl:-only, so applying it
@@ -857,6 +899,8 @@ func toCaptureResult(r *speccapture.Result) CaptureResult {
 		FileSacl:  r.FileSACL,
 		DirMode:   r.DirMode,
 		FileMode:  r.FileMode,
+		DirOwner:  toOwnerInfo(r.DirOwner),
+		FileOwner: toOwnerInfo(r.FileOwner),
 		HasSacl:   r.HasSACL(),
 		KeepsDacl: r.KeepsDACL,
 		Notes:     r.Notes,

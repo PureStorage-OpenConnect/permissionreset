@@ -57,6 +57,18 @@ func (k *kernelBackend) GetACL(ref transport.Ref) ([]byte, error) {
 	return k.k.GetACL(ref)
 }
 
+// Owner exposes the kernel transport's id read (an Lstat of the path — on
+// this transport the kernel client IS the mount, so its view is the server's
+// answer) so a caller handed the backend can reach it by asserting
+// transport.OwnerReader, the way speccapture.CaptureWithOptions reads the
+// exemplars' owner ids. It is not part of the backend interface; asserting
+// is the discovery, so fakes without Owner keep compiling. transport.Kernel
+// and this file share the !windows tag, so Owner exists wherever
+// kernelBackend does.
+func (k *kernelBackend) Owner(ref transport.Ref) (int64, int64, error) {
+	return k.k.Owner(ref)
+}
+
 // ReadDirLimited lists ref's children like the kernel transport's ReadDir,
 // but stops after limit entries. The kernel transport has no readdir cursor
 // cheap enough to expose here, so this reads the full directory via

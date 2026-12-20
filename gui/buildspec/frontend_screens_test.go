@@ -219,6 +219,8 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
     dirAces: ['A:fd:OWNER@:rwaDxtTcCoy', 'A:fdg:GROUP@:rxtncy', 'A:fdInI:10010:r'],
     fileAces: ['A::OWNER@:rwaTcCoy', 'D::EVERYONE@:waDdo'],
     dirMode: 0o770, fileMode: 0o660, yaml: 'protocol: nfsv4\n',
+    dirOwner: { uid: 1000, gid: 100, uidState: 'ok', gidState: 'ok' },
+    fileOwner: { uid: -1, gid: 101, uidState: 'name', gidState: 'ok' },
   };
   const out = renderBuild({ dir: read.dir, file: read.file, probeDir: read.dir, read });
   contains('phase 2 heading is the marked permissions', out, 'These are the permissions you marked');
@@ -238,12 +240,25 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   contains('inherited entry marked', out, '(inherited)');
   contains('deny type shown', out, 'Deny');
   contains('numbered entries list', out, 'aclpanel__aces');
-  // The resulting rules and the two "cannot show" notes.
+  // The resulting rules and the remaining "cannot show" note. The ids
+  // disclaimer left when the panels began reading owner ids; pinning its
+  // absence so it cannot come back next to real ids.
   contains('spec will apply heading', out, 'The spec will apply:');
   contains('folder rule', out, 'Every folder under the folder to repair gets the folder permissions (3 entries).');
   contains('file rule', out, 'Every file gets the file permissions (2 entries).');
-  contains('owner/group id note', out, 'Owner and group ids are not read by this tool');
+  notContains('no owner/group ids-not-read note', out, 'Owner and group ids are not read');
   contains('SMB-only note', out, 'SMB-only state (protected, auto-inherit) is not visible over NFS');
+  // Owner lines: folder numeric on both fields, file owner is a server-side
+  // name while its group is numeric — the three per-field states, one panel
+  // apart. The -1 sentinel never renders as an id.
+  contains('folder owner ids numeric', out, 'Owner id: 1000   Group id: 100');
+  contains('file owner stated as a name', out, 'Owner: a name, not a numeric id');
+  contains('file group numeric beside name owner', out, 'Group id: 101');
+  // (The sentinel must not surface as an id: the only "id:" words on the
+  // panels are 1000/100/101, asserted above; this pins the two raw forms
+  // a leak would take, in owner-line context.)
+  notContains('the -1 sentinel never shows as an id', out, 'id: -1');
+  notContains('no negative id renders on an owner line', out, 'Owner id: -');
   // Phase 2 actions: Use this spec is the single primary; Choose is the ghost.
   contains('use this spec primary', out, 'btn--primary" data-action="use-spec">Use this spec');
   contains('choose different examples ghost', out, 'data-action="reset-examples">Choose different examples');
@@ -272,6 +287,24 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   contains('hostile who escaped in folder panel', hostileWho, '&lt;img src=x onerror=alert(1)&gt;');
   contains('hostile who with g flag still prefixed Group', hostileWho, 'Group &lt;img');
   eq('hostile-who screen has one primary', primaries(hostileWho), 1);
+  // Owner states with no data at all (an older read result, or a capture
+  // whose reader could not ask): every field says "not available", and no
+  // number is invented.
+  const noOwner = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::OWNER@:r'], fileAces: [], dirMode: 0o700, fileMode: 0o600, yaml: 'x' } });
+  contains('missing owner data says not available', noOwner, 'Owner id: not available   Group id: not available');
+  // A hostile owner payload: markup in the state words or the id fields can
+  // neither render (states outside ok/name are unavailable words, non-
+  // numeric ids are refused) nor escape into the DOM raw.
+  const hostileOwner = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: [], fileAces: [], yaml: 'x',
+    dirOwner: { uid: H, gid: 5, uidState: 'ok' + H, gidState: 'ok' },
+    fileOwner: { uid: 1000, gid: 2 ** 60, uidState: 'ok', gidState: 'ok' } } });
+  notContains('hostile owner state never raw', hostileOwner, H);
+  contains('hostile uid under a corrupt ok state refused', hostileOwner, 'Owner id: not available   Group id: 5');
+  contains('hostile gid word refused beside numeric uid', hostileOwner, 'Owner id: 1000   Group id: not available');
+  // Unsafe-precision numbers are refused too (2**60 exceeds 2^53 — the
+  // screen will not print a rounded claim as if the server said it).
+  contains('file uid numeric stays numeric', hostileOwner, 'Owner id: 1000');
+  notContains('unsafe-precision gid never rendered', hostileOwner, '1152921504606846976');
 }
 
 // ---------- Build refusal offers both actions (phase 2, no Use button) ----------

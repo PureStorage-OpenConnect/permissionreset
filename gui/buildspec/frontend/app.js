@@ -68,7 +68,8 @@ const S = {
   // Build spec (design 13.2) keeps the last READ RESULT here, not in the
   // flow: showing both examples' ACLs is phase 2 of the screen, and only
   // "Use this spec" commits the bytes (reduce specBuilt) and advances.
-  // read: {dir, file, dirAces, fileAces, dirMode, fileMode, yaml, daclOnly}.
+  // read: {dir, file, dirAces, fileAces, dirMode, fileMode, dirOwner,
+  // fileOwner, yaml, daclOnly}.
   // probeOverride is ONLY what the operator typed/chose for the probe folder;
   // the probe actually used and displayed is probeOverride || dir, derived at
   // every render and at capture (typing the folder char by char therefore
@@ -361,6 +362,8 @@ function buildVm() {
           fileAces: read.fileAces,
           dirMode: read.dirMode,
           fileMode: read.fileMode,
+          dirOwner: read.dirOwner,
+          fileOwner: read.fileOwner,
           yaml: read.yaml,
         }
       : null,
@@ -858,6 +861,11 @@ async function doBuild() {
       // mode (0000) and must not be conflated with "the server said nothing".
       dirMode: res && res.dirMode !== undefined && res.dirMode !== null ? res.dirMode : null,
       fileMode: res && res.fileMode !== undefined && res.fileMode !== null ? res.fileMode : null,
+      // Per-exemplar owner ids {uid,gid,uidState,gidState} as the read
+      // returned them; a missing object stays null and the panels render
+      // every field "not available" (ownerText), never a guess.
+      dirOwner: (res && res.dirOwner) || null,
+      fileOwner: (res && res.fileOwner) || null,
       yaml: (res && res.yaml) || '',
       daclOnly: !!(res && res.daclOnly),
     };

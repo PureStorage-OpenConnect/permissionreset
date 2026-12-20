@@ -42,6 +42,15 @@ func (u *userspaceBackend) ReadDirLimited(ref transport.Ref, limit int) ([]trans
 	return u.client.ReadDirLimited(ref, limit)
 }
 
+// Owner exposes the client's numeric-id read so a caller handed the backend
+// can reach it by asserting transport.OwnerReader — which is how
+// speccapture.CaptureWithOptions finds the exemplars' owner ids. The backend
+// interface itself does not name Owner: test fakes that lack it stay valid,
+// and a reader without it is a display gap, not a capture failure.
+func (u *userspaceBackend) Owner(ref transport.Ref) (int64, int64, error) {
+	return u.client.Owner(ref)
+}
+
 // ProbeTarget and SetACL let speccapture prove the audit bypass on a
 // disposable probe before it reads the exemplars (auditproof.Prober).
 func (u *userspaceBackend) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func() error, error) {

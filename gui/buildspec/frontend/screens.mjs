@@ -22,7 +22,7 @@ import { STEPS, stepStatus } from './flow.mjs';
 import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './verdicts.mjs';
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
-import { parseAce, modeText, rulesSummary, inheritText } from './aclview.mjs';
+import { parseAce, modeText, rulesSummary, inheritText, ownerText } from './aclview.mjs';
 
 // esc is the ONE escaping helper; every interpolation in this file uses it.
 export function esc(v) {
@@ -395,11 +395,13 @@ function aceItem(parsed, objectWord) {
   );
 }
 
-// acePanel is one example: its path, the mode as the server reported it, and
-// the numbered entries. Owner/group IDS are not read over NFS (design 13.2's
-// closing paragraph) — the notes under the panels say so; the panel shows the
-// Owner/Group ENTRIES instead of guessing ids.
-function acePanel(kind, path, mode, aces) {
+// acePanel is one example: its path, the mode as the server reported it, the
+// owner and group ids as the server reported them, and the numbered entries.
+// The ids come from the capture's per-exemplar owner read; ownerText words
+// each field's three states (numeric id / "a name, not a numeric id" / "not
+// available"), so a field the server did not answer numerically is stated,
+// never guessed.
+function acePanel(kind, path, mode, aces, owner) {
   const list = Array.isArray(aces) ? aces : [];
   // modeText distinguishes the two states: a REAL mode — including 0000,
   // which means "no permissions at all" — renders in full; only MISSING data
@@ -409,6 +411,12 @@ function acePanel(kind, path, mode, aces) {
   const modeLine = mt
     ? '<p class="aclpanel__mode">Mode ' + esc(mt) + ' (read from the server)</p>'
     : '<p class="aclpanel__mode">Mode not available</p>';
+  // One line for both ids, per the design's panel shape. ownerText's words
+  // are fixed strings around a validated integer; esc() still covers them
+  // like every other interpolated value.
+  const ot = ownerText(owner);
+  const ownerLine =
+    '<p class="aclpanel__owner">' + esc(ot.owner) + '   ' + esc(ot.group) + '</p>';
   const objectWord = String(kind).toUpperCase() === 'FILE' ? 'file' : 'folder';
   const items = list.length
     ? '<ol class="aclpanel__aces">' + list.map((line) => aceItem(parseAce(line), objectWord)).join('') + '</ol>'
@@ -416,16 +424,17 @@ function acePanel(kind, path, mode, aces) {
   return (
     '<div class="aclpanel">' +
     '<p class="aclpanel__head"><span class="aclpanel__kind">' + esc(kind) + '</span> <code>' + esc(path || '') + '</code></p>' +
-    modeLine + items +
+    modeLine + ownerLine + items +
     '</div>'
   );
 }
 
 function aclGridBlock(read) {
+  const r = read || {};
   return (
     '<div class="aclgrid">' +
-    acePanel('FOLDER', read.dir, read.dirMode, read.dirAces) +
-    acePanel('FILE', read.file, read.fileMode, read.fileAces) +
+    acePanel('FOLDER', r.dir, r.dirMode, r.dirAces, r.dirOwner) +
+    acePanel('FILE', r.file, r.fileMode, r.fileAces, r.fileOwner) +
     '</div>' +
     '<p class="aclgrid__note">(inherited entries are marked)</p>'
   );

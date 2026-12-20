@@ -169,9 +169,12 @@ export function modeText(mode) {
 }
 
 // rulesSummary is the "The spec will apply" block: the two result sentences
-// (entry counts from the two example ACLs) and the two notes of what this
-// view cannot show (design 13.2's closing paragraph — ids and SMB-only state
-// are not read over NFS, so the screen states that instead of guessing).
+// (entry counts from the two example ACLs) and the note of what this view
+// cannot show (design 13.2's closing paragraph — SMB-only state is not read
+// over NFS, so the screen states that instead of guessing). The owner/group
+// ids the old second note disclaimed are now read per exemplar and shown in
+// the panels (ownerText), so that note is gone; what the read cannot answer
+// per field it states in place, not as a global disclaimer.
 export function rulesSummary(dirAces, fileAces) {
   const dn = Array.isArray(dirAces) ? dirAces.length : 0;
   const fn = Array.isArray(fileAces) ? fileAces.length : 0;
@@ -181,8 +184,46 @@ export function rulesSummary(dirAces, fileAces) {
       'Every file gets the file permissions (' + fn + ' entries).',
     ],
     notes: [
-      'Owner and group ids are not read by this tool; the Owner and Group entries are shown.',
       'SMB-only state (protected, auto-inherit) is not visible over NFS; inherited flags are shown per entry.',
     ],
+  };
+}
+
+// ownerText words one exemplar's owner and group ids for its panel. The
+// input is the read's owner object {uid, gid, uidState, gidState} (the
+// server's answer, carried through CaptureResult.dirOwner / fileOwner); each
+// field has three states and the states are independent — the owner can be a
+// name while the group is a numeric id.
+//
+//   - 'ok': the number is the server's numeric id — "Owner id: 1000". The
+//     value goes through Number and must be a safe integer to print at all;
+//     a non-numeric or unsafe value degrades to "not available" rather than
+//     showing a rounded or invented id;
+//   - 'name': the server answered with a name, not a numeric id, for that
+//     field — stated as such, and no number is shown (the transport's -1
+//     sentinel is never printed as an id);
+//   - 'unavailable' — and any unrecognized or missing state, including a
+//     missing owner object: the read could not be made. "not available",
+//     never a guess.
+//
+// Returns {owner, group} as plain text. Fixed words everywhere: the only
+// dynamic part is a validated integer, so nothing server-shaped reaches the
+// screen raw; screens still esc()s the result like every other value.
+export function ownerText(owner) {
+  const o = owner && typeof owner === 'object' ? owner : {};
+  const field = (value, state, word) => {
+    if (state === 'name') return word + ': a name, not a numeric id';
+    if (state !== 'ok') return word + ' id: not available';
+    const n = Number(value);
+    // A real id is a non-negative safe integer. The -1 sentinel means "name"
+    // and the Go side only pairs it with state 'name' — if a mismatched
+    // payload still arrives, refuse the number rather than print the
+    // sentinel (or anything else negative, which no server means as an id).
+    if (!Number.isSafeInteger(n) || n < 0) return word + ' id: not available';
+    return word + ' id: ' + String(n);
+  };
+  return {
+    owner: field(o.uid, o.uidState, 'Owner'),
+    group: field(o.gid, o.gidState, 'Group'),
   };
 }
