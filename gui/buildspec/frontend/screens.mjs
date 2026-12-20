@@ -397,10 +397,11 @@ function aceItem(parsed, objectWord) {
 
 // acePanel is one example: its path, the mode as the server reported it, the
 // owner and group ids as the server reported them, and the numbered entries.
-// The ids come from the capture's per-exemplar owner read; ownerText words
-// each field's three states (numeric id / "a name, not a numeric id" / "not
-// available"), so a field the server did not answer numerically is stated,
-// never guessed.
+// The ids come from the capture's per-exemplar owner read, which the engine
+// runs only on a proven capture (decimal strings — see aclview.ownerText);
+// ownerText words each field's three states (numeric id / "a name, not a
+// numeric id" / "not available"), so a field the server did not answer
+// numerically is stated, never guessed.
 function acePanel(kind, path, mode, aces, owner) {
   const list = Array.isArray(aces) ? aces : [];
   // modeText distinguishes the two states: a REAL mode — including 0000,
@@ -412,8 +413,8 @@ function acePanel(kind, path, mode, aces, owner) {
     ? '<p class="aclpanel__mode">Mode ' + esc(mt) + ' (read from the server)</p>'
     : '<p class="aclpanel__mode">Mode not available</p>';
   // One line for both ids, per the design's panel shape. ownerText's words
-  // are fixed strings around a validated integer; esc() still covers them
-  // like every other interpolated value.
+  // are fixed strings around a validated digit string; esc() still covers
+  // them like every other interpolated value.
   const ot = ownerText(owner);
   const ownerLine =
     '<p class="aclpanel__owner">' + esc(ot.owner) + '   ' + esc(ot.group) + '</p>';

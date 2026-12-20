@@ -690,11 +690,16 @@ each. "Use this spec" freezes the bytes and moves to Scan; "Choose different exa
 back. Audit entries stay refused exactly as before (section 8, example 7): the refusal
 appears here, with Save spec for CLI. Reads only; nothing writes to either example.
 
-What the screen cannot show, and says so instead of guessing: the NFS view carries no owner or
-group id for these examples (the transport reports mode, not ids), so the screen shows the
-Owner/Group *entries* and the mode, and states that owner and group ids are not read. The SMB
-"protected" and "auto-inherit" bits are not carried over NFS; the screen shows each entry's
-inherited flag and a one-line note that SMB-only state is not visible here.
+What the screen shows for ownership, and what it says when it cannot: the owner and group ids
+are read per example through the userspace transport's Owner call, after the safe-read proof and
+the ACL reads, and shown per field as a number, as "a name, not a numeric id", or as "not
+available". "Not available" is honest about which gap it is: the kernel transport (its id read is
+a local Lstat of the client's mapped view, never presented as server ids), an unproven read (no
+Owner call runs at all), a changed object (the capture's ACL re-read after the Owner call
+disagrees with the first read), or a read failure. The ids cross to the screen as decimal strings,
+so a large server id keeps every digit. The SMB "protected" and "auto-inherit" bits are not
+carried over NFS; the screen shows each entry's inherited flag and a one-line note that SMB-only
+state is not visible here.
 
 **13.3 Restored as optional, behind Details.** Tree browser (tree, filter box, breadcrumb;
 fills the focused path field); transport (shown fixed to userspace with the reason: the kernel

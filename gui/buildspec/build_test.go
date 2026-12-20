@@ -134,13 +134,20 @@ func TestBuildSpecCarriesModes(t *testing.T) {
 	}
 }
 
-// TestBuildSpecCarriesOwners pins the owner pass-through: BuildSpec's result
-// carries each exemplar's owner ids and per-field states from the capture,
-// and they reach the frontend as dirOwner/fileOwner objects with
-// uid/gid/uidState/gidState. It also pins the normalization: a state the
-// engine did not label "ok" or "name" (a Result that never attempted the
-// read leaves the zero value) ships as "unavailable", and ids are carried
-// ONLY for "ok" fields so a name or a failed read can never display a number.
+// TestBuildSpecCarriesOwners pins the owner pass-through end to end. The Go
+// result carries each exemplar's owner ids and per-field states, and the
+// BuildResult JSON is decoded into map[string]any — a decode with NO struct
+// tags and therefore no case-insensitive key folding — so the wire shape is
+// pinned by exact key name (dirOwner, fileOwner; uid, gid, uidState,
+// gidState) and every value, for BOTH exemplars including the gids. Ids are
+// decimal strings ("" for any non-"ok" field): a float64 JSON number cannot
+// hold an int64 id, and a value that arrives as a number decodes to float64
+// here, so it fails the string comparison below.
+//
+// It also pins the normalization: a state the engine did not label "ok" or
+// "name" (a Result that never attempted the read leaves the zero value)
+// ships as "unavailable", and ids are carried ONLY for "ok" fields so a name
+// or a failed read can never display a number.
 func TestBuildSpecCarriesOwners(t *testing.T) {
 	fake := &fakeSess{captureRes: plainResult()}
 	fake.captureRes.DirOwner = speccapture.OwnerInfo{Uid: 1000, Gid: 100, UidState: "ok", GidState: "ok"}
@@ -153,61 +160,130 @@ func TestBuildSpecCarriesOwners(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildSpec: %v", err)
 	}
-	if res.DirOwner.Uid != 1000 || res.DirOwner.Gid != 100 ||
+	if res.DirOwner.Uid != "1000" || res.DirOwner.Gid != "100" ||
 		res.DirOwner.UidState != "ok" || res.DirOwner.GidState != "ok" {
-		t.Errorf("DirOwner = %+v, want 1000/100 both ok", res.DirOwner)
+		t.Errorf("DirOwner = %+v, want \"1000\"/\"100\" both ok", res.DirOwner)
 	}
 	if res.FileOwner.UidState != "name" {
 		t.Errorf("FileOwner.UidState = %q, want name", res.FileOwner.UidState)
 	}
-	if res.FileOwner.Uid != 0 {
-		t.Errorf("FileOwner.Uid = %d, want 0: a name field carries no id", res.FileOwner.Uid)
+	if res.FileOwner.Uid != "" {
+		t.Errorf("FileOwner.Uid = %q, want \"\": a name field carries no id", res.FileOwner.Uid)
 	}
-	if res.FileOwner.Gid != 101 || res.FileOwner.GidState != "ok" {
-		t.Errorf("FileOwner group = %d/%q, want 101/ok", res.FileOwner.Gid, res.FileOwner.GidState)
+	if res.FileOwner.Gid != "101" || res.FileOwner.GidState != "ok" {
+		t.Errorf("FileOwner group = %q/%q, want \"101\"/ok", res.FileOwner.Gid, res.FileOwner.GidState)
 	}
 
 	raw, err := json.Marshal(res)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got struct {
-		DirOwner struct {
-			Uid      int64  `json:"uid"`
-			Gid      int64  `json:"gid"`
-			UidState string `json:"uidState"`
-			GidState string `json:"gidState"`
-		} `json:"dirOwner"`
-		FileOwner struct {
-			Uid      int64  `json:"uid"`
-			Gid      int64  `json:"gid"`
-			UidState string `json:"uidState"`
-			GidState string `json:"gidState"`
-		} `json:"fileOwner"`
-	}
-	if err := json.Unmarshal(raw, &got); err != nil {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if got.DirOwner.Uid != 1000 || got.DirOwner.UidState != "ok" || got.DirOwner.GidState != "ok" {
-		t.Errorf("JSON dirOwner = %+v, want uid 1000 states ok: %s", got.DirOwner, raw)
+	for _, ex := range []struct {
+		key  string
+		want map[string]any
+	}{
+		{"dirOwner", map[string]any{"uid": "1000", "gid": "100", "uidState": "ok", "gidState": "ok"}},
+		{"fileOwner", map[string]any{"uid": "", "gid": "101", "uidState": "name", "gidState": "ok"}},
+	} {
+		obj, ok := doc[ex.key].(map[string]any)
+		if !ok {
+			t.Fatalf("BuildResult JSON key %q missing or not an object: %s", ex.key, raw)
+		}
+		for k, want := range ex.want {
+			got, present := obj[k]
+			if !present {
+				t.Errorf("%s has no exact key %q (wire: %s)", ex.key, k, raw)
+				continue
+			}
+			if got != want {
+				t.Errorf("%s.%s = %#v (%T), want %#v", ex.key, k, got, got, want)
+			}
+		}
+		// Exact names only: a re-tagged or folded key must not pass.
+		for _, bad := range []string{"Uid", "Gid", "UID", "uidState ", "DirOwner", "FileOwner"} {
+			if _, ok := obj[bad]; ok {
+				t.Errorf("%s carries wrongly-cased/spaced key %q: %s", ex.key, bad, raw)
+			}
+		}
 	}
-	if got.FileOwner.UidState != "name" || got.FileOwner.Gid != 101 || got.FileOwner.GidState != "ok" {
-		t.Errorf("JSON fileOwner = %+v, want name uid + 101 ok group: %s", got.FileOwner, raw)
+	for _, top := range []string{"dirOwner", "fileOwner"} {
+		if _, ok := doc[top]; !ok {
+			t.Errorf("BuildResult JSON missing %q: %s", top, raw)
+		}
 	}
 
 	// Normalization: a Result whose owner read never ran (zero OwnerInfo)
-	// ships every field as "unavailable", not as an empty word the frontend
-	// would have to guess about.
+	// ships every field as "unavailable" with an empty id string, not as an
+	// empty word or a zero the frontend would have to guess about.
 	zero := toCaptureResult(&speccapture.Result{YAML: []byte("protocol: nfsv4\n")})
-	if zero.DirOwner.UidState != "unavailable" || zero.DirOwner.GidState != "unavailable" ||
-		zero.FileOwner.UidState != "unavailable" || zero.FileOwner.GidState != "unavailable" {
-		t.Errorf("zero-value owner states = %+v / %+v, want all unavailable", zero.DirOwner, zero.FileOwner)
+	for _, o := range []OwnerInfo{zero.DirOwner, zero.FileOwner} {
+		if o.UidState != "unavailable" || o.GidState != "unavailable" {
+			t.Errorf("zero-value owner states = %+v, want all unavailable", o)
+		}
+		if o.Uid != "" || o.Gid != "" {
+			t.Errorf("zero-value owner ids = %+v, want both \"\"", o)
+		}
 	}
-	// An "ok" state keeps its id; a "name" state drops even a bogus number
-	// (never invent an id, never display the -1 sentinel).
+	// An "ok" state keeps its id as a decimal string; a "name" state drops
+	// even a bogus number (never invent an id, never ship the -1 sentinel).
 	dropped := toOwnerInfo(speccapture.OwnerInfo{Uid: -1, Gid: 5, UidState: "name", GidState: "ok"})
-	if dropped.Uid != 0 || dropped.Gid != 5 {
-		t.Errorf("dropped = %+v, want uid 0 (name field) and gid 5 kept (ok field)", dropped)
+	if dropped.Uid != "" || dropped.Gid != "5" {
+		t.Errorf("dropped = %+v, want uid \"\" (name field) and gid \"5\" kept (ok field)", dropped)
+	}
+}
+
+// TestBuildSpecOwnerIDsAreExactDecimalStrings: an int64 id beyond float64's
+// exact-integer range must cross the Go->JS boundary losslessly. The wire
+// value is pinned as the decimal STRING, digit for digit, via the tagless
+// map[string]any decode (a JSON number would decode to a rounded float64
+// and fail the string comparison; the raw bytes are checked too, since only
+// there is "9007199254740993" vs its rounded print distinguishable).
+func TestBuildSpecOwnerIDsAreExactDecimalStrings(t *testing.T) {
+	fake := &fakeSess{captureRes: plainResult()}
+	fake.captureRes.DirOwner = speccapture.OwnerInfo{Uid: 9007199254740993, Gid: 9007199254740995, UidState: "ok", GidState: "ok"}
+	fake.captureRes.FileOwner = speccapture.OwnerInfo{Gid: 9223372036854775807, UidState: "name", GidState: "ok"}
+	a := newTestApp(&fakeRuntime{})
+	a.sess = fake
+
+	res, err := a.BuildSpec(BuildRequest{Folder: "/d", File: "/f", ProbeDir: "/p"})
+	if err != nil {
+		t.Fatalf("BuildSpec: %v", err)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, ex := range []struct {
+		key  string
+		want map[string]any
+	}{
+		{"dirOwner", map[string]any{"uid": "9007199254740993", "gid": "9007199254740995", "uidState": "ok", "gidState": "ok"}},
+		{"fileOwner", map[string]any{"uid": "", "gid": "9223372036854775807", "uidState": "name", "gidState": "ok"}},
+	} {
+		obj, ok := doc[ex.key].(map[string]any)
+		if !ok {
+			t.Fatalf("%s not an object: %s", ex.key, raw)
+		}
+		for k, want := range ex.want {
+			if obj[k] != want {
+				t.Errorf("%s.%s = %#v (%T), want %#v: %s", ex.key, k, obj[k], obj[k], want, raw)
+			}
+		}
+	}
+	// The raw JSON spells the ids as quoted decimal strings — not bare (and
+	// silently rounded) numbers.
+	for _, want := range []string{`"uid":"9007199254740993"`, `"gid":"9007199254740995"`, `"gid":"9223372036854775807"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("BuildResult JSON lacks %s: %s", want, raw)
+		}
 	}
 }
 
@@ -275,7 +351,7 @@ func TestBuildResultJSONNames(t *testing.T) {
 	if err := json.Unmarshal(raw, &top); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"yaml", "dirAces", "fileAces", "dirSacl", "fileSacl", "dirMode", "fileMode", "hasSacl", "keepsDacl", "notes", "identity", "daclOnly", "refusal"} {
+	for _, name := range []string{"yaml", "dirAces", "fileAces", "dirSacl", "fileSacl", "dirMode", "fileMode", "dirOwner", "fileOwner", "hasSacl", "keepsDacl", "notes", "identity", "daclOnly", "refusal"} {
 		if _, ok := top[name]; !ok {
 			t.Errorf("BuildResult JSON missing %q: %s", name, raw)
 		}

@@ -219,8 +219,8 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
     dirAces: ['A:fd:OWNER@:rwaDxtTcCoy', 'A:fdg:GROUP@:rxtncy', 'A:fdInI:10010:r'],
     fileAces: ['A::OWNER@:rwaTcCoy', 'D::EVERYONE@:waDdo'],
     dirMode: 0o770, fileMode: 0o660, yaml: 'protocol: nfsv4\n',
-    dirOwner: { uid: 1000, gid: 100, uidState: 'ok', gidState: 'ok' },
-    fileOwner: { uid: -1, gid: 101, uidState: 'name', gidState: 'ok' },
+    dirOwner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' },
+    fileOwner: { uid: '', gid: '101', uidState: 'name', gidState: 'ok' },
   };
   const out = renderBuild({ dir: read.dir, file: read.file, probeDir: read.dir, read });
   contains('phase 2 heading is the marked permissions', out, 'These are the permissions you marked');
@@ -250,7 +250,8 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   contains('SMB-only note', out, 'SMB-only state (protected, auto-inherit) is not visible over NFS');
   // Owner lines: folder numeric on both fields, file owner is a server-side
   // name while its group is numeric — the three per-field states, one panel
-  // apart. The -1 sentinel never renders as an id.
+  // apart. Ids arrive as decimal strings ('' on a name field), and the old
+  // -1 sentinel never renders as an id.
   contains('folder owner ids numeric', out, 'Owner id: 1000   Group id: 100');
   contains('file owner stated as a name', out, 'Owner: a name, not a numeric id');
   contains('file group numeric beside name owner', out, 'Group id: 101');
@@ -293,18 +294,19 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   const noOwner = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::OWNER@:r'], fileAces: [], dirMode: 0o700, fileMode: 0o600, yaml: 'x' } });
   contains('missing owner data says not available', noOwner, 'Owner id: not available   Group id: not available');
   // A hostile owner payload: markup in the state words or the id fields can
-  // neither render (states outside ok/name are unavailable words, non-
-  // numeric ids are refused) nor escape into the DOM raw.
+  // neither render (states outside ok/name are unavailable words, values
+  // that are not decimal strings are refused) nor escape into the DOM raw.
   const hostileOwner = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: [], fileAces: [], yaml: 'x',
-    dirOwner: { uid: H, gid: 5, uidState: 'ok' + H, gidState: 'ok' },
-    fileOwner: { uid: 1000, gid: 2 ** 60, uidState: 'ok', gidState: 'ok' } } });
+    dirOwner: { uid: H, gid: '5', uidState: 'ok' + H, gidState: 'ok' },
+    fileOwner: { uid: '1000', gid: 2 ** 60, uidState: 'ok', gidState: 'ok' } } });
   notContains('hostile owner state never raw', hostileOwner, H);
   contains('hostile uid under a corrupt ok state refused', hostileOwner, 'Owner id: not available   Group id: 5');
   contains('hostile gid word refused beside numeric uid', hostileOwner, 'Owner id: 1000   Group id: not available');
-  // Unsafe-precision numbers are refused too (2**60 exceeds 2^53 — the
-  // screen will not print a rounded claim as if the server said it).
-  contains('file uid numeric stays numeric', hostileOwner, 'Owner id: 1000');
-  notContains('unsafe-precision gid never rendered', hostileOwner, '1152921504606846976');
+  // A JSON NUMBER id is refused outright, never coerced: 2**60 exceeds
+  // 2^53, and by the time JS holds a number the exact server id may already
+  // be gone — the screen prints nothing rather than a possibly-rounded claim.
+  contains('file uid string renders beside refused number', hostileOwner, 'Owner id: 1000');
+  notContains('number-shaped gid never rendered', hostileOwner, '1152921504606846976');
 }
 
 // ---------- Build refusal offers both actions (phase 2, no Use button) ----------

@@ -32,8 +32,10 @@ import (
 //     (the owner-id disclaimer left when the panels started reading ids);
 //   - ownerText words one exemplar's owner/group id read in its three
 //     per-field states — numeric id, "a name, not a numeric id", and "not
-//     available" — and refuses to render any value that is not a non-negative
-//     safe integer, so the -1 sentinel never reaches the screen as an id.
+//     available". Ids cross as DECIMAL STRINGS (int64 loses precision as a
+//     JS number), are validated with /^\d+$/ and never coerced through
+//     Number(), so null cannot become 0, a number is refused rather than
+//     rounded, and no negative ever renders.
 //
 // Skips (like the other frontend tests) when node is absent.
 func TestFrontendAclView(t *testing.T) {
@@ -204,29 +206,44 @@ import { parseAce, modeText, rulesSummary, inheritText, ownerText } from %q;
 
 // ---------- ownerText ----------
 {
-  // Numeric ids, both fields ok.
-  eq('numeric both', ownerText({ uid: 1000, gid: 100, uidState: 'ok', gidState: 'ok' }), {
+  // The wire shape (app.go OwnerInfo): ids are DECIMAL STRINGS; '' for any
+  // field whose state is not 'ok'. A number would already be float64-rounded
+  // by the JSON parser, so numbers are refused outright, never coerced.
+  eq('numeric both', ownerText({ uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' }), {
     owner: 'Owner id: 1000',
     group: 'Group id: 100',
   });
   // Root's id 0 is REAL, never missing.
-  eq('id 0 is a real numeric id', ownerText({ uid: 0, gid: 0, uidState: 'ok', gidState: 'ok' }), {
+  eq('id 0 is a real numeric id', ownerText({ uid: '0', gid: '0', uidState: 'ok', gidState: 'ok' }), {
     owner: 'Owner id: 0',
     group: 'Group id: 0',
   });
-  // The name state: the server answered with a name for that field. The -1
-  // sentinel it rides in on is never displayed as an id.
-  eq('name state words the field', ownerText({ uid: -1, gid: 100, uidState: 'name', gidState: 'ok' }), {
+  // Beyond float64's exact-integer range the string still renders DIGIT FOR
+  // DIGIT: 2^53+1 = 9007199254740993, exactly, no rounding, no coercion.
+  eq('9007199254740993 renders exactly', ownerText({ uid: '9007199254740993', gid: '100', uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: 9007199254740993',
+    group: 'Group id: 100',
+  });
+  // The same value as a JSON NUMBER has already lost the fight: the value
+  // 2**53+1 parses to 9007199254740992 — showing it would state a wrong id —
+  // so a typeof-number value is refused without any Number()/String() trip.
+  eq('a JSON number id is refused, not coerced', ownerText({ uid: 9007199254740993, gid: 100, uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  // The name state: the server answered with a name for that field. The Go
+  // side sends '' alongside it; no number is ever displayed.
+  eq('name state words the field', ownerText({ uid: '', gid: '100', uidState: 'name', gidState: 'ok' }), {
     owner: 'Owner: a name, not a numeric id',
     group: 'Group id: 100',
   });
-  eq('both name', ownerText({ uid: -1, gid: -1, uidState: 'name', gidState: 'name' }), {
+  eq('both name', ownerText({ uid: '', gid: '', uidState: 'name', gidState: 'name' }), {
     owner: 'Owner: a name, not a numeric id',
     group: 'Group: a name, not a numeric id',
   });
   // Unavailable, and every state the read did not actually produce: a
   // missing object, a missing state word, an unknown word. Never a number.
-  eq('unavailable state', ownerText({ uid: 1000, gid: 100, uidState: 'unavailable', gidState: 'unavailable' }), {
+  eq('unavailable state', ownerText({ uid: '1000', gid: '100', uidState: 'unavailable', gidState: 'unavailable' }), {
     owner: 'Owner id: not available',
     group: 'Group id: not available',
   });
@@ -238,23 +255,37 @@ import { parseAce, modeText, rulesSummary, inheritText, ownerText } from %q;
     owner: 'Owner id: not available',
     group: 'Group id: not available',
   });
-  eq('unknown state word', ownerText({ uid: 7, gid: 7, uidState: 'ok maybe', gidState: '' }), {
+  eq('unknown state word', ownerText({ uid: '7', gid: '7', uidState: 'ok maybe', gidState: '' }), {
     owner: 'Owner id: not available',
     group: 'Group id: not available',
   });
-  // Number-safe: an "ok" field whose value is not a safe integer shows no
-  // id — the screen never renders a rounded or non-numeric claim.
-  eq('non-numeric uid under ok shows nothing', ownerText({ uid: '1000<script>', gid: NaN, uidState: 'ok', gidState: 'ok' }), {
+  // null / undefined / '' under an 'ok' state must say "not available" —
+  // NEVER coerce to 0 (Number(null) === 0 is exactly the bug this pins).
+  eq('null under ok is not 0', ownerText({ uid: null, gid: undefined, uidState: 'ok', gidState: 'ok' }), {
     owner: 'Owner id: not available',
     group: 'Group id: not available',
   });
-  eq('unsafe-precision id under ok is refused', ownerText({ uid: 2 ** 53, gid: 100, uidState: 'ok', gidState: 'ok' }).owner, 'Owner id: not available');
-  eq('negative id under ok is refused (sentinel never leaks)', ownerText({ uid: -1, gid: 1, uidState: 'ok', gidState: 'ok' }), {
+  eq('empty string under ok shows nothing', ownerText({ uid: '', gid: '', uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  // Non-digit strings are refused: markup, spaces, signs, separators, NaN.
+  eq('markup under ok is refused', ownerText({ uid: '1000<script>', gid: 'NaN', uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  eq('padded or signed digits refused', ownerText({ uid: ' 1000', gid: '+7', uidState: 'ok', gidState: 'ok' }), {
+    owner: 'Owner id: not available',
+    group: 'Group id: not available',
+  });
+  // A negative can never render: '-1' fails the digit class outright.
+  eq('negative id string under ok is refused', ownerText({ uid: '-1', gid: '1', uidState: 'ok', gidState: 'ok' }), {
     owner: 'Owner id: not available',
     group: 'Group id: 1',
   });
-  // A -1 shown as a name is NOT treated as an id even if the caller's uid
-  // field says something else alongside it.
+  eq('numeric -1 under ok is refused too', ownerText({ uid: -1, gid: 1, uidState: 'ok', gidState: 'ok' }).owner, 'Owner id: not available');
+  // A server-shaped string can never echo: the value is only ever shown when
+  // it is pure digits.
   ok('no raw server string can appear', !JSON.stringify(ownerText({ uid: 'alice@x', uidState: 'ok', gidState: 'x' })).includes('alice@x'));
 }
 

@@ -195,32 +195,37 @@ export function rulesSummary(dirAces, fileAces) {
 // field has three states and the states are independent — the owner can be a
 // name while the group is a numeric id.
 //
-//   - 'ok': the number is the server's numeric id — "Owner id: 1000". The
-//     value goes through Number and must be a safe integer to print at all;
-//     a non-numeric or unsafe value degrades to "not available" rather than
-//     showing a rounded or invented id;
+// The ids arrive as DECIMAL STRINGS, never JSON numbers: a server id is an
+// int64 and JS numbers are float64, so anything above 2^53-1 would land
+// silently rounded. The string is printed digit-for-digit and is NEVER put
+// through Number() — coercion is exactly what loses the precision.
+//
+//   - 'ok': the value must be a string of ASCII digits (/^[0-9]+$/) —
+//     "Owner id: 1000". Anything else — a number, null, undefined, '',
+//     a sign, spaces, markup — degrades to "not available" rather than
+//     showing a coerced, rounded, or invented id;
 //   - 'name': the server answered with a name, not a numeric id, for that
-//     field — stated as such, and no number is shown (the transport's -1
-//     sentinel is never printed as an id);
+//     field — stated as such, and no number is shown (the Go side sends ''
+//     for the id in this state; the old -1 sentinel never crosses the wire);
 //   - 'unavailable' — and any unrecognized or missing state, including a
-//     missing owner object: the read could not be made. "not available",
+//     missing owner object: the read could not be made (kernel transport,
+//     unproven read, changed object, or read failure). "not available",
 //     never a guess.
 //
 // Returns {owner, group} as plain text. Fixed words everywhere: the only
-// dynamic part is a validated integer, so nothing server-shaped reaches the
-// screen raw; screens still esc()s the result like every other value.
+// dynamic part is a validated digit string, so nothing server-shaped reaches
+// the screen raw; screens still esc()s the result like every other value.
 export function ownerText(owner) {
   const o = owner && typeof owner === 'object' ? owner : {};
   const field = (value, state, word) => {
     if (state === 'name') return word + ': a name, not a numeric id';
     if (state !== 'ok') return word + ' id: not available';
-    const n = Number(value);
-    // A real id is a non-negative safe integer. The -1 sentinel means "name"
-    // and the Go side only pairs it with state 'name' — if a mismatched
-    // payload still arrives, refuse the number rather than print the
-    // sentinel (or anything else negative, which no server means as an id).
-    if (!Number.isSafeInteger(n) || n < 0) return word + ' id: not available';
-    return word + ' id: ' + String(n);
+    // A digit string only, validated as text. No Number(), no BigInt: a
+    // JSON number (typeof 'number') was already rounded by the parser if it
+    // needed rounding, and null/undefined must never become 0. A leading
+    // '-' or '+' fails the class, so no negative can render either.
+    if (typeof value !== 'string' || !/^\d+$/.test(value)) return word + ' id: not available';
+    return word + ' id: ' + value;
   };
   return {
     owner: field(o.uid, o.uidState, 'Owner'),

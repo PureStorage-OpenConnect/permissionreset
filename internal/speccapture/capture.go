@@ -6,6 +6,7 @@
 package speccapture
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -139,11 +140,49 @@ type OwnerInfo struct {
 	GidState string // one of the OwnerState constants
 }
 
+// unavailableOwner is the owner answer for an exemplar whose ids were never
+// read: both fields "unavailable", no number, no name claim.
+func unavailableOwner() OwnerInfo {
+	return OwnerInfo{UidState: OwnerStateUnavailable, GidState: OwnerStateUnavailable}
+}
+
+// ownerReadSucceeded reports whether an OwnerInfo came from an Owner call the
+// server answered. A read that ran answers every field "ok" or "name"; both
+// shapes below ("unavailable"/"unavailable") mean the call never ran or
+// failed, and there is nothing for the TOCTOU re-check to protect.
+func ownerReadSucceeded(o OwnerInfo) bool {
+	return o.UidState != OwnerStateUnavailable || o.GidState != OwnerStateUnavailable
+}
+
+// recheckOwnerACLs closes the window between the owner read and the ACL read
+// (TOCTOU): after the Owner calls it re-reads each exemplar's ACL and compares
+// the bytes with the first read. An exemplar whose ACL changed — or whose
+// re-read failed — loses its owner ids: both fields become "unavailable",
+// because the ids we hold may describe an object the capture no longer
+// describes. The capture itself does not fail, and the YAML and ACE lines
+// built from the first read are kept exactly as captured. Only an exemplar
+// whose Owner call succeeded is re-read; there is no id claim to defend when
+// the read never ran.
+func recheckOwnerACLs(r Reader, dir, file transport.Ref, dirRaw, fileRaw []byte, dirOwner, fileOwner OwnerInfo) (OwnerInfo, OwnerInfo) {
+	if ownerReadSucceeded(dirOwner) {
+		if raw, err := r.GetACL(dir); err != nil || !bytes.Equal(raw, dirRaw) {
+			dirOwner = unavailableOwner()
+		}
+	}
+	if ownerReadSucceeded(fileOwner) {
+		if raw, err := r.GetACL(file); err != nil || !bytes.Equal(raw, fileRaw) {
+			fileOwner = unavailableOwner()
+		}
+	}
+	return dirOwner, fileOwner
+}
+
 // readOwnerInfo reads one exemplar's owner ids when r can read them at all.
 // It is deliberately infallible: an Owner read failing is a display gap, not
 // a capture failure, so the result says "unavailable" and the capture keeps
 // the YAML and ACE lines it built from the ACL reads. It must be called only
-// after the read-safety proof and the exemplar ACL reads have succeeded —
+// when the read-safety proof actually SUCCEEDED (not on the accepted
+// unproven-read path, where no proof ran) and after the exemplar ACL reads —
 // never before (PS-02: nothing touches the exemplars ahead of the proof).
 func readOwnerInfo(r Reader, ref transport.Ref) OwnerInfo {
 	info := OwnerInfo{UidState: OwnerStateUnavailable, GidState: OwnerStateUnavailable}
@@ -253,30 +292,33 @@ func isNotExist(err error) bool {
 
 // proveReadSafe runs before any exemplar ACL is read. It proves the audit
 // bypass under opts.ProbeDir, or returns ErrUnprovenRead unless the operator
-// accepted the risk, in which case it returns the note to show.
-func proveReadSafe(r Reader, opts Options) (note string, err error) {
+// accepted the risk, in which case it returns the note to show. proved
+// reports whether the proof actually ran and passed — the owner ids may be
+// read only then (see CaptureWithOptions), never on the accepted unproven
+// path where the proof was skipped.
+func proveReadSafe(r Reader, opts Options) (note string, proved bool, err error) {
 	if opts.ProbeDir != "" {
 		p, ok := r.(auditproof.Prober)
 		if !ok {
-			return "", fmt.Errorf("probe directory %q: this transport cannot create a disposable probe", opts.ProbeDir)
+			return "", false, fmt.Errorf("probe directory %q: this transport cannot create a disposable probe", opts.ProbeDir)
 		}
 		if err := CheckWorkDir(r, opts.ProbeDir, "probe directory"); err != nil {
-			return "", err
+			return "", false, err
 		}
 		proof, err := auditproof.Prove(p, transport.Ref{Path: opts.ProbeDir})
 		if err != nil {
-			return "", fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
+			return "", false, fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
 		}
 		if opts.OnProof != nil {
 			opts.OnProof(proof)
 		}
-		return "", nil
+		return "", true, nil
 	}
 	if opts.AcceptUnprovenRead {
 		return "the exemplar ACLs were read with no audit-bypass proof; on an array where an " +
-			"unprivileged read empties inherited auditing, check the exemplars' audit ACEs from SMB", nil
+			"unprivileged read empties inherited auditing, check the exemplars' audit ACEs from SMB", false, nil
 	}
-	return "", ErrUnprovenRead
+	return "", false, ErrUnprovenRead
 }
 
 // Result holds the output of a successful Capture call.
@@ -287,11 +329,13 @@ type Result struct {
 	FileSACL []string // formatted audit (U) ACE strings for the file exemplar
 	DirMode  uint32   // mode bits of the directory exemplar, from its Stat (0 when the transport reports none)
 	FileMode uint32   // mode bits of the file exemplar, from its Stat (0 when the transport reports none)
-	// DirOwner and FileOwner carry each exemplar's numeric owner/group ids
-	// when the reader can read them (transport.OwnerReader), with per-field
-	// states for the name and unavailable cases. A reader without that
-	// capability, or a failed read, yields OwnerStateUnavailable without
-	// failing the capture; the ids never alter the YAML or the ACE lines.
+	// DirOwner and FileOwner carry each exemplar's numeric owner/group ids,
+	// read through transport.OwnerReader ONLY when the audit-bypass proof
+	// actually succeeded (never on the accepted unproven read), with
+	// per-field states for the name and unavailable cases. A reader without
+	// that capability, a failed read, or an exemplar whose ACL changed
+	// between the reads yields OwnerStateUnavailable without failing the
+	// capture; the ids never alter the YAML or the ACE lines.
 	DirOwner  OwnerInfo      // directory exemplar's owner ids, after the ACL reads
 	FileOwner OwnerInfo      // file exemplar's owner ids, after the ACL reads
 	KeepsDACL bool           // the YAML has DACL-keeping rules (sacl: without acl:)
@@ -357,7 +401,7 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 
 	// Prove the read is safe before either ACL is read (PS-02): the warning
 	// about unprivileged reads further down comes too late to protect them.
-	proofNote, err := proveReadSafe(r, opts)
+	proofNote, proved, err := proveReadSafe(r, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -372,14 +416,23 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		return nil, fmt.Errorf("get ACL for file %q: %w", file.Path, err)
 	}
 
-	// Read the exemplars' owner ids after the proof and the ACL reads, never
-	// before: proveReadSafe ran above (it gates every exemplar ACL read), so
-	// this sits behind the same guarantee. Like the proof, this is display
-	// data: a reader without transport.OwnerReader, or an Owner error, marks
-	// the fields unavailable and the capture proceeds unchanged — it must
-	// never fail here and never invents an id.
-	owner := readOwnerInfo(r, dir)
-	fileOwner := readOwnerInfo(r, file)
+	// Read the exemplars' owner ids ONLY when the audit-bypass proof actually
+	// succeeded, after the proof and the ACL reads, never before. On the
+	// --accept-unproven-read path the proof was skipped, so no Owner call
+	// runs at all and every owner field stays "unavailable": ids read from a
+	// possibly read-unsafe exemplar would present numbers this capture cannot
+	// vouch for. Like the proof, this is display data: a reader without
+	// transport.OwnerReader, or an Owner error, marks the fields unavailable
+	// and the capture proceeds unchanged — it must never fail here and never
+	// invents an id. After a successful Owner call the exemplars' ACLs are
+	// re-read and compared (recheckOwnerACLs): an object that changed between
+	// the reads loses its ids, not its ACE lines.
+	owner, fileOwner := unavailableOwner(), unavailableOwner()
+	if proved {
+		owner = readOwnerInfo(r, dir)
+		fileOwner = readOwnerInfo(r, file)
+		owner, fileOwner = recheckOwnerACLs(r, dir, file, dirRaw, fileRaw, owner, fileOwner)
+	}
 
 	// Format ACEs. FormatACL rejects unsupported mask bits and names the ACE index.
 	dirACEs, err := nfs4acl.FormatACL(dirRaw)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -831,11 +832,17 @@ func toIdentity(r speccapture.IdentityReport) Identity {
 // group ids with per-field states. Uid is a real id only when UidState is
 // "ok", and Gid only when GidState is "ok"; "name" means the server reported
 // a name instead of an id for that field, and "unavailable" means the read
-// was not possible (no OwnerReader, or a failed Owner call). The frontend
-// must never show a number whose field state is not "ok".
+// was not possible (no OwnerReader, an unproven read, a changed object, or a
+// failed Owner call). The frontend must never show a number whose field
+// state is not "ok".
+//
+// Uid and Gid cross the Go->JS boundary as DECIMAL STRINGS, never JSON
+// numbers: these are int64 server ids, and a JS number is a float64 — an id
+// above 2^53-1 would arrive silently rounded. A string keeps every digit the
+// server sent. The string is "" for any field whose state is not "ok".
 type OwnerInfo struct {
-	Uid      int64  `json:"uid"`
-	Gid      int64  `json:"gid"`
+	Uid      string `json:"uid"`
+	Gid      string `json:"gid"`
 	UidState string `json:"uidState"`
 	GidState string `json:"gidState"`
 }
@@ -856,10 +863,10 @@ func ownerState(s string) string {
 func toOwnerInfo(o speccapture.OwnerInfo) OwnerInfo {
 	out := OwnerInfo{UidState: ownerState(o.UidState), GidState: ownerState(o.GidState)}
 	if out.UidState == speccapture.OwnerStateOK {
-		out.Uid = o.Uid
+		out.Uid = strconv.FormatInt(o.Uid, 10)
 	}
 	if out.GidState == speccapture.OwnerStateOK {
-		out.Gid = o.Gid
+		out.Gid = strconv.FormatInt(o.Gid, 10)
 	}
 	return out
 }
@@ -876,9 +883,10 @@ type CaptureResult struct {
 	// "mode as read from the server" display.
 	DirMode  uint32 `json:"dirMode"`
 	FileMode uint32 `json:"fileMode"`
-	// DirOwner and FileOwner carry each exemplar's owner/group ids with the
-	// per-field states ("ok"/"name"/"unavailable"); the panels show a number
-	// only for an "ok" field.
+	// DirOwner and FileOwner carry each exemplar's owner/group ids (decimal
+	// strings — see OwnerInfo) with the per-field states
+	// ("ok"/"name"/"unavailable"); the panels show a number only for an "ok"
+	// field.
 	DirOwner  OwnerInfo `json:"dirOwner"`
 	FileOwner OwnerInfo `json:"fileOwner"`
 	// HasSacl is true when either exemplar carried an audit (U) ACE.

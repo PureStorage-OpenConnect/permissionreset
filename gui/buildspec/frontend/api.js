@@ -216,12 +216,14 @@ const MOCK_FILE_ACES = [
   'D::EVERYONE@:waDdo',
 ];
 // Mock exemplar owner ids, shaped exactly like app.go's OwnerInfo JSON
-// ({uid,gid,uidState,gidState}). The folder is numeric on both fields; the
-// file's owner is a name on the server ('name' state — its uid is the -1
-// sentinel and is never displayed as an id) with a numeric group, so the
-// mock UI shows both panel states without a backend.
-const MOCK_DIR_OWNER = { uid: 1000, gid: 100, uidState: 'ok', gidState: 'ok' };
-const MOCK_FILE_OWNER = { uid: -1, gid: 101, uidState: 'name', gidState: 'ok' };
+// ({uid,gid,uidState,gidState}). The ids are DECIMAL STRINGS, not numbers:
+// server ids are int64 and a JS number would silently round anything above
+// 2^53-1; uid/gid are '' whenever their state is not 'ok'. The folder is
+// numeric on both fields; the file's owner is a name on the server ('name'
+// state, uid '') with a numeric group, so the mock UI shows both panel
+// states without a backend.
+const MOCK_DIR_OWNER = { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' };
+const MOCK_FILE_OWNER = { uid: '', gid: '101', uidState: 'name', gidState: 'ok' };
 
 function mockYaml() {
   const dirLines = MOCK_DIR_ACES.map((a) => `      - "${a}"`).join('\n');
@@ -678,10 +680,11 @@ function mockApi() {
           dirMode: res.dirMode || 0o770,
           fileMode: res.fileMode || 0o660,
           // The exemplars' owner ids as the server reported them (app.go
-          // CaptureResult DirOwner/FileOwner): the folder answers numerically
-          // for both fields, the file's owner is a name (uid -1 on the wire,
-          // state 'name') while its group is numeric — the panels show both
-          // display states side by side.
+          // CaptureResult DirOwner/FileOwner): decimal strings, '' for any
+          // field that is not 'ok'. The folder answers numerically for both
+          // fields; the file's owner is a name (state 'name', uid '') while
+          // its group is numeric — the panels show both display states side
+          // by side.
           dirOwner: res.dirOwner || MOCK_DIR_OWNER,
           fileOwner: res.fileOwner || MOCK_FILE_OWNER,
         }))
