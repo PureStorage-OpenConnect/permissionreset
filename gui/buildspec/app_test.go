@@ -133,27 +133,32 @@ func (f *fakeRuntime) OpenFileDialog(ctx context.Context, options wailsruntime.O
 // revision-4 object browser proves once through ProveReads, then reads one
 // object through ReadObject.
 type fakeSess struct {
-	root        string
-	transport   session.Transport
-	entries     []session.Entry
-	truncated   bool
-	listErr     error
-	captureRes  *speccapture.Result
-	captureErr  error
-	gotOpts     speccapture.Options
-	gotDir      string // exemplar args last passed to Capture
-	gotFile     string
-	proveErr    error
-	readView    speccapture.ObjectView
-	readErr     error
-	gotProbeDir string
-	expired     bool
-	proves      atomic.Int32
-	reads       atomic.Int32
-	closeCalls  atomic.Int32  // counted atomically: Close can land from any goroutine
-	listGate    chan struct{} // when non-nil, ListDir blocks until it is closed
-	readStarted chan struct{} // when non-nil, closed as ReadObject parks
-	readGate    chan struct{} // when non-nil, ReadObject blocks until it is closed
+	root          string
+	transport     session.Transport
+	entries       []session.Entry
+	truncated     bool
+	listErr       error
+	captureRes    *speccapture.Result
+	captureErr    error
+	gotOpts       speccapture.Options
+	gotDir        string // exemplar args last passed to Capture
+	gotFile       string
+	proveErr      error
+	proveErrs     map[string]error
+	proveBlockDir string
+	proveStarted  chan struct{}
+	proveGate     chan struct{}
+	probeMu       sync.Mutex
+	readView      speccapture.ObjectView
+	readErr       error
+	gotProbeDir   string
+	expired       bool
+	proves        atomic.Int32
+	reads         atomic.Int32
+	closeCalls    atomic.Int32  // counted atomically: Close can land from any goroutine
+	listGate      chan struct{} // when non-nil, ListDir blocks until it is closed
+	readStarted   chan struct{} // when non-nil, closed as ReadObject parks
+	readGate      chan struct{} // when non-nil, ReadObject blocks until it is closed
 }
 
 func (f *fakeSess) wasClosed() bool { return f.closeCalls.Load() > 0 }
@@ -174,7 +179,16 @@ func (f *fakeSess) Capture(dir, file string, opts speccapture.Options) (*speccap
 }
 func (f *fakeSess) ProveReads(dir string) (auditproof.Proof, error) {
 	f.proves.Add(1)
+	f.probeMu.Lock()
 	f.gotProbeDir = dir
+	f.probeMu.Unlock()
+	if f.proveBlockDir != "" && dir == f.proveBlockDir {
+		close(f.proveStarted)
+		<-f.proveGate
+	}
+	if err := f.proveErrs[dir]; err != nil {
+		return auditproof.Proof{}, err
+	}
 	return auditproof.Proof{}, f.proveErr
 }
 func (f *fakeSess) ReadObject(p string) (speccapture.ObjectView, error) {

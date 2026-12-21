@@ -706,6 +706,19 @@ globalThis.location = { search: '?mock=1' };
   // The mock refuses a padded exemplar with production's exact sentence
   // (build.go's exemplar guard), never reading the sibling object.
   let msg = '';
+  await m.api.proveReads('/data/projects');
+  const reconnecting = m.api.connect({ transport: 'userspace', server: '192.0.2.50', export: '/data', authUid: 1000, authGid: 1000 });
+  try { await m.api.readObject('/data/projects/alpha/notes.txt'); msg = 'NO-REJECT'; } catch (e) { msg = e.message; }
+  eq('mock reconnect clears proof before its delay', msg, 'no safe-read proof for this connection: choose a test folder');
+  await reconnecting;
+  await m.api.proveReads('/data/projects');
+  msg = '';
+  try { await m.api.proveReads('/data/index.json'); msg = 'NO-REJECT'; } catch (e) { msg = e.message; }
+  eq('mock refuses a file as proof directory', msg, 'probe directory "/data/index.json" is not a directory');
+  await m.api.proveReads('/data/projects');
+  msg = '';
+  try { await m.api.readObject('/data/shortcut-to-projects'); msg = 'NO-REJECT'; } catch (e) { msg = e.message; }
+  eq('mock refuses a symlink object read', msg, 'object "/data/shortcut-to-projects" is a symlink, which is never read');
   try { await m.api.buildSpec({ folder: '/data/templates /', file: '/data/templates/file.txt', probeDir: '/data/scratch' }); msg = 'NO-REJECT'; } catch (e) { msg = e.message; }
   eq('mock refuses a padded exemplar', msg, 'A folder name has a space at its start or end. Remove it so the right folder is scanned.');
   try { await m.api.buildSpec({ folder: '/data/templates', file: '/data/templates/file.txt', probeDir: '' }); } catch (e) { msg = e.message; }
@@ -813,7 +826,7 @@ globalThis.location = { search: '' };
   const events = [];
   const handlers = {};
   const App = {};
-  for (const go of ['BuildSpec','PreviewApply','InvalidatePreview','StartApply','LastApply','StartScan']) {
+  for (const go of ['BuildSpec','ProveReads','ReadObject','PreviewApply','InvalidatePreview','StartApply','LastApply','StartScan']) {
     App[go] = (req) => { calls.push([go, req]); return Promise.resolve({ id: 42 }); };
   }
   // Connect answers with the real ConnectResult shape (root, warnings, gen,
@@ -854,6 +867,10 @@ globalThis.location = { search: '' };
   }
   eq('BuildSpec binding name and request', (await m.api.buildSpec({ folder: '/f', file: '/f/g', probeDir: '/p' })).id, 42);
   ok('App.BuildSpec called with the form', calls.some((c) => c[0] === 'BuildSpec' && c[1].probeDir === '/p'));
+  eq('ProveReads binding reaches real Wails stub', (await m.api.proveReads('/proof')).id, 42);
+  ok('App.ProveReads forwarding name and argument', calls.some((c) => c[0] === 'ProveReads' && c[1] === '/proof'));
+  eq('ReadObject binding reaches real Wails stub', (await m.api.readObject('/proof/file')).id, 42);
+  ok('App.ReadObject forwarding name and argument', calls.some((c) => c[0] === 'ReadObject' && c[1] === '/proof/file'));
   await m.api.previewApply({ wholeExport: true });
   ok('App.PreviewApply called', calls.some((c) => c[0] === 'PreviewApply' && c[1].wholeExport === true));
   await m.api.invalidatePreview();

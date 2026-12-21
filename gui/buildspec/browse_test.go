@@ -1,18 +1,25 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
 func browseTestApp(t *testing.T, fake *fakeSess) *App {
 	t.Helper()
+	return browseTestAppWithRuntime(t, fake, &fakeRuntime{})
+}
+
+func browseTestAppWithRuntime(t *testing.T, fake *fakeSess, rt *fakeRuntime) *App {
+	t.Helper()
 	withFakeConnect(t, fake)
-	a := newTestApp(&fakeRuntime{})
+	a := newTestApp(rt)
 	_, err := a.Connect(ConnectRequest{
 		Transport: "userspace",
 		Server:    "s",
@@ -30,6 +37,21 @@ func proveForTest(t *testing.T, a *App, dir string) {
 	t.Helper()
 	if _, err := a.ProveReads(dir); err != nil {
 		t.Fatalf("ProveReads(%q): %v", dir, err)
+	}
+}
+
+func proofForTest(a *App) *proofRecord {
+	a.proofMu.Lock()
+	defer a.proofMu.Unlock()
+	return a.proof
+}
+
+func waitBrowseSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal(what)
 	}
 }
 
@@ -126,6 +148,9 @@ func TestProofEndsOnIdleTimeout(t *testing.T) {
 
 	fake.expired = true
 	a.tick()
+	if proof := proofForTest(a); proof != nil {
+		t.Fatalf("proof survived idle timeout: %+v", proof)
+	}
 	if _, err := a.ReadObject("/export/p/f"); !errors.Is(err, errNoProof) {
 		t.Fatalf("ReadObject after idle timeout = %v, want errNoProof", err)
 	}
@@ -226,6 +251,225 @@ func TestFailedProofSameFolderDropsRecord(t *testing.T) {
 	}
 	if got := fake.reads.Load(); got != 0 {
 		t.Fatalf("session reads after failed proof = %d, want 0", got)
+	}
+}
+
+func TestStaleProofSuccessDoesNotRestoreAfterNewerFailure(t *testing.T) {
+	fake := &fakeSess{root: "/export"}
+	a := browseTestApp(t, fake)
+	fake.proveBlockDir = "/export/a"
+	fake.proveStarted = make(chan struct{})
+	fake.proveGate = make(chan struct{})
+	fake.proveErrs = map[string]error{"/export/b": errors.New("newer proof failed")}
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := a.ProveReads("/export/a")
+		firstDone <- err
+	}()
+	waitBrowseSignal(t, fake.proveStarted, "first ProveReads did not park")
+	_, secondErr := a.ProveReads("/export/b")
+	close(fake.proveGate)
+	var firstErr error
+	select {
+	case firstErr = <-firstDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first ProveReads did not return")
+	}
+
+	if secondErr == nil || secondErr.Error() != "newer proof failed" {
+		t.Fatalf("newer ProveReads error = %v, want its proof failure", secondErr)
+	}
+	if !errors.Is(firstErr, errNoProof) {
+		t.Errorf("stale ProveReads error = %v, want errNoProof", firstErr)
+	}
+	if proof := proofForTest(a); proof != nil {
+		t.Errorf("stale success restored proof after newer failure: %+v", proof)
+	}
+	if _, err := a.ReadObject("/export/a/f"); !errors.Is(err, errNoProof) {
+		t.Errorf("ReadObject after stale success = %v, want errNoProof", err)
+	}
+	if got := fake.reads.Load(); got != 0 {
+		t.Errorf("session reads after stale success = %d, want 0", got)
+	}
+}
+
+func TestNewProofStartDropsOldRecord(t *testing.T) {
+	fake := &fakeSess{root: "/export"}
+	a := browseTestApp(t, fake)
+	proveForTest(t, a, "/export/a")
+	fake.proveBlockDir = "/export/b"
+	fake.proveStarted = make(chan struct{})
+	fake.proveGate = make(chan struct{})
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := a.ProveReads("/export/b")
+		secondDone <- err
+	}()
+	waitBrowseSignal(t, fake.proveStarted, "second ProveReads did not park")
+	proofWhileParked := proofForTest(a)
+	_, readWhileParkedErr := a.ReadObject("/export/a/f")
+	close(fake.proveGate)
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatalf("second ProveReads: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second ProveReads did not return")
+	}
+
+	if proofWhileParked != nil {
+		t.Errorf("old proof survived new proof start: %+v", proofWhileParked)
+	}
+	if !errors.Is(readWhileParkedErr, errNoProof) {
+		t.Errorf("ReadObject during new proof = %v, want errNoProof", readWhileParkedErr)
+	}
+}
+
+func TestDisconnectDoesNotEraseNewProof(t *testing.T) {
+	old := &fakeSess{root: "/export"}
+	a := browseTestApp(t, old)
+	proveForTest(t, a, "/export/old")
+	replacement := &fakeSess{
+		root:     "/export",
+		readView: speccapture.ObjectView{Kind: transport.KindRegular},
+	}
+	connect = func(context.Context, session.ConnectRequest, time.Duration, func() time.Time) (sess, error) {
+		return replacement, nil
+	}
+
+	parked := make(chan struct{})
+	release := make(chan struct{})
+	originalHook := disconnectClaimedHook
+	disconnectClaimedHook = func() {
+		close(parked)
+		<-release
+	}
+	t.Cleanup(func() { disconnectClaimedHook = originalHook })
+	disconnectDone := make(chan error, 1)
+	go func() { disconnectDone <- a.Disconnect() }()
+	waitBrowseSignal(t, parked, "Disconnect did not reach its post-detach point")
+
+	_, connectErr := a.Connect(ConnectRequest{
+		Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1,
+	})
+	var proveErr error
+	if connectErr == nil {
+		_, proveErr = a.ProveReads("/export/new")
+	}
+	close(release)
+	select {
+	case err := <-disconnectDone:
+		if err != nil {
+			t.Errorf("Disconnect: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Disconnect did not return")
+	}
+	if connectErr != nil {
+		t.Fatalf("replacement Connect: %v", connectErr)
+	}
+	if proveErr != nil {
+		t.Fatalf("replacement ProveReads: %v", proveErr)
+	}
+	if proof := proofForTest(a); proof == nil || proof.s != sess(replacement) || proof.probeDir != "/export/new" {
+		t.Fatalf("Disconnect erased replacement proof: %+v", proof)
+	}
+	if _, err := a.ReadObject("/export/new/f"); err != nil {
+		t.Errorf("ReadObject with replacement proof: %v", err)
+	}
+}
+
+func TestShutdownBlocksNewProof(t *testing.T) {
+	fake := &fakeSess{root: "/export"}
+	a := browseTestApp(t, fake)
+	applyDone := make(chan struct{})
+	a.scanMu.Lock()
+	a.scanPhase = scanRunning
+	a.scanOp = opApply
+	a.scanDone = applyDone
+	a.scanMu.Unlock()
+
+	gen := a.connGen.Load()
+	shutdownDone := make(chan struct{})
+	go func() {
+		a.shutdown(context.Background())
+		close(shutdownDone)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for a.connGen.Load() == gen && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if a.connGen.Load() == gen {
+		close(applyDone)
+		t.Fatal("shutdown did not start")
+	}
+
+	_, proveErr := a.ProveReads("/export/closing")
+	_, readErr := a.ReadObject("/export/closing/f")
+	close(applyDone)
+	select {
+	case <-shutdownDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not return")
+	}
+
+	if !errors.Is(proveErr, errAppClosing) {
+		t.Errorf("ProveReads during shutdown = %v, want errAppClosing", proveErr)
+	}
+	if !errors.Is(readErr, errNoProof) {
+		t.Errorf("ReadObject during shutdown = %v, want errNoProof", readErr)
+	}
+	if got := fake.proves.Load(); got != 0 {
+		t.Errorf("session proofs during shutdown = %d, want 0", got)
+	}
+	if got := fake.reads.Load(); got != 0 {
+		t.Errorf("session reads during shutdown = %d, want 0", got)
+	}
+}
+
+func TestLostSessionDuringInvalidatedReadStillDetaches(t *testing.T) {
+	rt := &fakeRuntime{}
+	fake := &fakeSess{
+		root:        "/export",
+		readErr:     session.ErrSessionLost,
+		readStarted: make(chan struct{}),
+		readGate:    make(chan struct{}),
+	}
+	a := browseTestAppWithRuntime(t, fake, rt)
+	proveForTest(t, a, "/export/a")
+
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := a.ReadObject("/export/a/f")
+		readDone <- err
+	}()
+	waitBrowseSignal(t, fake.readStarted, "ReadObject did not park")
+	proveForTest(t, a, "/export/b") // replace the record while the old read is parked
+	close(fake.readGate)
+	var readErr error
+	select {
+	case readErr = <-readDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("invalidated ReadObject did not return")
+	}
+
+	if !errors.Is(readErr, session.ErrSessionLost) {
+		t.Errorf("invalidated ReadObject error = %v, want ErrSessionLost", readErr)
+	}
+	if got := a.session(); got != nil {
+		t.Errorf("lost session remains installed: %T", got)
+	}
+	if proof := proofForTest(a); proof != nil {
+		t.Errorf("lost session retained proof: %+v", proof)
+	}
+	if got := fake.closeCalls.Load(); got != 1 {
+		t.Errorf("lost session Close calls = %d, want 1", got)
+	}
+	if got := rt.countEvents("session:lost"); got != 1 {
+		t.Errorf("session:lost events = %d, want 1", got)
 	}
 }
 

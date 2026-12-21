@@ -43,42 +43,76 @@ func (a *App) dropProof() {
 }
 
 // ProveReads proves the audit bypass in probeDir and replaces the browse proof
-// only after the session call passes. Every failure, including a padded path,
-// removes the previous record. The returned proof is discarded: only its
-// binding to this session and generation is retained.
+// only after the session call passes. Starting any proof, including one for a
+// padded path, immediately removes the previous record and supersedes every
+// older probe. The returned proof is discarded: only its binding to this proof
+// epoch, session and generation is retained.
 func (a *App) ProveReads(probeDir string) (ProofResult, error) {
+	a.proofMu.Lock()
+	a.proofSeq++
+	ticket := a.proofSeq
+	a.proof = nil
+	a.proofMu.Unlock()
+
 	if probeDir != "" && hasPaddedPathSegment(probeDir) {
-		a.dropProof()
 		return ProofResult{}, errors.New(paddedPathMessage)
 	}
 
+	a.mu.Lock()
 	gen := a.connGen.Load()
-	s := a.session()
+	s := a.sess
+	a.scanMu.Lock()
+	closing := a.closing
+	a.scanMu.Unlock()
+	a.mu.Unlock()
+	if closing {
+		return ProofResult{}, errAppClosing
+	}
 	if s == nil {
-		a.dropProof()
 		return ProofResult{}, errNoSession
 	}
 	if _, err := s.ProveReads(probeDir); err != nil {
-		a.dropProof()
+		a.dropProofForTicket(ticket, gen, s)
 		return ProofResult{}, a.handleSessionErr(s, err)
 	}
 
-	// Install atomically with the connection check. A reconnect that completed
-	// while the proof was under way owns the current session; this older result
-	// must not become a proof for it.
+	// Install atomically with the connection, closing and epoch checks. A
+	// reconnect, shutdown or newer proof owns the current state; this older
+	// result must neither replace nor clear the record that party installed.
 	a.mu.Lock()
-	current := a.connGen.Load() == gen && a.sess == s
+	a.scanMu.Lock()
+	current := !a.closing && a.connGen.Load() == gen && a.sess == s
+	a.scanMu.Unlock()
 	if current {
 		a.proofMu.Lock()
-		a.proof = &proofRecord{gen: gen, s: s, probeDir: probeDir}
+		if a.proofSeq == ticket {
+			a.proof = &proofRecord{gen: gen, s: s, probeDir: probeDir}
+		} else {
+			current = false
+		}
 		a.proofMu.Unlock()
 	}
 	a.mu.Unlock()
 	if !current {
-		a.dropProof()
 		return ProofResult{}, errNoProof
 	}
 	return ProofResult{ProbeDir: probeDir, Note: "Safe reads proven."}, nil
+}
+
+// dropProofForTicket clears a failed proof only while both its connection and
+// proof epoch are still current. A delayed failure must not erase a newer
+// session's or newer probe's successful record.
+func (a *App) dropProofForTicket(ticket, gen uint64, s sess) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.connGen.Load() != gen || a.sess != s {
+		return
+	}
+	a.proofMu.Lock()
+	if a.proofSeq == ticket {
+		a.proof = nil
+	}
+	a.proofMu.Unlock()
 }
 
 // ReadObject reads one object only under the record validated immediately
@@ -89,9 +123,12 @@ func (a *App) ReadObject(path string) (ObjectResult, error) {
 	a.mu.Lock()
 	gen := a.connGen.Load()
 	s := a.sess
+	a.scanMu.Lock()
+	closing := a.closing
+	a.scanMu.Unlock()
 	a.proofMu.Lock()
 	proof := a.proof
-	valid := s != nil && proof != nil && proof.gen == gen && proof.s == s
+	valid := !closing && s != nil && proof != nil && proof.gen == gen && proof.s == s
 	a.proofMu.Unlock()
 	a.mu.Unlock()
 	if !valid {
@@ -99,17 +136,23 @@ func (a *App) ReadObject(path string) (ObjectResult, error) {
 	}
 
 	view, err := s.ReadObject(path)
+	if err != nil {
+		// Preserve session-loss handling even when a replacement proof has
+		// invalidated the returned bytes: the losing session must still detach
+		// and emit session:lost instead of being hidden behind errNoProof.
+		return ObjectResult{}, a.handleSessionErr(s, err)
+	}
 
 	a.mu.Lock()
+	a.scanMu.Lock()
+	closing = a.closing
+	a.scanMu.Unlock()
 	a.proofMu.Lock()
-	valid = a.proof == proof && a.sess == proof.s && a.connGen.Load() == proof.gen
+	valid = !closing && a.proof == proof && a.sess == proof.s && a.connGen.Load() == proof.gen
 	a.proofMu.Unlock()
 	a.mu.Unlock()
 	if !valid {
 		return ObjectResult{}, errNoProof
-	}
-	if err != nil {
-		return ObjectResult{}, a.handleSessionErr(s, err)
 	}
 
 	kind := "other"

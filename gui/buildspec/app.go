@@ -74,6 +74,12 @@ var connect = func(ctx context.Context, req session.ConnectRequest, idle time.Du
 // claim was superseded before it got the chance to stop anything.
 var connectClaimedHook func()
 
+// disconnectClaimedHook, when non-nil, runs after Disconnect detaches its
+// connection and before it closes that session. Nil in production. Tests park
+// Disconnect here to prove its teardown cannot erase a newer connection's
+// browse proof.
+var disconnectClaimedHook func()
+
 // runtimeSeam is the slice of wails runtime functions App uses, narrowed so
 // tests can inject a fake instead of a real Wails context.
 type runtimeSeam interface {
@@ -126,10 +132,12 @@ type App struct {
 	rt   runtimeSeam
 	sess sess
 
-	// proofMu guards the successful browse proof. Its record is valid only
-	// while the session pointer and connection generation still match it.
-	proofMu sync.Mutex
-	proof   *proofRecord
+	// proofMu guards the successful browse proof and its epoch. The record is
+	// valid only while the session pointer and connection generation still match
+	// it; the epoch makes every ProveReads supersede every older probe.
+	proofMu  sync.Mutex
+	proof    *proofRecord
+	proofSeq uint64
 
 	// Connection identity from the last Connect, kept because a Scan builds its
 	// own transport from Server/Export/Auth rather than borrowing the session's.
@@ -326,8 +334,13 @@ func (a *App) tick() {
 var shutdownWriterGrace = 30 * time.Second
 
 func (a *App) shutdown(ctx context.Context) {
+	a.mu.Lock()
+	a.scanMu.Lock()
+	a.closing = true
 	a.connGen.Add(1)
 	a.dropProof()
+	a.scanMu.Unlock()
+	a.mu.Unlock()
 	// Interrupt AND drain a running scan first, without holding a.mu: a scan
 	// still walking must finish its report before the App goes away, and the
 	// scan's completion path must never queue behind a lock shutdown holds.
@@ -1109,7 +1122,9 @@ func (a *App) Disconnect() error {
 	if applyBusy {
 		return errApplyRunning
 	}
-	a.dropProof()
+	if disconnectClaimedHook != nil {
+		disconnectClaimedHook()
+	}
 	// Stop the scan/preview that owned the slot at the swap (off-lock, so its
 	// report can drain), then close the detached session.
 	scanErr := a.stopCapturedScan(replaced)

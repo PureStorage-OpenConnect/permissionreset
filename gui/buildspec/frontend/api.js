@@ -603,6 +603,13 @@ function mockApi() {
     };
   }
 
+  function mockTreeEntry(objectPath) {
+    const slash = objectPath.lastIndexOf('/');
+    const parent = slash > 0 ? objectPath.slice(0, slash) : '/';
+    const name = objectPath.slice(slash + 1);
+    return (MOCK_TREE[parent] || []).find((entry) => entry.name === name);
+  }
+
   return {
     capabilities: () =>
       delay(80).then(() => ({
@@ -613,10 +620,10 @@ function mockApi() {
       })),
     connect: (req) => {
       fireBusy('connecting');
+      mockProof = null;
       return delay(300).then(() => {
         fireBusy('');
         session = { transport: req.transport, mountPath: req.mountPath };
-        mockProof = null;
         // Any reconnect invalidates the preview gate and any issued id: the
         // backend binds both to the connection generation.
         mockGate = null;
@@ -665,6 +672,10 @@ function mockApi() {
       if (probeDir === '/data') {
         return Promise.reject(new Error('path "/data" is the session root "/data"; give a path inside it'));
       }
+      const proofEntry = mockTreeEntry(probeDir);
+      if (proofEntry && !proofEntry.isDir) {
+        return Promise.reject(new Error('probe directory "' + probeDir + '" is not a directory'));
+      }
       const sessionAtStart = session;
       const gen = mockConnectGen;
       return delay(200).then(() => {
@@ -681,11 +692,15 @@ function mockApi() {
       }
       const proofAtStart = mockProof;
       const objectPath = String(path || '');
+      const objectEntry = mockTreeEntry(objectPath);
       const isDir = Object.prototype.hasOwnProperty.call(MOCK_TREE, objectPath);
       const audited = objectPath.indexOf('/ediscovery/') >= 0;
       return delay(120).then(() => {
         if (mockProof !== proofAtStart || mockProof.gen !== mockConnectGen) {
           return Promise.reject(new Error(ERR_NO_PROOF));
+        }
+        if (objectEntry && objectEntry.isSymlink) {
+          throw new Error('object "' + objectPath + '" is a symlink, which is never read');
         }
         return {
           path: objectPath,
