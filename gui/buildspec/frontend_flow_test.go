@@ -937,14 +937,37 @@ await sleep(30);
 ok('stale read reply after fast reselect does not draw', main._html.includes('class="object-panel__path"><code>/data/templates/file.txt</code>') && !main._html.includes('class="object-panel__path"><code>/data/index.json</code>'));
 
 // Arrow keys move immediately, but only the last still selection is read.
+function selectedTreeRow() {
+  return main.querySelectorAll('[data-action="tree-select"]').find((row) => /\sis-selected(?:\s|")/.test(row.tag)) || null;
+}
+function selectedTreePath() {
+  const row = selectedTreeRow();
+  return row && row.dataset.path;
+}
 let arrowReads = 0;
-m.api.readObject = (path) => { arrowReads++; return realRead(path); };
-fire(docRoot, { type: 'keydown', key: 'ArrowDown' });
-fire(docRoot, { type: 'keydown', key: 'ArrowDown' });
-fire(docRoot, { type: 'keydown', key: 'ArrowUp' });
+m.api.readObject = (path) => { arrowReads++; return new Promise(() => {}); };
+fire(selectedTreeRow(), { type: 'keydown', key: 'ArrowDown' });
+fire(selectedTreeRow(), { type: 'keydown', key: 'ArrowDown' });
+fire(selectedTreeRow(), { type: 'keydown', key: 'ArrowUp' });
+eq('arrow keys selected the expected path', selectedTreePath(), '/data/templates/readme.md');
 eq('no read per arrow key', arrowReads, 0);
 await sleep(300);
 eq('read fires once after 250ms of stillness', arrowReads, 1);
+
+// A click reads its own selection immediately and cancels the arrow timer's
+// older selection. Only the click path may reach ReadObject.
+const readPaths = [];
+m.api.readObject = (path) => { readPaths.push(path); return new Promise(() => {}); };
+fire(selectedTreeRow(), { type: 'keydown', key: 'ArrowDown' });
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await sleep(300);
+eq('click cancels the pending arrow read', readPaths, ['/data/templates']);
+
+// Ending the proof also cancels the settle timer before it can issue a read.
+fire(selectedTreeRow(), { type: 'keydown', key: 'ArrowDown' });
+await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() });
+await sleep(300);
+eq('proof end cancels the pending arrow read', readPaths, ['/data/templates']);
 m.api.readObject = realRead;
 m.api.proveReads = realProve;
 `)
@@ -1027,7 +1050,18 @@ m.api.readObject = oldRead;
 
 let calls = 0;
 m.api.buildSpec = (req) => { calls++; return Promise.resolve({
-  yaml: 'protocol: nfsv4\\n', dirAces: ['A:fd:OWNER@:rwaDxtTcCoy'], fileAces: ['A::OWNER@:r'],
+  yaml: 'protocol: nfsv4\\n',
+  // Exactly the two panel reads made before proof end. This can stage only
+  // because proofEnded cleared both comparison baselines, not because an ACE
+  // differs between this payload and what the operator viewed.
+  dirAces: [
+    'A:fd:OWNER@:rwaDxtTcCoy', 'A:fdg:GROUP@:rxtncy',
+    'A:fdg:storage-admins@testdrive.local:rxtncy', 'A:fd:10010:rwaDxtTcCoy', 'D:fd:EVERYONE@:waDdo',
+  ],
+  fileAces: [
+    'A::OWNER@:rwaTcCoy', 'A:g:GROUP@:rncy', 'A:g:storage-admins@testdrive.local:rncy',
+    'A::10010:rwaTcCoy', 'D::EVERYONE@:waDdo',
+  ],
   dirMode: 0o770, fileMode: 0o660, dirSacl: [], fileSacl: [],
   dirOwner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' },
   fileOwner: { uid: '', gid: '101', uidState: 'name', gidState: 'ok' }, daclOnly: true, refusal: '',

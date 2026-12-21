@@ -261,7 +261,7 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   } });
   const refusal = renderBuild(oneScreenVm(refused));
   contains('refusal offers save for CLI', refusal, 'Save spec for CLI');
-  contains('refusal shows changed values for a deliberate second decision', refusal, 'These permissions changed since you viewed them.');
+  notContains('refusal is not mislabeled as an ordinary permission change', refusal, 'These permissions changed since you viewed them.');
   contains('refusal still shows ACL entries', refusal, 'aclpanel');
   eq('refusal screen has one primary', primaries(refusal), 1);
 }
@@ -357,7 +357,13 @@ function oneScreenVm(browse) {
   eq('slots', markedHtml.includes('Folders copy from') && markedHtml.includes('Files copy from'), true);
   eq('marked paths in slots', markedHtml.includes('/data/projects') && markedHtml.includes('/data/file.txt'), true);
   eq('example chips', markedHtml.includes('folder example') && markedHtml.includes('file example'), true);
-  eq('Use This Spec enabled with both examples', /data-action="use-spec">Use This Spec<\/button>/.test(markedHtml.replace(' disabled', '')), true);
+  const useSpecTag = /<button[^>]*data-action="use-spec"[^>]*>/.exec(markedHtml);
+  ok('Use This Spec tag exists with both examples and no staging', !!useSpecTag);
+  eq('Use This Spec enabled with both examples and no staging', !!useSpecTag && !/\sdisabled(?:\s|>)/.test(useSpecTag[0]), true);
+  const missingFile = renderBuild(oneScreenVm(browseReduce(marked, { type: 'clearExample', which: 'file' })));
+  eq('Use This Spec disabled with one example missing', /data-action="use-spec"[^>]*disabled/.test(missingFile), true);
+  const busyMarked = renderBuild(Object.assign(oneScreenVm(marked), { busy: true }));
+  eq('Use This Spec disabled while busy', /data-action="use-spec"[^>]*disabled/.test(busyMarked), true);
 
   const vmStaged = oneScreenVm(Object.assign({}, marked, { staged: { yaml: 'protocol: nfsv4', dir: '/data/projects', file: '/data/file.txt', dirAces: ['A::OWNER@:rw'], fileAces: objectView().dacl } }));
   eq('changed banner', renderBuild(vmStaged).includes('These permissions changed since you viewed them.'), true);

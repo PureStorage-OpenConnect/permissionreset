@@ -112,7 +112,18 @@ class ProxyEl {
   set disabled(v) { this.owner._html = setDisabledOnTag(this.owner._html, this.start, this.end, !!v); }
   focus() { globalThis.document.activeElement = this; this.focusCalls++; }
   setSelectionRange(a, b) { this.sel = [a, b]; }
-  closest(sel) { return sel === '[data-action]' && this.dataset.action !== undefined ? this : null; }
+  closest(sel) {
+    if (sel === '[data-action]') return this.dataset.action !== undefined ? this : null;
+    if (sel === '.build-tree') {
+      // Proxy tags are not a full DOM tree. Build's tree occupies the markup
+      // between these two pane roots, which is enough to model closest() for
+     // keyboard events on the real tree controls.
+      const treeAt = this.owner._html.indexOf('<div class="build-tree">');
+      const objectAt = this.owner._html.indexOf('<div class="build-object">');
+      return treeAt >= 0 && this.start > treeAt && (objectAt < 0 || this.start < objectAt) ? this : null;
+    }
+    return null;
+  }
   // Attributes, for app.js's Details-open persistence loop (it reads .open
   // and getAttribute/setAttribute on the <details data-keep> nodes).
   get open() { return /\sopen(\s|=|>)/.test(this.tag); }
@@ -234,6 +245,7 @@ function findControl(owner, action, extra) {
     if (ex.path !== undefined && p.dataset.path !== ex.path) continue;
     if (ex.fieldTarget !== undefined && p.dataset.fieldTarget !== ex.fieldTarget) continue;
     if (ex.isdir !== undefined && p.dataset.isdir !== ex.isdir) continue;
+    if (ex.which !== undefined && p.dataset.which !== ex.which) continue;
     return p;
   }
   return null;

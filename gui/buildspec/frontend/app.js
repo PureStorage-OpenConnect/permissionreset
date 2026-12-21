@@ -651,6 +651,9 @@ async function doConnect() {
   // No folder gate here (design section 13.1): Connect needs only server,
   // export and identity; the folder to repair is validated on the Scan screen.
   if (!connectVm().canConnect) return;
+  // End the old UI proof at Connect start, not after the handshake. This also
+  // cancels an arrow-settle timer before it can issue another old-proof read.
+  endProof();
   S.connecting = true;
   S.err = null;
   render();
@@ -676,16 +679,13 @@ async function doConnect() {
     S.connecting = false;
     S.banner = '';
     S.closeBlocked = '';
-    // Any new connection ends the frontend's old proof. The backend is the
-    // authority that refuses old-connection reads; a new proof is required.
-    // so its reply cannot land on this new session's screen (and the frozen
-    // fields unlock with it).
+    // A capture from the old connection must not land on the new session's
+    // screen (and the frozen fields unlock with the new connection).
     discardPendingBuild();
     // Item 13: remember the generation this session installed under; later
     // session:lost events for an OLDER generation are stale teardowns.
     S.sessionGen = res && typeof res.gen === 'number' ? res.gen : null;
     S.connectRes = res || { warnings: [] };
-    endProof();
     S.tree = null;
     // Design section 13.1: the connection carries server and export only.
     // Folder to repair and the test folder are separate later choices.
@@ -787,6 +787,7 @@ function readSelectedObject() {
   const b = S.browse;
   if (!b || !b.selected || b.proof.state !== 'proven') return;
   const seq = b.seq;
+  const attempt = b.proof.attempt;
   const path = b.selected.path;
   api.readObject(path).then((result) => {
     dispatchBrowse({ type: 'readDone', seq, result });
@@ -794,7 +795,10 @@ function readSelectedObject() {
   }).catch((e) => {
     const raw = (e && e.message) || String(e);
     if (plainError(raw).sentence === 'Choose a test folder to show permissions') {
-      endProof();
+      // The backend refusal belongs to the proof under which this read was
+      // issued. A newer proof may already have passed; an old read must not
+      // end it. The sequence check still discards the stale panel result.
+      if (S.browse && S.browse.proof.attempt === attempt) endProof();
     } else {
       dispatchBrowse({ type: 'readFailed', seq, error: raw });
     }
@@ -912,6 +916,9 @@ async function useOneScreenSpec() {
   const staged = S.browse.staged;
   if (staged) {
     if (staged.error) return;
+    // Acceptance consumes the decision. Back or a later panel read must never
+    // reuse YAML from the capture the operator has already accepted.
+    dispatchBrowse({ type: 'stageDropped' });
     acceptBuiltSpec(staged);
     return;
   }
@@ -939,9 +946,17 @@ async function useOneScreenSpec() {
   render();
   try {
     const build = await api.buildSpec({ folder: frozen.dir, file: frozen.file, probeDir: frozen.probe });
-    if (S.build.seq !== seq || S.build.reqGen !== S.sessionGen || S.build.reqRev !== S.inputRev) return;
-    S.build.busy = false;
-    S.build.frozen = null;
+    // A current launch always completes its busy state, even when an example
+    // edit makes its RESULT stale. An older launch cannot clear a newer one's
+    // busy flag; discardPendingBuild already retired that older launch.
+    if (S.build.seq === seq) {
+      S.build.busy = false;
+      S.build.frozen = null;
+    }
+    if (!buildReplyIsCurrent(seq)) {
+      render();
+      return;
+    }
     build.dir = frozen.dir;
     build.file = frozen.file;
     // Refusals and missed views both stage. In particular, proofEnded keeps
@@ -1901,7 +1916,8 @@ document.addEventListener('keydown', (ev) => {
     }
     return;
   }
-  if (!S.dialog && S.flow.current === 'build') {
+  if (!S.dialog && S.flow.current === 'build' &&
+      ev.target && typeof ev.target.closest === 'function' && ev.target.closest('.build-tree')) {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') {
       ev.preventDefault();
       moveBuildSelection(1);

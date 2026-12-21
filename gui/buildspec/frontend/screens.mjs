@@ -22,7 +22,7 @@ import { STEPS, stepStatus } from './flow.mjs';
 import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './verdicts.mjs';
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
-import { parseAce, modeText, inheritText, ownerText, objectSummary, groupEntries } from './aclview.mjs';
+import { parseAce, modeText, inheritText, ownerText, objectSummary, groupEntries, SMB_STATE_NOTE } from './aclview.mjs';
 import { treeChip, changedSinceViewed } from './browse.mjs';
 import { plainError } from './errors.mjs';
 
@@ -35,6 +35,13 @@ export function esc(v) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+// escAttr additionally protects C0 and DEL control characters whose literal
+// form is normalised or discarded by the HTML parser inside an attribute
+// value. Path and ACE attributes must recover the server-supplied characters.
+export function escAttr(v) {
+  return esc(v).replace(/[\u0000-\u001f\u007f]/g, (ch) => '&#' + ch.charCodeAt(0) + ';');
 }
 
 function fmtInt(n) {
@@ -448,7 +455,10 @@ function buildObjectHtml(browse) {
     const owners = ownerText(panel.owner);
     const groups = groupEntries(panel.dacl);
     const audit = Array.isArray(panel.sacl) ? panel.sacl : [];
-    const raw = ([]).concat(groups.own, groups.inherited, audit).join('\n');
+    // ACE order is semantic in NFSv4. The explanatory groups may regroup the
+    // DACL, but the raw view is exactly the server's DACL then SACL order.
+    const rawDacl = Array.isArray(panel.dacl) ? panel.dacl : [];
+    const raw = ([]).concat(rawDacl, audit).join('\n');
     const basename = String(panel.path || '').split('/').filter(Boolean).pop() || panel.path || '';
     const auditTag = audit.length ? '<span class="badge">Audit entries (' + audit.length + ')</span>' : '';
     const auditLine = audit.length
@@ -464,9 +474,27 @@ function buildObjectHtml(browse) {
       buildModeLine(panel.mode) + auditLine +
       buildAceGroup('Own entries', groups.own, objectWord) +
       buildAceGroup('Marked inherited', groups.inherited, objectWord) + auditGroup +
+      '<p class="aclpanel__note">' + esc(SMB_STATE_NOTE) + '</p>' +
       '<details class="object-panel__raw"><summary>Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
   }
   return '<div class="object-panel"><div class="pane__scroll">' + buttons + body + '</div></div>';
+}
+
+// comparedCaptureLines renders a captured ACE list in capture order. A viewed
+// baseline is consumed as a multiset: unchanged lines keep their place, new
+// lines say "new", and viewed lines absent from the capture say "removed".
+// With no baseline there is no honest comparison to make, so no marker appears.
+function comparedCaptureLines(captured, viewed) {
+  const current = Array.isArray(captured) ? captured : [];
+  if (!Array.isArray(viewed)) return current.join('\n');
+  const unmatched = viewed.slice();
+  const out = current.map((line) => {
+    const index = unmatched.indexOf(line);
+    if (index < 0) return 'new ' + line;
+    unmatched.splice(index, 1);
+    return line;
+  });
+  return out.concat(unmatched.map((line) => 'removed ' + line)).join('\n');
 }
 
 function capturedChangesHtml(browse) {
@@ -479,10 +507,18 @@ function capturedChangesHtml(browse) {
     if (!changedSinceViewed(examples[which], build, which)) continue;
     const path = which === 'dir' ? build.dir : build.file;
     const mode = which === 'dir' ? build.dirMode : build.fileMode;
+    const owner = which === 'dir' ? build.dirOwner : build.fileOwner;
     const aces = (which === 'dir' ? build.dirAces : build.fileAces) || [];
+    const sacl = (which === 'dir' ? build.dirSacl : build.fileSacl) || [];
+    const viewed = examples[which] && examples[which].view;
+    const viewedDacl = viewed && viewed.dacl;
+    const viewedSacl = viewed && viewed.sacl;
+    const ownerWords = ownerText(owner);
     blocks.push('<section class="captured-change"><h3>' + (which === 'dir' ? 'Folders copy from' : 'Files copy from') + '</h3>' +
       '<code>' + esc(path || '') + '</code>' + buildModeLine(mode) +
-      '<pre class="pre--raw">' + esc(aces.join('\n')) + '</pre></section>');
+      '<p class="aclpanel__owner">' + esc(ownerWords.owner) + '   ' + esc(ownerWords.group) + '</p>' +
+      '<h4>DACL</h4><pre class="pre--raw">' + esc(comparedCaptureLines(aces, viewedDacl)) + '</pre>' +
+      '<h4>Audit entries (SACL)</h4><pre class="pre--raw">' + esc(comparedCaptureLines(sacl, viewedSacl)) + '</pre></section>');
   }
   return blocks.join('');
 }
@@ -536,11 +572,19 @@ export function renderBuild(vm) {
   const examples = b.examples || { dir: null, file: null };
   const proof = b.proof || { state: 'none', dir: '', error: '' };
   const build = b.staged;
+  const refusal = build && build.error ? plainError(build.error) : null;
   const marked = !!(examples.dir && examples.file);
   const busy = !!v.busy || !!b.building;
   const nextSection = proof.state !== 'proven' ? 1 : !marked ? 2 : 3;
-  const banner = build
+  const banner = build && !refusal
     ? '<div class="notice notice--warn" role="status">These permissions changed since you viewed them.</div>'
+    : '';
+  const refusalBlock = refusal
+    ? '<div class="verdict verdict--bad">' +
+      '<p class="verdict__head">' + icon('i-alert') + '<span class="verdict__tone">Attention</span></p>' +
+      '<h2 class="verdict__title">' + esc(refusal.sentence) + '</h2>' +
+      '<p class="verdict__line" aria-live="polite">' + esc(refusal.action) + '</p>' +
+      '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button></div>'
     : '';
   const proofText = proof.state === 'proving'
     ? 'Proving safe reads…'
@@ -580,7 +624,7 @@ export function renderBuild(vm) {
     '<div class="build-one-screen">' + heading('Build the spec') +
     '<p class="screen__line">This step only reads. Nothing is written to the tree.</p>' +
     '<div class="build-grid">' + buildTreeHtml(v.tree, b) +
-    '<div class="build-object"><div class="pane__scroll">' + banner + capturedChangesHtml(b) + buildObjectHtml(b) + '</div></div>' + right + '</div>' +
+    '<div class="build-object"><div class="pane__scroll">' + banner + refusalBlock + capturedChangesHtml(b) + buildObjectHtml(b) + '</div></div>' + right + '</div>' +
     footer + '</div>'
   );
 }
@@ -1000,7 +1044,7 @@ export function renderBrowseDialog(vm) {
       const act = kind === 'dir' ? 'browse-enter' : 'browse-pick';
       return (
         '<li class="browerow">' +
-        '<button type="button" class="browerow__name' + (selectable ? '' : ' is-disabled') + '" data-action="' + esc(act) + '" data-path="' + esc(e.path) + '"' +
+        '<button type="button" class="browerow__name' + (selectable ? '' : ' is-disabled') + '" data-action="' + esc(act) + '" data-path="' + escAttr(e.path) + '"' +
         (selectable ? '' : ' disabled') + '>' +
         icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +
         (e.isSymlink ? ' <span class="browerow__tag">symlink</span>' : '') +
@@ -1069,7 +1113,7 @@ function treeCrumbs(v) {
   const rootSegs = treeSegs(root);
   const rootLabel = rootSegs.length ? rootSegs[rootSegs.length - 1] : '/';
   let out =
-    '<button type="button" id="crumb-' + esc(treeKey(root)) + '" class="crumb" data-action="tree-crumb" data-path="' + esc(root) + '">' + esc(rootLabel) + '</button>';
+    '<button type="button" id="crumb-' + esc(treeKey(root)) + '" class="crumb" data-action="tree-crumb" data-path="' + escAttr(root) + '">' + esc(rootLabel) + '</button>';
   const sel = String(v.path || root);
   const rootClean = String(root).replace(/\/+$/, '');
   if (sel === root || (rootClean && sel.indexOf(rootClean + '/') === 0)) {
@@ -1078,7 +1122,7 @@ function treeCrumbs(v) {
       p = treeJoin(p, seg);
       out +=
         '<span class="crumb__sep" aria-hidden="true">/</span>' +
-        '<button type="button" id="crumb-' + esc(treeKey(p)) + '" class="crumb" data-action="tree-crumb" data-path="' + esc(p) + '">' + esc(seg) + '</button>';
+        '<button type="button" id="crumb-' + esc(treeKey(p)) + '" class="crumb" data-action="tree-crumb" data-path="' + escAttr(p) + '">' + esc(seg) + '</button>';
     }
   }
   return out;
@@ -1117,7 +1161,7 @@ function treeRows(v, path, browse) {
       const child = (v.nodes || {})[e.path];
       const expanded = kind === 'dir' && e.path !== path && !!(child && child.expanded);
       const twist = kind === 'dir'
-        ? '<button type="button" id="twist-' + esc(treeKey(e.path)) + '" class="browerow__twist" data-action="tree-toggle" data-path="' + esc(e.path) +
+        ? '<button type="button" id="twist-' + esc(treeKey(e.path)) + '" class="browerow__twist" data-action="tree-toggle" data-path="' + escAttr(e.path) +
           '" aria-label="' + esc((expanded ? 'Collapse ' : 'Expand ') + e.name) + '">' + (expanded ? '▾' : '▸') + '</button>'
         : '<span class="browerow__twist browerow__twist--leaf" aria-hidden="true"></span>';
       const readTree = !!browse;
@@ -1131,10 +1175,10 @@ function treeRows(v, path, browse) {
       const nameBtn = e.isSymlink && readTree
         ? '<span id="row-' + esc(treeKey(e.path)) + '" class="browerow__name is-disabled">' + rowText + '</span>'
         : '<button type="button" id="row-' + esc(treeKey(e.path)) + '" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
-          '" data-action="tree-select" data-kind="' + esc(kind) + '" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + esc(e.path) + '"' +
+          '" data-action="tree-select" data-kind="' + esc(kind) + '" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + escAttr(e.path) + '"' +
           (selectable ? '' : ' disabled') + '>' + rowText + '</button>';
       const setFolder = readTree && kind === 'dir'
-        ? '<button type="button" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + esc(e.path) + '">Set Folder</button>'
+        ? '<button type="button" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + escAttr(e.path) + '">Set Folder</button>'
         : '';
       const kids = expanded
         ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) + treeRows(v, e.path, browse) +

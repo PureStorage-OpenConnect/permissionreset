@@ -168,6 +168,11 @@ export function modeText(mode) {
   return special.toString(8) + three + ' (' + rwx + ')';
 }
 
+// SMB_STATE_NOTE states which inheritance facts an NFS ACL read cannot show.
+// Both the capture summary and the per-object ACL view use the same wording.
+export const SMB_STATE_NOTE =
+  'SMB-only state (protected, auto-inherit) is not visible over NFS; inherited flags are shown per entry.';
+
 // rulesSummary is the "The spec will apply" block: the two result sentences
 // (entry counts from the two example ACLs) and the note of what this view
 // cannot show (design 13.2's closing paragraph — SMB-only state is not read
@@ -183,9 +188,7 @@ export function rulesSummary(dirAces, fileAces) {
       'Every folder under the folder to repair gets the folder permissions (' + dn + ' entries).',
       'Every file gets the file permissions (' + fn + ' entries).',
     ],
-    notes: [
-      'SMB-only state (protected, auto-inherit) is not visible over NFS; inherited flags are shown per entry.',
-    ],
+    notes: [SMB_STATE_NOTE],
   };
 }
 
