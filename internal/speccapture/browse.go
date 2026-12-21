@@ -1,6 +1,7 @@
 package speccapture
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -12,8 +13,94 @@ import (
 // ProofDomain identifies the filesystem covered by a successful browse proof.
 // FSID zero is unknown and never authorizes a read.
 type ProofDomain struct {
-	FSID  uint64
-	Epoch uint64
+	FSID      uint64
+	FSIDMajor uint64
+	FSIDMinor uint64
+	FSIDKnown bool
+	Server    string
+	Epoch     uint64
+}
+
+// HandlePinner resolves a fresh handle that cannot be replaced by a later
+// path-to-filehandle cache lookup or stale-handle name recovery.
+type HandlePinner interface {
+	ResolveFresh(string) (transport.Ref, error)
+}
+
+// ServerKeyReader exposes a stable server-incarnation key for full proof-domain
+// comparisons. A redial must change the key.
+type ServerKeyReader interface {
+	ServerKey() string
+}
+
+func pinnedReadRef(r Reader, ref transport.Ref) (transport.Ref, error) {
+	pinner, ok := r.(HandlePinner)
+	if !ok {
+		return ref, nil
+	}
+	return pinner.ResolveFresh(ref.Path)
+}
+
+func proofDomainFor(r Reader, attr transport.Attr, epoch uint64) (ProofDomain, error) {
+	domain := ProofDomain{
+		FSID: attr.FSID, FSIDMajor: attr.FSIDMajor, FSIDMinor: attr.FSIDMinor,
+		FSIDKnown: attr.FSIDKnown, Epoch: epoch,
+	}
+	keyReader, hasServerKey := r.(ServerKeyReader)
+	if !attr.FSIDKnown {
+		if hasServerKey {
+			return ProofDomain{}, errors.New("full fsid4 is unavailable")
+		}
+		if attr.FSID == 0 {
+			return ProofDomain{}, errors.New("filesystem id is unavailable")
+		}
+		return domain, nil
+	}
+	if !hasServerKey {
+		return ProofDomain{}, errors.New("server identity is unavailable for full fsid4 proof binding")
+	}
+	domain.Server = keyReader.ServerKey()
+	if domain.Server == "" {
+		return ProofDomain{}, errors.New("server identity is unavailable")
+	}
+	if attr.FSIDMajor == 0 && attr.FSIDMinor == 0 {
+		return ProofDomain{}, errors.New("full fsid4 is zero")
+	}
+	return domain, nil
+}
+
+func currentServerKey(r Reader) string {
+	if keyReader, ok := r.(ServerKeyReader); ok {
+		return keyReader.ServerKey()
+	}
+	return ""
+}
+
+func proofDomainMatches(r Reader, attr transport.Attr, domain ProofDomain) bool {
+	if !domain.FSIDKnown {
+		return domain.FSID != 0 && attr.FSID == domain.FSID
+	}
+	if !attr.FSIDKnown || (attr.FSIDMajor == 0 && attr.FSIDMinor == 0) ||
+		attr.FSIDMajor != domain.FSIDMajor || attr.FSIDMinor != domain.FSIDMinor {
+		return false
+	}
+	keyReader, ok := r.(ServerKeyReader)
+	return ok && domain.Server != "" && keyReader.ServerKey() == domain.Server
+}
+
+func verifyPinnedHandle(r Reader, ref transport.Ref) error {
+	pinner, ok := r.(HandlePinner)
+	if !ok {
+		return nil
+	}
+	fresh, err := pinner.ResolveFresh(ref.Path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(fresh.FH, ref.FH) {
+		return ErrObjectChanged
+	}
+	return nil
 }
 
 // ProveReads proves the audit bypass with a disposable probe under probeDir and
@@ -30,7 +117,14 @@ func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error
 	if hasEpoch {
 		epoch = epochReader.ProofEpoch()
 	}
-	attr, err := r.Stat(transport.Ref{Path: probeDir})
+	probeRef, err := pinnedReadRef(r, transport.Ref{Path: probeDir})
+	if err != nil {
+		if isNotExist(err) {
+			return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q %w", probeDir, ErrDirMissing)
+		}
+		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("resolve probe directory %q: %w", probeDir, err)
+	}
+	attr, err := r.Stat(probeRef)
 	if err != nil {
 		if isNotExist(err) {
 			return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q %w", probeDir, ErrDirMissing)
@@ -43,13 +137,15 @@ func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error
 	if !attr.IsDir {
 		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q %w", probeDir, ErrNotDir)
 	}
-	if attr.FSID == 0 {
-		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q: filesystem id is unavailable", probeDir)
+	domain, err := proofDomainFor(r, attr, epoch)
+	if err != nil {
+		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q: %w", probeDir, err)
 	}
 
 	var proof auditproof.Proof
 	_, _, err = proveReadSafe(r, Options{
-		ProbeDir: probeDir,
+		ProbeDir:    probeDir,
+		probeDirRef: probeRef,
 		OnProof: func(p auditproof.Proof) {
 			proof = p
 		},
@@ -62,7 +158,7 @@ func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error
 			return auditproof.Proof{}, ProofDomain{}, err
 		}
 	}
-	return proof, ProofDomain{FSID: attr.FSID, Epoch: epoch}, nil
+	return proof, domain, nil
 }
 
 // ObjectView is one object's permission data for display.
@@ -101,6 +197,11 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 		epochReader.FenceACLReads(domain.Epoch)
 		defer epochReader.ClearACLFence()
 	}
+	pinnedRef, err := pinnedReadRef(r, ref)
+	if err != nil {
+		return ObjectView{}, fmt.Errorf("resolve object %q: %w", ref.Path, err)
+	}
+	ref = pinnedRef
 	attr, err := r.Stat(ref)
 	if err != nil {
 		return ObjectView{}, fmt.Errorf("stat object %q: %w", ref.Path, err)
@@ -108,8 +209,9 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 	if attr.Kind == transport.KindSymlink {
 		return ObjectView{}, fmt.Errorf("object %q %w", ref.Path, ErrSymlinkObject)
 	}
-	if domain.FSID == 0 || attr.FSID != domain.FSID {
-		return ObjectView{}, fmt.Errorf("object %q (filesystem %d, proof filesystem %d): %w", ref.Path, attr.FSID, domain.FSID, ErrDifferentFilesystem)
+	if !proofDomainMatches(r, attr, domain) {
+		return ObjectView{}, fmt.Errorf("object %q (filesystem %d:%d on %q, proof filesystem %d:%d on %q): %w",
+			ref.Path, attr.FSIDMajor, attr.FSIDMinor, currentServerKey(r), domain.FSIDMajor, domain.FSIDMinor, domain.Server, ErrDifferentFilesystem)
 	}
 
 	if admit != nil {
@@ -140,8 +242,14 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 	}
 	owner, ownerErr := readOwnerInfo(r, ref)
 	owner, recheckErr := recheckOwnerACL(r, ref, raw, owner)
-	if err := mapProofReadError(recheckErr); errors.Is(err, ErrProofReplaced) {
-		return ObjectView{}, err
+	for _, stageErr := range []error{ownerErr, recheckErr} {
+		err := mapProofReadError(stageErr)
+		if errors.Is(err, ErrProofReplaced) || errors.Is(err, ErrObjectChanged) {
+			return ObjectView{}, err
+		}
+	}
+	if err := verifyPinnedHandle(r, ref); err != nil {
+		return ObjectView{}, fmt.Errorf("object %q changed while being read: %w", ref.Path, err)
 	}
 
 	lines, err := nfs4acl.FormatACL(raw)

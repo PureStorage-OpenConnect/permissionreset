@@ -186,6 +186,11 @@ var ErrNotPureServer = errors.New("--transport=userspace requires a FlashBlade; 
 // branch, and nothing else about the gate has to move.
 var ErrFlashArrayNotSupported = errors.New("--transport=userspace does not support FlashArray File; use the default kernel transport")
 
+// ErrObjectChanged reports that a pinned object handle is no longer usable.
+// Such a handle is never re-resolved by path: the name may now identify a
+// different object, so the selected-object read fails closed instead.
+var ErrObjectChanged = errors.New("selected object changed or its handle became stale")
+
 // isFlashArrayIdentity reports whether EXCHANGE_ID identified a FlashArray.
 //
 // Substring match on the implementation NAME, which is measured as
@@ -756,6 +761,34 @@ func (c *Client) ServerIdentity() *ServerIdentity {
 	return &id
 }
 
+// ServerKey identifies the server incarnation used for proof-domain reads.
+// The connection epoch changes on every redial, so equal keys cannot span a
+// redial even when the server repeats its EXCHANGE_ID identity.
+func (c *Client) ServerKey() string {
+	if c == nil {
+		return ""
+	}
+	id := c.ServerIdentity()
+	if id == nil {
+		return fmt.Sprintf("%q\x00%d", c.cfg.Server, c.ProofEpoch())
+	}
+	return fmt.Sprintf("%q\x00%d\x00%q\x00%d\x00%q", c.cfg.Server, c.ProofEpoch(), id.Owner, id.Minor, id.Scope)
+}
+
+// ResolveFresh resolves objectPath without reading or populating fhCache. The
+// returned handle is pinned so later reads cannot silently switch objects.
+func (c *Client) ResolveFresh(objectPath string) (transport.Ref, error) {
+	fh, err := c.resolvePathFresh(context.Background(), objectPath)
+	if err != nil {
+		return transport.Ref{}, err
+	}
+	cleaned, err := normalizeAbsolutePath("object", objectPath, "")
+	if err != nil {
+		return transport.Ref{}, err
+	}
+	return transport.Ref{Path: cleaned, FH: fh, Pinned: true}, nil
+}
+
 // Root returns the target resolved during construction. The cache lookup matters
 // after stale-filehandle recovery: it makes a subsequent Root call return the
 // replacement rather than the handle originally negotiated.
@@ -895,6 +928,17 @@ func (c *Client) readDirInternal(ctx context.Context, ref transport.Ref, acl []b
 			status uint32
 			reply  readDirReply
 		)
+		var recoverStale func(context.Context) error
+		if !ref.Pinned || len(ref.FH) == 0 {
+			recoverStale = func(recoveryCtx context.Context) error {
+				resolved, resolveErr := c.resolvePath(recoveryCtx, ref.Path)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				fh = resolved
+				return nil
+			}
+		}
 		reply, err = retryCall(c, ctx, entry, "read directory "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
 			var callErr error
 			status, reply, callErr = c.sessionDoFast(callCtx, entry, ops)
@@ -921,16 +965,9 @@ func (c *Client) readDirInternal(ctx context.Context, ref transport.Ref, acl []b
 				return NFS4_OK, reply, nil
 			}
 			return status, reply, callErr
-		}, func(recoveryCtx context.Context) error {
-			resolved, resolveErr := c.resolvePath(recoveryCtx, ref.Path)
-			if resolveErr != nil {
-				return resolveErr
-			}
-			fh = resolved
-			return nil
-		})
+		}, recoverStale)
 		if err != nil {
-			return nil, false, false, err
+			return nil, false, false, mapPinnedHandleError(ref.Pinned && len(ref.FH) != 0, err)
 		}
 
 		// Check SETATTR result if we sent it and READDIR succeeded.
@@ -1147,7 +1184,10 @@ func (page *readDirPage) addEntry(parentPath string, rawName []byte, cookie uint
 		}
 		child.AttrsKnown = true
 		child.Mode = binary.BigEndian.Uint32(modeValue) & 0o7777
-		child.FSID = foldFSID(binary.BigEndian.Uint64(fsidValue[:8]), binary.BigEndian.Uint64(fsidValue[8:]))
+		child.FSIDMajor = binary.BigEndian.Uint64(fsidValue[:8])
+		child.FSIDMinor = binary.BigEndian.Uint64(fsidValue[8:])
+		child.FSID = foldFSID(child.FSIDMajor, child.FSIDMinor)
+		child.FSIDKnown = true
 	}
 	page.entries = append(page.entries, child)
 	page.cookie = cookie
@@ -1275,6 +1315,9 @@ func (c *Client) stat(ctx context.Context, ref transport.Ref) (transport.Attr, e
 	return transport.Attr{
 		Mode:      mode & 0o7777,
 		FSID:      foldFSID(major, minor),
+		FSIDMajor: major,
+		FSIDMinor: minor,
+		FSIDKnown: true,
 		IsDir:     xdr.Nfs_ftype4(fileType) == xdr.NF4DIR,
 		IsSymlink: xdr.Nfs_ftype4(fileType) == xdr.NF4LNK,
 		Kind:      kindFromNFSType(xdr.Nfs_ftype4(fileType)),
@@ -1984,16 +2027,21 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 			c.cfg.ProbeWarnings(msg)
 		}
 	}
-	return probeTargetWith(
+	target, isDir, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) {
 			if ref.Path == "" {
-				return c.currentRef(c.exportRoot), nil
+				root := c.currentRef(c.exportRoot)
+				root.Pinned = true
+				return root, nil
 			}
-			fh, err := c.resolvePath(ctx, ref.Path)
+			if ref.Pinned && len(ref.FH) != 0 {
+				return cloneRef(ref), nil
+			}
+			fh, err := c.resolvePathFresh(ctx, ref.Path)
 			if err != nil {
 				return transport.Ref{}, err
 			}
-			return transport.Ref{Path: ref.Path, FH: fh}, nil
+			return transport.Ref{Path: ref.Path, FH: fh, Pinned: true}, nil
 		},
 		func(dirRef transport.Ref, name string) (transport.Ref, error) {
 			return c.mkdir(ctx, dirRef, name, nil, 0o700)
@@ -2012,6 +2060,13 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 		probeName,
 		warn,
 	)
+	if err != nil {
+		return transport.Ref{}, false, cleanup, err
+	}
+	// The audit proof must address only the object this CREATE returned. A stale
+	// handle therefore fails the proof instead of re-resolving the probe name.
+	target.Pinned = true
+	return target, isDir, cleanup, nil
 }
 
 // removeProbeVerified removes name under dirRef, and only after LOOKUP+GETATTR
@@ -2403,7 +2458,7 @@ func (c *Client) currentRef(base transport.Ref) transport.Ref {
 }
 
 func cloneRef(ref transport.Ref) transport.Ref {
-	return transport.Ref{Path: ref.Path, FH: append([]byte(nil), ref.FH...)}
+	return transport.Ref{Path: ref.Path, FH: append([]byte(nil), ref.FH...), Pinned: ref.Pinned}
 }
 
 func (c *Client) cachedFilehandle(objectPath string) ([]byte, bool) {
@@ -2460,6 +2515,11 @@ func (c *Client) filehandleForRef(ctx context.Context, ref transport.Ref) ([]byt
 	if !strings.HasPrefix(ref.Path, "/") {
 		return nil, fmt.Errorf("nfs41: object path must be absolute: %q", ref.Path)
 	}
+	// A pinned reference is an identity assertion, not a path lookup request.
+	// Never replace its handle with a cached value and never write it to fhCache.
+	if ref.Pinned && len(ref.FH) != 0 {
+		return append([]byte(nil), ref.FH...), nil
+	}
 	// The cache wins over a caller's old Ref.FH so stale-filehandle recovery
 	// persists across later operations on the same Ref. READDIR deliberately does
 	// NOT seed it: the filehandles it returns reach the apply workers inside the
@@ -2476,9 +2536,20 @@ func (c *Client) filehandleForRef(ctx context.Context, ref transport.Ref) ([]byt
 	return c.resolvePath(ctx, ref.Path)
 }
 
-// resolvePath performs one PUTROOTFH + LOOKUP* + GETFH chain and caches a copy
-// of the returned handle rather than retaining a slice into the RPC reply.
+// resolvePath performs one LOOKUP chain and caches a copy of the returned
+// handle rather than retaining a slice into the RPC reply.
 func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, error) {
+	return c.resolvePathMode(ctx, objectPath, true)
+}
+
+// resolvePathFresh performs the same LOOKUP chain without consulting or
+// populating fhCache. Its export-root base is the handle negotiated at Init,
+// not a path-cache entry.
+func (c *Client) resolvePathFresh(ctx context.Context, objectPath string) ([]byte, error) {
+	return c.resolvePathMode(ctx, objectPath, false)
+}
+
+func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheResult bool) ([]byte, error) {
 	cleaned, err := normalizeAbsolutePath("object", objectPath, "")
 	if err != nil {
 		return nil, err
@@ -2493,7 +2564,11 @@ func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, er
 	// Chaining WITHIN a filesystem is fine, and Init already holds the export
 	// root's filehandle, so starting from PUTFH costs nothing and never crosses.
 	if base, rel, ok := c.resolveBaseFor(cleaned); ok {
-		return c.resolveComponents(ctx, cleaned, cleaned, OpPutFH(base), rel)
+		cacheAs := ""
+		if cacheResult {
+			cacheAs = cleaned
+		}
+		return c.resolveComponents(ctx, cleaned, cacheAs, OpPutFH(base), rel)
 	}
 
 	// No export root yet: walk from the pseudo-filesystem root, ONE component per
@@ -2505,7 +2580,11 @@ func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, er
 		components = strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
 	}
 	if len(components) == 0 {
-		return c.resolveComponents(ctx, cleaned, cleaned, OpPutRootFH(), nil)
+		cacheAs := ""
+		if cacheResult {
+			cacheAs = cleaned
+		}
+		return c.resolveComponents(ctx, cleaned, cacheAs, OpPutRootFH(), nil)
 	}
 	// Only the LAST step is cached under `cleaned`. Caching an intermediate step
 	// there would file a parent directory's filehandle under the full path and
@@ -2513,7 +2592,7 @@ func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, er
 	position := OpPutRootFH()
 	for i, component := range components {
 		cacheAs := ""
-		if i == len(components)-1 {
+		if cacheResult && i == len(components)-1 {
 			cacheAs = cleaned
 		}
 		fh, err := c.resolveComponents(ctx, cleaned, cacheAs, position, []string{component})
@@ -2709,6 +2788,17 @@ func (c *Client) callRefFast(ctx context.Context, ref transport.Ref, label strin
 	return c.callRefFastGuarded(ctx, ref, label, nil, build)
 }
 
+func mapPinnedHandleError(pinned bool, err error) error {
+	if !pinned || err == nil || errors.Is(err, ErrObjectChanged) {
+		return err
+	}
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) && (statusErr.Status == NFS4ERR_STALE || statusErr.Status == NFS4ERR_BADHANDLE) {
+		return fmt.Errorf("%w: %w", ErrObjectChanged, err)
+	}
+	return err
+}
+
 func (c *Client) callRefFastGuarded(ctx context.Context, ref transport.Ref, label string, guard func() error, build func([]byte) []xdr.Nfs_argop4) (readDirReply, error) {
 	fh, err := c.filehandleForRef(ctx, ref)
 	if err != nil {
@@ -2719,21 +2809,30 @@ func (c *Client) callRefFastGuarded(ctx context.Context, ref transport.Ref, labe
 		return readDirReply{}, fmt.Errorf("nfs41: %s %s: %w", label, ref.Path, err)
 	}
 
-	return retryCall(c, ctx, entry, label+" "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
+	pinned := ref.Pinned && len(ref.FH) != 0
+	var recoverStale func(context.Context) error
+	if !pinned {
+		recoverStale = func(recoveryCtx context.Context) error {
+			resolved, err := c.resolvePath(recoveryCtx, ref.Path)
+			if err != nil {
+				return err
+			}
+			fh = resolved
+			return nil
+		}
+	}
+	reply, err := retryCall(c, ctx, entry, label+" "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
 		if guard != nil {
 			if err := guard(); err != nil {
 				return 0, readDirReply{}, err
 			}
 		}
 		return c.sessionDoFast(callCtx, entry, build(append([]byte(nil), fh...)))
-	}, func(recoveryCtx context.Context) error {
-		resolved, err := c.resolvePath(recoveryCtx, ref.Path)
-		if err != nil {
-			return err
-		}
-		fh = resolved
-		return nil
-	})
+	}, recoverStale)
+	if err != nil {
+		return readDirReply{}, mapPinnedHandleError(pinned, err)
+	}
+	return reply, nil
 }
 
 func (c *Client) pickEntry() (*poolEntry, error) {

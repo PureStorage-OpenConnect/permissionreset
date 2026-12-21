@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
@@ -216,6 +217,9 @@ func (a *App) ReadObject(path string) (ObjectResult, error) {
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, speccapture.ErrObjectChanged) {
+			return ObjectResult{}, fmt.Errorf("the selected object changed while it was being read; select it again: %w", err)
+		}
 		if errors.Is(err, speccapture.ErrProofReplaced) {
 			a.dropProofForTicket(proof.ticket, proof.gen, s)
 			return ObjectResult{}, errNoProof

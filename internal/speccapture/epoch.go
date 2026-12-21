@@ -19,6 +19,11 @@ type EpochReader interface {
 // audit-bypass proof. The proof no longer authorizes ACL reads.
 var ErrProofReplaced = errors.New("safe-read proof belongs to a replaced connection session")
 
+// ErrObjectChanged reports that the selected object's identity changed during a
+// read, or that its pinned handle became stale. It is an object-local failure,
+// not a revocation of the browse proof.
+var ErrObjectChanged = nfs41.ErrObjectChanged
+
 func requireProofEpoch(r EpochReader, epoch uint64) error {
 	if current := r.ProofEpoch(); current != epoch {
 		return fmt.Errorf("%w: proof epoch %d, current epoch %d", ErrProofReplaced, epoch, current)

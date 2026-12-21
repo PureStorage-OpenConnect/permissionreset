@@ -241,6 +241,10 @@ type Options struct {
 	// an unprivileged read empties inherited auditing, that read can change
 	// the exemplars. Ignored when ProbeDir is set.
 	AcceptUnprovenRead bool
+
+	// probeDirRef carries the fresh pinned probe handle resolved by the caller
+	// through the proof, so the probe cannot be retargeted by name on stale.
+	probeDirRef transport.Ref
 }
 
 // ErrUnprovenRead reports a capture asked to read exemplar ACLs with neither
@@ -266,20 +270,30 @@ var ErrNotDir = errors.New("is not a directory")
 // non-directory wraps ErrNotDir, and any other stat failure is returned
 // wrapped as is.
 func CheckWorkDir(r Reader, path, label string) error {
-	a, err := r.Stat(transport.Ref{Path: path})
+	return checkWorkDirRef(r, transport.Ref{Path: path}, label)
+}
+
+func checkWorkDirRef(r Reader, ref transport.Ref, label string) error {
+	_, err := checkWorkDirAttr(r, ref, label)
+	return err
+}
+
+func checkWorkDirAttr(r Reader, ref transport.Ref, label string) (transport.Attr, error) {
+	path := ref.Path
+	a, err := r.Stat(ref)
 	if err != nil {
 		if isNotExist(err) {
-			return fmt.Errorf("%s %q %w", label, path, ErrDirMissing)
+			return transport.Attr{}, fmt.Errorf("%s %q %w", label, path, ErrDirMissing)
 		}
-		return fmt.Errorf("%s %q: %w", label, path, err)
+		return transport.Attr{}, fmt.Errorf("%s %q: %w", label, path, err)
 	}
 	if a.IsSymlink {
-		return fmt.Errorf("%s %q %w (it is a symlink, which is never followed)", label, path, ErrNotDir)
+		return transport.Attr{}, fmt.Errorf("%s %q %w (it is a symlink, which is never followed)", label, path, ErrNotDir)
 	}
 	if !a.IsDir {
-		return fmt.Errorf("%s %q %w", label, path, ErrNotDir)
+		return transport.Attr{}, fmt.Errorf("%s %q %w", label, path, ErrNotDir)
 	}
-	return nil
+	return a, nil
 }
 
 // nfsStatuser is implemented by the userspace client's status errors.
@@ -307,10 +321,18 @@ func proveReadSafe(r Reader, opts Options) (note string, proved bool, err error)
 		if !ok {
 			return "", false, fmt.Errorf("probe directory %q: this transport cannot create a disposable probe", opts.ProbeDir)
 		}
-		if err := CheckWorkDir(r, opts.ProbeDir, "probe directory"); err != nil {
+		probeRef := opts.probeDirRef
+		if probeRef.Path == "" {
+			var err error
+			probeRef, err = pinnedReadRef(r, transport.Ref{Path: opts.ProbeDir})
+			if err != nil {
+				return "", false, fmt.Errorf("resolve probe directory %q: %w", opts.ProbeDir, err)
+			}
+		}
+		if err := checkWorkDirRef(r, probeRef, "probe directory"); err != nil {
 			return "", false, err
 		}
-		proof, err := auditproof.Prove(p, transport.Ref{Path: opts.ProbeDir})
+		proof, err := auditproof.Prove(p, probeRef)
 		if err != nil {
 			return "", false, fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
 		}
@@ -380,6 +402,15 @@ func Capture(r Reader, dir, file transport.Ref) (*Result, error) {
 
 // CaptureWithOptions is Capture with the audit-ACE output choice made explicit.
 func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Result, error) {
+	var err error
+	dir, err = pinnedReadRef(r, dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve directory exemplar %q: %w", dir.Path, err)
+	}
+	file, err = pinnedReadRef(r, file)
+	if err != nil {
+		return nil, fmt.Errorf("resolve file exemplar %q: %w", file.Path, err)
+	}
 	// Stat both exemplars before touching any ACL.
 	dirAttr, err := r.Stat(dir)
 	if err != nil {
@@ -413,6 +444,31 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		return nil, fmt.Errorf("file exemplar %q is not a regular file", file.Path)
 	}
 
+	// Bind the exemplars to the probe's full server/filesystem domain before
+	// even the disposable proof reads an ACL. The check is repeated after the
+	// proof to close any identity change during the probe.
+	if opts.ProbeDir != "" {
+		probeRef, err := pinnedReadRef(r, transport.Ref{Path: opts.ProbeDir})
+		if err != nil {
+			if isNotExist(err) {
+				return nil, fmt.Errorf("probe directory %q %w", opts.ProbeDir, ErrDirMissing)
+			}
+			return nil, fmt.Errorf("resolve probe directory %q: %w", opts.ProbeDir, err)
+		}
+		opts.probeDirRef = probeRef
+		probeAttr, err := checkWorkDirAttr(r, probeRef, "probe directory")
+		if err != nil {
+			return nil, err
+		}
+		domain, err := proofDomainFor(r, probeAttr, 0)
+		if err != nil {
+			return nil, fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
+		}
+		if !proofDomainMatches(r, dirAttr, domain) || !proofDomainMatches(r, fileAttr, domain) {
+			return nil, fmt.Errorf("capture filesystems do not match the probe's full fsid4 and server: %w", ErrDifferentFilesystem)
+		}
+	}
+
 	// Prove the read is safe before either ACL is read (PS-02): the warning
 	// about unprivileged reads further down comes too late to protect them.
 	epochReader, hasEpoch := r.(EpochReader)
@@ -432,18 +488,22 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		defer epochReader.ClearACLFence()
 	}
 	if proved {
-		// The proof authorizes reads only on the probe directory's filesystem.
-		// Reuse the exemplar attributes validated above, and re-stat the probe
-		// after the proof so neither exemplar can switch to an unproven domain.
-		probeAttr, err := r.Stat(transport.Ref{Path: opts.ProbeDir})
+		// Re-resolve the probe after proof and compare the full fsid4 and server
+		// identity again before authorizing either exemplar ACL read.
+		probeRef, err := pinnedReadRef(r, transport.Ref{Path: opts.ProbeDir})
 		if err != nil {
-			return nil, fmt.Errorf("stat probe directory %q after proof: %w", opts.ProbeDir, err)
+			return nil, fmt.Errorf("resolve probe directory %q after proof: %w", opts.ProbeDir, err)
 		}
-		if probeAttr.FSID == 0 || dirAttr.FSID == 0 || fileAttr.FSID == 0 ||
-			dirAttr.FSID != probeAttr.FSID || fileAttr.FSID != probeAttr.FSID {
-			return nil, fmt.Errorf(
-				"capture filesystems (probe %d, directory %d, file %d): %w",
-				probeAttr.FSID, dirAttr.FSID, fileAttr.FSID, ErrDifferentFilesystem)
+		probeAttr, err := checkWorkDirAttr(r, probeRef, "probe directory")
+		if err != nil {
+			return nil, fmt.Errorf("after proof: %w", err)
+		}
+		domain, err := proofDomainFor(r, probeAttr, proofEpoch)
+		if err != nil {
+			return nil, fmt.Errorf("probe directory %q after proof: %w", opts.ProbeDir, err)
+		}
+		if !proofDomainMatches(r, dirAttr, domain) || !proofDomainMatches(r, fileAttr, domain) {
+			return nil, fmt.Errorf("capture filesystems do not match the probe's full fsid4 and server: %w", ErrDifferentFilesystem)
 		}
 	}
 
@@ -490,9 +550,15 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		fileOwner, fileOwnerErr = readOwnerInfo(r, file)
 		owner, fileOwner, dirRecheckErr, fileRecheckErr = recheckOwnerACLs(r, dir, file, dirRaw, fileRaw, owner, fileOwner)
 	}
-	for _, recheckErr := range []error{dirRecheckErr, fileRecheckErr} {
-		if err := mapProofReadError(recheckErr); errors.Is(err, ErrProofReplaced) {
+	for _, stageErr := range []error{dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr} {
+		err := mapProofReadError(stageErr)
+		if errors.Is(err, ErrProofReplaced) || errors.Is(err, ErrObjectChanged) {
 			return nil, err
+		}
+	}
+	for _, ref := range []transport.Ref{dir, file} {
+		if err := verifyPinnedHandle(r, ref); err != nil {
+			return nil, fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, err)
 		}
 	}
 

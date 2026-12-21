@@ -244,6 +244,7 @@ func effectiveSlots(want, grant int, log func(string)) int {
 // and means "not asked", never "not a Pure array".
 type ServerIdentity struct {
 	Owner      string
+	Minor      uint64
 	Scope      string
 	ImplDomain string
 	ImplName   string
@@ -440,6 +441,7 @@ func ExchangeID(ctx context.Context, c *Conn, clientOwner []byte) (*ClientRegist
 
 	identity := &ServerIdentity{
 		Owner: string(ok.Eir_server_owner.So_major_id),
+		Minor: uint64(ok.Eir_server_owner.So_minor_id),
 		Scope: string(ok.Eir_server_scope),
 	}
 	if len(ok.Eir_server_impl_id) != 0 {

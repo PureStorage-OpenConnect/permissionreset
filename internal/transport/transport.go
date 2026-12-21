@@ -16,9 +16,14 @@ import "context"
 // filehandle possible, since the object can be looked up again from the root.
 //
 // FH is set only by the userspace transport and is nil on the kernel transport.
+//
+// Pinned, meaningful only to the userspace transport, requires a non-empty FH
+// to be used exactly as supplied. The path-to-filehandle cache is bypassed and
+// a stale or bad handle fails closed instead of being recovered by path.
 type Ref struct {
-	Path string
-	FH   []byte
+	Path   string
+	FH     []byte
+	Pinned bool
 }
 
 // Kind is the type of a filesystem object.
@@ -47,6 +52,11 @@ const (
 type Attr struct {
 	Mode uint32
 	FSID uint64
+	// FSIDMajor and FSIDMinor carry the unfolded NFS fsid4 when FSIDKnown is
+	// true. FSID remains the folded value used by existing consumers.
+	FSIDMajor uint64
+	FSIDMinor uint64
+	FSIDKnown bool
 	// Ino is the object's file id (st_ino) where the transport knows it, and
 	// 0 where it does not. The kernel transport fills it; --restore-from uses
 	// it to tell a recreated object from the one a snapshot holds.
@@ -85,6 +95,9 @@ type Dirent struct {
 	AttrsKnown bool
 	Mode       uint32
 	FSID       uint64
+	FSIDMajor  uint64
+	FSIDMinor  uint64
+	FSIDKnown  bool
 	// Ino is the file id READDIR returned (d_ino), set only by InoLister.
 	// 0 means unknown, not a file id.
 	Ino uint64

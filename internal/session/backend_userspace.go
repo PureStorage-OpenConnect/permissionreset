@@ -38,6 +38,14 @@ func (u *userspaceBackend) GetACL(ref transport.Ref) ([]byte, error) {
 	return u.client.GetACL(ref)
 }
 
+func (u *userspaceBackend) ResolveFresh(objectPath string) (transport.Ref, error) {
+	return u.client.ResolveFresh(objectPath)
+}
+
+func (u *userspaceBackend) ServerKey() string {
+	return u.client.ServerKey()
+}
+
 func (u *userspaceBackend) ProofEpoch() uint64 {
 	return u.client.ProofEpoch()
 }
