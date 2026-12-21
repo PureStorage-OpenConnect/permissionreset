@@ -1,0 +1,190 @@
+// browse.mjs — state for the one-screen Build spec (design section 14).
+// Pure data in, pure data out: no DOM, no API calls and no mutation of the
+// input state, so the node-driven Go tests can exercise every transition.
+//
+// A selection owns a monotonically increasing sequence. Only a read reply for
+// the current sequence and selected path may fill the panel; an old reply must
+// never draw a different object after the operator has moved on. Any proof
+// transition that invalidates reads also advances the sequence, retiring every
+// reply from the old proof. Examples survive a proof end, but their cached
+// views do not: changedSinceViewed therefore requires a fresh capture to be
+// staged before those examples can be accepted.
+
+export const ARROW_SETTLE_MS = 250;
+
+// initialBrowse returns the state for a new visit to the screen. lastDir is
+// only the remembered field default for this app run; it is not a proof and no
+// other part of the previous browse state carries across initialization.
+export function initialBrowse(prev) {
+  return {
+    proof: { state: 'none', dir: '', error: '' },
+    selected: null,
+    seq: 0,
+    panel: null,
+    cache: {},
+    examples: { dir: null, file: null },
+    staged: null,
+    lastDir: prev && typeof prev.lastDir === 'string' ? prev.lastDir : '',
+  };
+}
+
+const EVENT_TYPES = new Set([
+  'proofStarted',
+  'proofPassed',
+  'proofFailed',
+  'proofEnded',
+  'selected',
+  'readDone',
+  'readFailed',
+  'useForFolders',
+  'useForFiles',
+  'clearExample',
+  'staged',
+  'stageDropped',
+]);
+
+function retireReads(state) {
+  return {
+    ...state,
+    seq: state.seq + 1,
+    panel: null,
+    cache: {},
+    staged: null,
+  };
+}
+
+// browseReduce applies one event without modifying state. Unknown events and
+// inapplicable example buttons return the input object unchanged.
+export function browseReduce(state, event) {
+  const s = state || initialBrowse();
+  if (!event || !EVENT_TYPES.has(event.type)) return s;
+  switch (event.type) {
+    case 'proofStarted':
+      // Starting a new proof ends the old proof's reads immediately, including
+      // when the replacement proof later fails (design 14.10 item 4).
+      return {
+        ...retireReads(s),
+        proof: { state: 'proving', dir: event.dir || '', error: '' },
+      };
+    case 'proofPassed':
+      return {
+        ...s,
+        proof: { state: 'proven', dir: event.dir || '', error: '' },
+        lastDir: event.dir || '',
+      };
+    case 'proofFailed':
+      return {
+        ...retireReads(s),
+        proof: { state: 'failed', dir: event.dir || '', error: event.error || '' },
+      };
+    case 'proofEnded':
+      return {
+        ...retireReads(s),
+        proof: {
+          state: 'none',
+          dir: s.proof && typeof s.proof.dir === 'string' ? s.proof.dir : '',
+          error: '',
+        },
+      };
+    case 'selected':
+      return {
+        ...s,
+        selected: { path: event.path, kind: event.kind },
+        seq: s.seq + 1,
+        panel: null,
+      };
+    case 'readDone':
+      if (
+        event.seq !== s.seq ||
+        !s.selected ||
+        !event.result ||
+        event.result.path !== s.selected.path
+      ) {
+        return s;
+      }
+      return {
+        ...s,
+        panel: event.result,
+        cache: { ...s.cache, [event.result.path]: event.result },
+      };
+    case 'readFailed':
+      if (event.seq !== s.seq || !s.selected) return s;
+      return {
+        ...s,
+        panel: { path: s.selected.path, kind: s.selected.kind, error: event.error || '' },
+      };
+    case 'useForFolders':
+      if (!s.panel || s.panel.kind !== 'dir' || s.panel.error) return s;
+      return {
+        ...s,
+        examples: { ...s.examples, dir: { path: s.panel.path, view: s.panel } },
+        staged: null,
+      };
+    case 'useForFiles':
+      if (!s.panel || s.panel.kind !== 'file' || s.panel.error) return s;
+      return {
+        ...s,
+        examples: { ...s.examples, file: { path: s.panel.path, view: s.panel } },
+        staged: null,
+      };
+    case 'clearExample':
+      if (event.which !== 'dir' && event.which !== 'file') return s;
+      return {
+        ...s,
+        examples: { ...s.examples, [event.which]: null },
+        staged: null,
+      };
+    case 'staged':
+      return { ...s, staged: event.build };
+    case 'stageDropped':
+      return { ...s, staged: null };
+    default:
+      return s;
+  }
+}
+
+function sameOwner(a, b) {
+  const left = a || {};
+  const right = b || {};
+  return (
+    left.uid === right.uid &&
+    left.gid === right.gid &&
+    left.uidState === right.uidState &&
+    left.gidState === right.gidState
+  );
+}
+
+// changedSinceViewed compares the panel read used to mark an example with the
+// fresh BuildSpec result. CaptureResult's JSON calls the DACL fields dirAces /
+// fileAces (not dirDacl / fileDacl); SACL, mode and owner use the dir/file
+// prefix directly. Owner ids stay strings and are compared without numeric
+// coercion, alongside their independent uid/gid states.
+export function changedSinceViewed(example, built, which) {
+  if (!example || !example.view || !built) return true;
+  if (which !== 'dir' && which !== 'file') return true;
+  const view = example.view;
+  const acesField = which === 'dir' ? 'dirAces' : 'fileAces';
+  const saclField = which + 'Sacl';
+  const modeField = which + 'Mode';
+  const ownerField = which + 'Owner';
+  return (
+    JSON.stringify(view.dacl) !== JSON.stringify(built[acesField]) ||
+    JSON.stringify(view.sacl) !== JSON.stringify(built[saclField]) ||
+    view.mode !== built[modeField] ||
+    !sameOwner(view.owner, built[ownerField])
+  );
+}
+
+// treeChip reports at most one chip per row. An example mark wins even after a
+// proof ends and its cache is cleared; otherwise an audited read outranks a
+// plain read. Directory listings alone never add a cache entry or a chip.
+export function treeChip(state, path) {
+  const s = state || initialBrowse();
+  const examples = s.examples || {};
+  if (examples.dir && examples.dir.path === path) return 'folder example';
+  if (examples.file && examples.file.path === path) return 'file example';
+  const cached = s.cache && s.cache[path];
+  if (!cached) return '';
+  if (Array.isArray(cached.sacl) && cached.sacl.length > 0) return 'audited';
+  return 'read';
+}
