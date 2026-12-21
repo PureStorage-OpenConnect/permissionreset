@@ -109,8 +109,9 @@ and an approximation of the equivalent CLI command).
    examples and compares the captured values with those last shown. If they match, it accepts the
    spec and moves to Scan. If either example differs, the first press stays on the screen, says
    "These permissions changed since you viewed them.", and shows the captured values; the second
-   press accepts those values without another capture. The footer also states "This step only reads.
-   Nothing is written to the tree." Exemplars carrying audit (SACL) entries are refused, never
+   press accepts those values without another capture. The footer also states "Permissions are only
+   read here. The read check creates 1 temporary folder in the test folder and then deletes it."
+   Exemplars carrying audit (SACL) entries are refused, never
    silently stripped: save the spec and use the command line, or choose different examples.
 3. **Scan.** A read-only walk of the folder against the spec (plus any extra excludes under
    Details). The verdict decides what unlocks next: differences open the Apply preview; a clean,

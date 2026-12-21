@@ -324,7 +324,7 @@ function oneScreenVm(browse) {
   eq('no proof: primary disabled', /data-action="use-spec"[^>]*disabled/.test(noProof) && noProof.includes('Use This Spec'), true);
   eq('no proof: footer line', noProof.includes('Needs a folder example and a file example.'), true);
   eq('no proof: both Use-for buttons disabled', (noProof.match(/data-action="use-(?:folders|files)"[^>]*disabled/g) || []).length, 2);
-  eq('no proof: exact read-only footer copy', noProof.includes('This step only reads. Nothing is written to the tree.'), true);
+  eq('no proof: exact read-only footer copy', noProof.includes('Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.'), true);
   eq('test folder field defaults lastDir', renderBuild(oneScreenVm(Object.assign(initialBrowse(), { lastDir: '/data/projects' }))).includes('value="/data/projects"'), true);
 
   const vmTree = oneScreenVm();

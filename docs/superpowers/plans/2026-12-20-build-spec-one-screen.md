@@ -19,7 +19,7 @@
 - `ReadObject` refuses a symlink and never writes.
 - Owner ids cross to JS as decimal strings (`OwnerInfo`), states ok/name/unavailable, as today.
 - Arrow keys read after the selection is still for 250 ms; a click reads at once.
-- UI copy, exact: "Choose a test folder to show permissions", "Set Test Folder", "Set Folder", "Use for Folders", "Use for Files", "Use This Spec", "These permissions changed since you viewed them.", "Folders copy from", "Files copy from", "link, not followed", "This step only reads. Nothing is written to the tree.", "Needs a folder example and a file example.", "Raw ACL (nfs4_getfacl form)", "Marked inherited".
+- UI copy, exact: "Choose a test folder to show permissions", "Set Test Folder", "Set Folder", "Use for Folders", "Use for Files", "Use This Spec", "These permissions changed since you viewed them.", "Folders copy from", "Files copy from", "link, not followed", "Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.", "Needs a folder example and a file example.", "Raw ACL (nfs4_getfacl form)", "Marked inherited".
 - Tree chips: "read", "audited", "folder example", "file example"; an unread row has none.
 - Platform checks stay in `internal/platform` / `internal/cmdflags`; add no `runtime.GOOS` check.
 - Commits: no `Committed-From` trailer on anything pushed (MAINTAINERS.md). Commit only when the maintainer asks; the commit steps below mark the points.

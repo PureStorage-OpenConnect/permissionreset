@@ -139,7 +139,7 @@ Connect using this identity and pick the export.
 1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
 
 Build the spec
-Mark one folder and one file whose permissions are right. This step only reads.
+Mark one folder and one file whose permissions are right. Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.
 
   Folder   [ /export/projects          ]  (Browse)
   File     [ /export/projects/plan.xlsx ]  (Browse)
@@ -788,7 +788,7 @@ build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        u
   what "Use This Spec" does, and the equivalent `build-spec` command line. The badge of each
   section shows ✓ when done and the number in orange for the next section to do.
 - **Footer.** "Use This Spec" (primary, needs both examples) and Back, with one line of state
-  under them ("This step only reads. Nothing is written to the tree.", or what is missing). It
+  under them ("Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.", or what is missing). It
   never scrolls away.
 - **Details.** The DACL switch, spec text, and logs stay in a Details section of the right
   pane; the test folder path moves to section 1.

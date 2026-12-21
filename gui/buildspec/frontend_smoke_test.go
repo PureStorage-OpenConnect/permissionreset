@@ -525,7 +525,7 @@ has('expandable rows on the permanent tree', 'data-action="tree-toggle" data-pat
 	has('Build filter leaves the root listing', 'projects');
 	input('build-tree-filter', '');
 	has('clearing Build filter restores entries', 'legacy-smb.dat');
-	has('fixed Build footer read-only line', 'This step only reads. Nothing is written to the tree.');
+	has('fixed Build footer read-only line', 'Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.');
 }
 
 if (failed) process.exit(1);

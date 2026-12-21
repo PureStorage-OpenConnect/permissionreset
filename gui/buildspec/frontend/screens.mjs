@@ -613,16 +613,16 @@ export function renderBuild(vm) {
     '<p>Read the two examples and build the spec.</p>' +
     (v.savedPath ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code></p>' : '') +
     details(rightDetails, 'Details — DACL switch, spec text, CLI equivalent, logs') + '</section></div></div>';
-  const status = marked ? 'This step only reads. Nothing is written to the tree.' : 'Needs a folder example and a file example.';
+  const status = marked ? 'Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.' : 'Needs a folder example and a file example.';
   const footer =
     '<footer class="build-footer"><div><button type="button" class="btn btn--primary" data-action="use-spec"' +
     (!marked || busy || (build && build.error) ? ' disabled' : '') + '>Use This Spec</button>' +
     (v.specReady ? ' <button type="button" class="btn btn--sm" data-action="continue-scan">Continue to Scan</button>' : '') +
     backBtn('connect') + '</div><p>' + esc(status) + '</p>' +
-    (marked ? '<p>This step only reads. Nothing is written to the tree.</p>' : '') + '</footer>';
+    (marked ? '<p>Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' : '') + '</footer>';
   return screen(
     '<div class="build-one-screen">' + heading('Build the spec') +
-    '<p class="screen__line">This step only reads. Nothing is written to the tree.</p>' +
+    '<p class="screen__line">Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' +
     '<div class="build-grid">' + buildTreeHtml(v.tree, b) +
     '<div class="build-object"><div class="pane__scroll">' + banner + refusalBlock + capturedChangesHtml(b) + buildObjectHtml(b) + '</div></div>' + right + '</div>' +
     footer + '</div>'
