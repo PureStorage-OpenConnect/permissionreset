@@ -164,17 +164,16 @@ func ownerReadSucceeded(o OwnerInfo) bool {
 // whose Owner call succeeded is re-read; there is no id claim to defend when
 // the read never ran.
 func recheckOwnerACLs(r Reader, dir, file transport.Ref, dirRaw, fileRaw []byte, dirOwner, fileOwner OwnerInfo) (OwnerInfo, OwnerInfo) {
-	if ownerReadSucceeded(dirOwner) {
-		if raw, err := r.GetACL(dir); err != nil || !bytes.Equal(raw, dirRaw) {
-			dirOwner = unavailableOwner()
+	return recheckOwnerACL(r, dir, dirRaw, dirOwner), recheckOwnerACL(r, file, fileRaw, fileOwner)
+}
+
+func recheckOwnerACL(r Reader, ref transport.Ref, raw []byte, owner OwnerInfo) OwnerInfo {
+	if ownerReadSucceeded(owner) {
+		if current, err := r.GetACL(ref); err != nil || !bytes.Equal(current, raw) {
+			return unavailableOwner()
 		}
 	}
-	if ownerReadSucceeded(fileOwner) {
-		if raw, err := r.GetACL(file); err != nil || !bytes.Equal(raw, fileRaw) {
-			fileOwner = unavailableOwner()
-		}
-	}
-	return dirOwner, fileOwner
+	return owner
 }
 
 // readOwnerInfo reads one exemplar's owner ids when r can read them at all.
