@@ -486,6 +486,27 @@ eq('new acceptance permits scan launch', launches, 1);
 `)
 }
 
+// TestFrontendCaptureProofFailureEndsProof proves a failed capture proof also
+// retires the UI proof, so a later object click cannot issue another read.
+func TestFrontendCaptureProofFailureEndsProof(t *testing.T) {
+	runReviewDriver(t, "capture_proof_failure_ends_proof.mjs", `
+await connectJourney();
+await markExamplesJourney();
+m.api.buildSpec = () => Promise.reject(new Error("preflight: audit (SACL) ACE write was refused -- the running identity lacks the array's audit bypass"));
+click('use-spec');
+await waitForHtml('The identity you connected as is not allowed to write audit entries on this export.', 'capture-proof failure details are visible');
+const dismiss = findControl(main, 'dismiss-error');
+if (!dismiss) fail('error dismissal not rendered');
+else fire(dismiss, { type: 'click' });
+lacks('capture-proof failure ends the UI proof', 'Safe reads proven.');
+let reads = 0;
+m.api.readObject = () => { reads++; return Promise.reject(new Error('read must not reach the API')); };
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await sleep(350);
+eq('click after capture-proof failure issues no readObject', reads, 0);
+`)
+}
+
 // TestFrontendRejectedReplacementProofRetiresOldProof covers padded and empty
 // submissions. Both values must reach ProveReads so its backend epoch retires
 // the old proof, and the failed UI proof must block reads before the binding.

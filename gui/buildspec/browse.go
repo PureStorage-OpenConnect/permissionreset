@@ -152,6 +152,26 @@ func (a *App) dropProofForSession(gen uint64, s sess) {
 	a.proofMu.Unlock()
 }
 
+// dropProofForCapture runs under the session lock during a failed capture
+// proof. A connection replacement always bumps connGen, so matching that
+// generation also proves the captured session is still installed. The proof
+// record check prevents this capture from clearing another session's record.
+// Only proofMu is taken: the lock order here is session lock -> proofMu.
+func (a *App) dropProofForCapture(gen uint64, s sess) {
+	a.proofMu.Lock()
+	defer a.proofMu.Unlock()
+	if a.connGen.Load() != gen {
+		return
+	}
+	if a.proof != nil && a.proof.gen == gen && a.proof.s == s {
+		a.proof = nil
+	}
+}
+
+// readValidatedHook runs after App.ReadObject's initial proof validation and
+// before its session call. Nil in production; race tests park revocation here.
+var readValidatedHook func()
+
 // ReadObject reads one object only under the record validated immediately
 // before the session call. The same record, session and generation are checked
 // again before any bytes are returned: a successful old-session read that
@@ -174,6 +194,9 @@ func (a *App) ReadObject(path string) (ObjectResult, error) {
 	a.mu.Unlock()
 	if !valid {
 		return ObjectResult{}, errNoProof
+	}
+	if readValidatedHook != nil {
+		readValidatedHook()
 	}
 
 	view, err := s.ReadObject(path, proof.domain, func() error {

@@ -75,8 +75,10 @@ var ErrDifferentFilesystem = errors.New("object is outside the proof's filesyste
 // hold a successful audit-bypass proof before calling it. It follows no
 // symbolic link and never writes: it sets no ACL and creates or removes no
 // object. If the ACL changes during the post-owner re-read, only the owner ids
-// become unavailable; the formatted ACL remains from the first read.
-func ReadObject(r Reader, ref transport.Ref, domain ProofDomain) (ObjectView, error) {
+// become unavailable; the formatted ACL remains from the first read. admit,
+// when non-nil, must approve immediately before the ACL read and again before
+// the owner read plus ACL re-read; its error aborts that transport stage.
+func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() error) (ObjectView, error) {
 	attr, err := r.Stat(ref)
 	if err != nil {
 		return ObjectView{}, fmt.Errorf("stat object %q: %w", ref.Path, err)
@@ -88,9 +90,21 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain) (ObjectView, er
 		return ObjectView{}, fmt.Errorf("object %q (filesystem %d, proof filesystem %d): %w", ref.Path, attr.FSID, domain.FSID, ErrDifferentFilesystem)
 	}
 
+	if admit != nil {
+		if err := admit(); err != nil {
+			return ObjectView{}, err
+		}
+	}
 	raw, err := r.GetACL(ref)
 	if err != nil {
 		return ObjectView{}, fmt.Errorf("get ACL for object %q: %w", ref.Path, err)
+	}
+	// Owner and the ACL re-read are another proof-authorized transport stage.
+	// Re-vet immediately before either can reach the reader.
+	if admit != nil {
+		if err := admit(); err != nil {
+			return ObjectView{}, err
+		}
 	}
 	owner := readOwnerInfo(r, ref)
 	owner = recheckOwnerACL(r, ref, raw, owner)

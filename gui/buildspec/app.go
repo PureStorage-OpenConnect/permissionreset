@@ -57,7 +57,7 @@ type sess interface {
 	// forced off. The old App.Capture/App.Verify bindings that forwarded
 	// those unsafe options (the pre-linear-flow UI) are gone; session.Verify
 	// has no caller here anymore and is not part of this interface.
-	Capture(string, string, speccapture.Options) (*speccapture.Result, error)
+	Capture(string, string, speccapture.Options, func()) (*speccapture.Result, error)
 	Expired() bool
 	Close() error
 }
@@ -773,7 +773,9 @@ func (a *App) Exports() (ExportsResult, error) {
 	defer cancel()
 	names, supported, err := s.Exports(ctx)
 	if err != nil {
-		return ExportsResult{}, a.handleSessionErr(s, err)
+		// Discovery runs on a separate connection, so even a session-shaped
+		// discovery error must not detach the installed browse session or proof.
+		return ExportsResult{}, err
 	}
 	return ExportsResult{Exports: names, Supported: supported}, nil
 }

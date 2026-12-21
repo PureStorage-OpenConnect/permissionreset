@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
@@ -246,11 +248,16 @@ func TestQueuedReadRevalidatesProofAtDispatch(t *testing.T) {
 		firstDone <- err
 	}()
 	waitBrowseSignal(t, fake.readStarted, "first ReadObject did not park")
+	secondValidated := make(chan struct{})
+	originalHook := readValidatedHook
+	readValidatedHook = func() { close(secondValidated) }
+	t.Cleanup(func() { readValidatedHook = originalHook })
 	secondDone := make(chan error, 1)
 	go func() {
 		_, err := a.ReadObject("/export/p/second")
 		secondDone <- err
 	}()
+	waitBrowseSignal(t, secondValidated, "second ReadObject did not pass initial proof validation")
 
 	fake.proveErr = errors.New("replacement proof failed")
 	if _, err := a.ProveReads("/export/replacement"); !errors.Is(err, fake.proveErr) {
@@ -269,6 +276,37 @@ func TestQueuedReadRevalidatesProofAtDispatch(t *testing.T) {
 	}
 	if got := fake.aclReads.Load(); got != 1 {
 		t.Fatalf("fake ACL reads = %d, want zero for the queued read", got)
+	}
+}
+
+func TestExportsDiscoveryFailureKeepsSessionAndProof(t *testing.T) {
+	statusErr := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_BADSESSION}
+	fake := &fakeSess{
+		root:       "/export",
+		exportsErr: fmt.Errorf("discover exports: %w", errors.Join(statusErr, session.ErrSessionLost)),
+		readView:   speccapture.ObjectView{Kind: transport.KindRegular},
+	}
+	a := browseTestApp(t, fake)
+	proveForTest(t, a, "/export/p")
+
+	_, err := a.Exports()
+	if !errors.Is(err, statusErr) {
+		t.Fatalf("Exports error = %v, want wrapped BADSESSION", err)
+	}
+	if a.sess != fake {
+		t.Fatal("discovery failure detached the installed session")
+	}
+	if fake.wasClosed() {
+		t.Fatal("discovery failure closed the installed session")
+	}
+	if proof := proofForTest(a); proof == nil {
+		t.Fatal("discovery failure dropped the browse proof")
+	}
+	if _, err := a.ReadObject("/export/p/f"); err != nil {
+		t.Fatalf("ReadObject after discovery failure: %v", err)
+	}
+	if got := fake.aclReads.Load(); got != 1 {
+		t.Fatalf("GetACL calls after discovery failure = %d, want 1", got)
 	}
 }
 

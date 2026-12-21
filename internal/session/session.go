@@ -437,7 +437,9 @@ func (s *Session) Exports(ctx context.Context) ([]string, bool, error) {
 		if errors.Is(err, nfs41.ErrDiscoveryUnsupported) {
 			return nil, false, nil
 		}
-		return nil, false, classifyLost(err)
+		// Discovery uses its own connection. Its transport errors, including
+		// BADSESSION/DEADSESSION, say nothing about the installed session.
+		return nil, false, err
 	}
 	sort.Strings(names)
 	return names, true, nil
@@ -447,8 +449,10 @@ func (s *Session) Exports(ctx context.Context) ([]string, bool, error) {
 // s.Root(), and returns the same speccapture.Result the build-spec CLI
 // produces for the same opts. Argument-order and validation errors from
 // speccapture.Capture pass through unchanged; only a dropped connection is
-// classified as ErrSessionLost.
-func (s *Session) Capture(dir, file string, opts speccapture.Options) (*speccapture.Result, error) {
+// classified as ErrSessionLost. onProofFailure, when non-nil, runs under the
+// session lock after an ErrAuditPrivilege or ErrAuditNotRetained capture error
+// and before any operation queued behind the capture can be admitted.
+func (s *Session) Capture(dir, file string, opts speccapture.Options, onProofFailure func()) (*speccapture.Result, error) {
 	unlock, err := s.enter()
 	defer unlock()
 	if err != nil {
@@ -467,6 +471,12 @@ func (s *Session) Capture(dir, file string, opts speccapture.Options) (*speccapt
 	}
 	res, err := speccapture.CaptureWithOptions(s.backend, transport.Ref{Path: dir}, transport.Ref{Path: file}, opts)
 	if err != nil {
+		// Revocation must precede the deferred unlock: a read queued behind this
+		// capture re-vets its proof before every ACL stage.
+		if onProofFailure != nil &&
+			(errors.Is(err, auditproof.ErrAuditPrivilege) || errors.Is(err, auditproof.ErrAuditNotRetained)) {
+			onProofFailure()
+		}
 		return nil, classifyLost(err)
 	}
 	return res, nil
@@ -519,7 +529,7 @@ func (s *Session) ReadObject(p string, domain speccapture.ProofDomain, admit fun
 			return speccapture.ObjectView{}, err
 		}
 	}
-	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean}, domain)
+	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean}, domain, admit)
 	if err != nil {
 		return speccapture.ObjectView{}, classifyLost(err)
 	}

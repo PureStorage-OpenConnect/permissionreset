@@ -79,6 +79,10 @@ func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
 		ProbeDir:           req.ProbeDir,
 		WithDACL:           false,
 		AcceptUnprovenRead: false,
+	}, func() {
+		// Session invokes this while its lock is still held. Only proofMu may be
+		// taken here; a.mu/scanMu would invert the established lock order.
+		a.dropProofForCapture(gen, s)
 	})
 	if err != nil {
 		if errors.Is(err, auditproof.ErrAuditPrivilege) || errors.Is(err, auditproof.ErrAuditNotRetained) {

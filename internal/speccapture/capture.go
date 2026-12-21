@@ -404,6 +404,21 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	if err != nil {
 		return nil, err
 	}
+	if proved {
+		// The proof authorizes reads only on the probe directory's filesystem.
+		// Reuse the exemplar attributes validated above, and re-stat the probe
+		// after the proof so neither exemplar can switch to an unproven domain.
+		probeAttr, err := r.Stat(transport.Ref{Path: opts.ProbeDir})
+		if err != nil {
+			return nil, fmt.Errorf("stat probe directory %q after proof: %w", opts.ProbeDir, err)
+		}
+		if probeAttr.FSID == 0 || dirAttr.FSID == 0 || fileAttr.FSID == 0 ||
+			dirAttr.FSID != probeAttr.FSID || fileAttr.FSID != probeAttr.FSID {
+			return nil, fmt.Errorf(
+				"capture filesystems (probe %d, directory %d, file %d): %w",
+				probeAttr.FSID, dirAttr.FSID, fileAttr.FSID, ErrDifferentFilesystem)
+		}
+	}
 
 	// Read ACLs individually for precise error attribution.
 	dirRaw, err := r.GetACL(dir)

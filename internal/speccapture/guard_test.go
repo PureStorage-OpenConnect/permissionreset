@@ -132,6 +132,41 @@ func TestCaptureProvesTheBypassBeforeReadingExemplars(t *testing.T) {
 	}
 }
 
+func TestCaptureRefusesExemplarsOutsideProbeFilesystem(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+		fsid uint64
+	}{
+		{name: "directory on another filesystem", path: "/vol/dir", fsid: 42},
+		{name: "file on another filesystem", path: "/vol/file.txt", fsid: 42},
+		{name: "directory filesystem unknown", path: "/vol/dir", fsid: 0},
+		{name: "file filesystem unknown", path: "/vol/file.txt", fsid: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, dir, file := newProber(t)
+			attr := p.attrs[tc.path]
+			attr.FSID = tc.fsid
+			p.attrs[tc.path] = attr
+			_, err := speccapture.CaptureWithOptions(p, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+			if !errors.Is(err, speccapture.ErrDifferentFilesystem) {
+				t.Fatalf("Capture error = %v, want ErrDifferentFilesystem", err)
+			}
+			for _, exemplar := range []string{"/vol/dir", "/vol/file.txt"} {
+				reads := 0
+				for _, call := range p.calls {
+					if call == "GetACL:"+exemplar {
+						reads++
+					}
+				}
+				if reads != 0 {
+					t.Errorf("GetACL calls for %s = %d, want 0; calls = %v", exemplar, reads, p.calls)
+				}
+			}
+		})
+	}
+}
+
 // TestCaptureFailsClosedWhenTheProofFails: a refused, failed or unretained
 // probe stops the capture before any exemplar read.
 func TestCaptureFailsClosedWhenTheProofFails(t *testing.T) {

@@ -787,7 +787,7 @@ func TestLegacyCaptureVerifyBindingsGone(t *testing.T) {
 	if strings.Contains(appGo, "s.Verify(") {
 		t.Error("app.go still calls the session's Verify; the linear flow proves the bypass through BuildSpec's probe")
 	}
-	if !strings.Contains(appGo, "Capture(string, string, speccapture.Options)") {
+	if !strings.Contains(appGo, "Capture(string, string, speccapture.Options, func())") {
 		t.Error("the sess seam must KEEP Capture: it is what BuildSpec (build.go) needs")
 	}
 	apiJS := readFrontendOrFail(t, "api.js")

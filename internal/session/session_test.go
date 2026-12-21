@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs4acl"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
@@ -28,6 +29,7 @@ type fakeBackend struct {
 	readDirErr error
 	entries    []transport.Dirent
 	truncated  bool
+	dropAudit  bool
 
 	closeCalls int32
 	lastLimit  int
@@ -85,6 +87,9 @@ func (f *fakeBackend) ProbeTarget(dir transport.Ref) (transport.Ref, bool, func(
 
 func (f *fakeBackend) SetACL(ref transport.Ref, acl []byte) error {
 	f.record("SetACL:" + ref.Path)
+	if f.dropAudit {
+		acl, _, _, _ = nfs4acl.SplitACL(acl)
+	}
 	f.acls[ref.Path] = acl
 	return nil
 }
@@ -264,7 +269,7 @@ func TestListDirRootAllowed(t *testing.T) {
 func TestCaptureRootRejectedAsExemplar(t *testing.T) {
 	b := newFakeSessionBackend("/vol")
 	s := connectFake(t, b, "/vol", Kernel, 0, nil)
-	if _, err := s.Capture("/vol", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true}); err == nil {
+	if _, err := s.Capture("/vol", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true}, nil); err == nil {
 		t.Fatal("expected root rejected as exemplar")
 	}
 }
@@ -272,7 +277,7 @@ func TestCaptureRootRejectedAsExemplar(t *testing.T) {
 func TestCapturePassthrough(t *testing.T) {
 	b := newFakeSessionBackend("/vol")
 	s := connectFake(t, b, "/vol", Kernel, 0, nil)
-	res, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true})
+	res, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true}, nil)
 	if err != nil {
 		t.Fatalf("Capture: %v", err)
 	}
@@ -288,7 +293,7 @@ func TestCaptureOptionsPassthrough(t *testing.T) {
 	b.acls["/vol/dir"] = mustEncodeACL([]string{"A:fd:OWNER@:rwaDxtTcCoy", "U:fdS:EVERYONE@:wadD"})
 	s := connectFake(t, b, "/vol", Kernel, 0, nil)
 	for _, withDACL := range []bool{false, true} {
-		res, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true, WithDACL: withDACL})
+		res, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true, WithDACL: withDACL}, nil)
 		if err != nil {
 			t.Fatalf("withDACL=%v: Capture: %v", withDACL, err)
 		}
@@ -298,10 +303,55 @@ func TestCaptureOptionsPassthrough(t *testing.T) {
 	}
 }
 
+func TestCaptureProofFailureCallbackRunsUnderSessionLock(t *testing.T) {
+	b := newFakeSessionBackend("/vol")
+	b.dropAudit = true
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	captureDone := make(chan error, 1)
+	go func() {
+		_, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/dir"}, func() {
+			close(started)
+			<-release
+		})
+		captureDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture proof failure callback did not run")
+	}
+	expiredDone := make(chan struct{})
+	go func() {
+		s.Expired()
+		close(expiredDone)
+	}()
+	select {
+	case <-expiredDone:
+		t.Fatal("session lock was released before the proof-failure callback returned")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-captureDone:
+		if !errors.Is(err, auditproof.ErrAuditNotRetained) {
+			t.Fatalf("Capture error = %v, want ErrAuditNotRetained", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Capture did not return")
+	}
+	select {
+	case <-expiredDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session lock remained held after Capture returned")
+	}
+}
+
 func TestCaptureArgumentOrderErrorNotSessionLost(t *testing.T) {
 	b := newFakeSessionBackend("/vol")
 	s := connectFake(t, b, "/vol", Kernel, 0, nil)
-	_, err := s.Capture("/vol/file.txt", "/vol/dir", speccapture.Options{AcceptUnprovenRead: true})
+	_, err := s.Capture("/vol/file.txt", "/vol/dir", speccapture.Options{AcceptUnprovenRead: true}, nil)
 	if err == nil {
 		t.Fatal("expected reversed-argument error")
 	}
@@ -313,7 +363,7 @@ func TestCaptureArgumentOrderErrorNotSessionLost(t *testing.T) {
 func TestCaptureOutsideRootRejected(t *testing.T) {
 	b := newFakeSessionBackend("/vol")
 	s := connectFake(t, b, "/vol", Kernel, 0, nil)
-	if _, err := s.Capture("/other/dir", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true}); err == nil {
+	if _, err := s.Capture("/other/dir", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true}, nil); err == nil {
 		t.Fatal("expected rejection")
 	}
 }
@@ -730,6 +780,27 @@ func TestExportsUnsupportedError(t *testing.T) {
 	}
 }
 
+func TestExportsSessionErrorDoesNotClassifyInstalledSession(t *testing.T) {
+	b := newFakeSessionBackend("/vol")
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	savedDiscover := discover
+	statusErr := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_BADSESSION}
+	discover = func(ctx context.Context, cfg nfs41.Config) ([]string, error) {
+		return nil, fmt.Errorf("discover exports: %w", statusErr)
+	}
+	t.Cleanup(func() { discover = savedDiscover })
+	names, supported, err := s.Exports(context.Background())
+	if names != nil || supported {
+		t.Fatalf("Exports = %v, %v, want nil, false", names, supported)
+	}
+	if !errors.Is(err, statusErr) {
+		t.Fatalf("Exports error = %v, want wrapped BADSESSION", err)
+	}
+	if errors.Is(err, ErrSessionLost) {
+		t.Fatalf("discovery connection error classified as installed-session loss: %v", err)
+	}
+}
+
 func TestCloseTwice(t *testing.T) {
 	b := newFakeSessionBackend("/vol")
 	s := connectFake(t, b, "/vol", Kernel, 0, nil)
@@ -761,7 +832,7 @@ func TestVerifyProvesTheBypassInScratch(t *testing.T) {
 func TestCaptureRefusesAnUnprovenRead(t *testing.T) {
 	b := newFakeSessionBackend("/vol")
 	s := connectFake(t, b, "/vol", Kernel, 0, nil)
-	if _, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{}); !errors.Is(err, speccapture.ErrUnprovenRead) {
+	if _, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{}, nil); !errors.Is(err, speccapture.ErrUnprovenRead) {
 		t.Fatalf("Capture err = %v, want ErrUnprovenRead", err)
 	}
 }

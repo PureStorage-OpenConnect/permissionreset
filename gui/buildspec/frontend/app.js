@@ -48,7 +48,7 @@ import {
   opEventIsCurrent,
   opReplyIsCurrent,
 } from './scanid.mjs';
-import { plainError } from './errors.mjs';
+import { plainError, isAuditProofFailure } from './errors.mjs';
 import { validateFolder, cleanPosix, hasPaddedSegment, PADDED_PATH_MESSAGE } from './folder.mjs';
 import { scanHeadline, applyHeadline } from './verdicts.mjs';
 import { acksFor, ackKey } from './apply-gate-ui.mjs';
@@ -942,6 +942,7 @@ async function useOneScreenSpec() {
   S.flow = reduce(S.flow, { type: 'specChanged' });
   S.inputRev++;
   const seq = ++S.build.seq;
+  const proofAttempt = S.browse.proof.attempt;
   S.build.reqGen = S.sessionGen;
   S.build.reqRev = S.inputRev;
   S.build.frozen = frozen;
@@ -974,9 +975,16 @@ async function useOneScreenSpec() {
     render();
   } catch (e) {
     if (S.build.seq !== seq) return;
+    const raw = (e && e.message) || String(e);
+    // The failed capture proof revokes the same browse proof that authorized
+    // this launch. A stale reply must not end a newer proof or one on another
+    // connection/input revision.
+    if (buildReplyIsCurrent(seq) && S.browse && S.browse.proof.attempt === proofAttempt && isAuditProofFailure(e)) {
+      dispatchBrowse({ type: 'proofEnded' });
+    }
     S.build.busy = false;
     S.build.frozen = null;
-    showError('build', (e && e.message) || String(e));
+    showError('build', raw);
     render();
   }
 }

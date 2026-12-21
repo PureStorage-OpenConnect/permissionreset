@@ -5,10 +5,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
 // plainResult is a DACL-only capture result: no audit ACEs on either exemplar.
@@ -336,6 +338,66 @@ func TestBuildSpecFailedCaptureProofEndsBrowseProof(t *testing.T) {
 				t.Fatalf("fake ACL reads = %d, want 0", got)
 			}
 		})
+	}
+}
+
+func TestBuildSpecFailedCaptureRevokesBeforeQueuedReadAdmission(t *testing.T) {
+	fake := &fakeSess{
+		root:                "/export",
+		captureErr:          auditproof.ErrAuditNotRetained,
+		captureStarted:      make(chan struct{}),
+		captureGate:         make(chan struct{}),
+		captureReadAdmitted: make(chan struct{}),
+		readView:            speccapture.ObjectView{Kind: transport.KindRegular},
+	}
+	a := browseTestApp(t, fake)
+	proveForTest(t, a, "/export/p")
+
+	captureDone := make(chan error, 1)
+	go func() {
+		_, err := a.BuildSpec(BuildRequest{Folder: "/export/d", File: "/export/f", ProbeDir: "/export/p"})
+		captureDone <- err
+	}()
+	select {
+	case <-fake.captureStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("BuildSpec capture did not park")
+	}
+
+	validated := make(chan struct{})
+	originalHook := readValidatedHook
+	readValidatedHook = func() { close(validated) }
+	t.Cleanup(func() { readValidatedHook = originalHook })
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := a.ReadObject("/export/p/f")
+		readDone <- err
+	}()
+	select {
+	case <-validated:
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued ReadObject did not pass initial proof validation")
+	}
+	close(fake.captureGate)
+
+	select {
+	case err := <-readDone:
+		if !errors.Is(err, errNoProof) {
+			t.Fatalf("queued ReadObject error = %v, want errNoProof", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued ReadObject did not return")
+	}
+	select {
+	case err := <-captureDone:
+		if !errors.Is(err, auditproof.ErrAuditNotRetained) {
+			t.Fatalf("BuildSpec error = %v, want ErrAuditNotRetained", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("BuildSpec did not return")
+	}
+	if got := fake.aclReads.Load(); got != 0 {
+		t.Fatalf("queued read GetACL calls = %d, want 0", got)
 	}
 }
 

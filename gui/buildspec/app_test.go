@@ -133,35 +133,42 @@ func (f *fakeRuntime) OpenFileDialog(ctx context.Context, options wailsruntime.O
 // revision-4 object browser proves once through ProveReads, then reads one
 // object through ReadObject.
 type fakeSess struct {
-	root          string
-	transport     session.Transport
-	entries       []session.Entry
-	truncated     bool
-	listErr       error
-	captureRes    *speccapture.Result
-	captureErr    error
-	gotOpts       speccapture.Options
-	gotDir        string // exemplar args last passed to Capture
-	gotFile       string
-	proveErr      error
-	proveErrs     map[string]error
-	proveBlockDir string
-	proveStarted  chan struct{}
-	proveGate     chan struct{}
-	probeMu       sync.Mutex
-	readCallMu    sync.Mutex
-	readView      speccapture.ObjectView
-	readErr       error
-	gotProbeDir   string
-	expired       bool
-	proves        atomic.Int32
-	reads         atomic.Int32
-	aclReads      atomic.Int32
-	closeCalls    atomic.Int32  // counted atomically: Close can land from any goroutine
-	listGate      chan struct{} // when non-nil, ListDir blocks until it is closed
-	readStarted   chan struct{} // when non-nil, closed as ReadObject parks
-	readStartOnce sync.Once
-	readGate      chan struct{} // when non-nil, ReadObject blocks until it is closed
+	root                string
+	transport           session.Transport
+	entries             []session.Entry
+	truncated           bool
+	listErr             error
+	exportsErr          error
+	captureRes          *speccapture.Result
+	captureErr          error
+	captureMu           sync.Mutex
+	captureStarted      chan struct{}
+	captureStartOnce    sync.Once
+	captureGate         chan struct{}
+	captureReadAdmitted chan struct{}
+	captureReadOnce     sync.Once
+	gotOpts             speccapture.Options
+	gotDir              string // exemplar args last passed to Capture
+	gotFile             string
+	proveErr            error
+	proveErrs           map[string]error
+	proveBlockDir       string
+	proveStarted        chan struct{}
+	proveGate           chan struct{}
+	probeMu             sync.Mutex
+	readCallMu          sync.Mutex
+	readView            speccapture.ObjectView
+	readErr             error
+	gotProbeDir         string
+	expired             bool
+	proves              atomic.Int32
+	reads               atomic.Int32
+	aclReads            atomic.Int32
+	closeCalls          atomic.Int32  // counted atomically: Close can land from any goroutine
+	listGate            chan struct{} // when non-nil, ListDir blocks until it is closed
+	readStarted         chan struct{} // when non-nil, closed as ReadObject parks
+	readStartOnce       sync.Once
+	readGate            chan struct{} // when non-nil, ReadObject blocks until it is closed
 }
 
 func (f *fakeSess) wasClosed() bool { return f.closeCalls.Load() > 0 }
@@ -174,10 +181,34 @@ func (f *fakeSess) ListDir(p string, limit int) ([]session.Entry, bool, error) {
 	}
 	return f.entries, f.truncated, f.listErr
 }
-func (f *fakeSess) Exports(ctx context.Context) ([]string, bool, error) { return nil, false, nil }
-func (f *fakeSess) Capture(dir, file string, opts speccapture.Options) (*speccapture.Result, error) {
+func (f *fakeSess) Exports(ctx context.Context) ([]string, bool, error) {
+	return nil, false, f.exportsErr
+}
+func (f *fakeSess) signalCaptureReadAdmitted() {
+	if f.captureReadAdmitted != nil {
+		f.captureReadOnce.Do(func() { close(f.captureReadAdmitted) })
+	}
+}
+func (f *fakeSess) Capture(dir, file string, opts speccapture.Options, onProofFailure func()) (*speccapture.Result, error) {
+	f.captureMu.Lock()
 	f.gotOpts = opts
 	f.gotDir, f.gotFile = dir, file
+	if f.captureStarted != nil {
+		f.captureStartOnce.Do(func() { close(f.captureStarted) })
+	}
+	if f.captureGate != nil {
+		<-f.captureGate
+	}
+	if f.captureErr != nil && onProofFailure != nil &&
+		(errors.Is(f.captureErr, auditproof.ErrAuditPrivilege) || errors.Is(f.captureErr, auditproof.ErrAuditNotRetained)) {
+		onProofFailure()
+	}
+	f.captureMu.Unlock()
+	// Model the schedule where a queued read wins admission after the session
+	// lock opens but before Capture returns to App.BuildSpec.
+	if f.captureReadAdmitted != nil {
+		<-f.captureReadAdmitted
+	}
 	return f.captureRes, f.captureErr
 }
 func (f *fakeSess) ProveReads(dir string) (auditproof.Proof, speccapture.ProofDomain, error) {
@@ -198,15 +229,19 @@ func (f *fakeSess) ProveReads(dir string) (auditproof.Proof, speccapture.ProofDo
 	return auditproof.Proof{}, speccapture.ProofDomain{FSID: 41}, nil
 }
 func (f *fakeSess) ReadObject(p string, domain speccapture.ProofDomain, admit func() error) (speccapture.ObjectView, error) {
+	f.captureMu.Lock()
+	defer f.captureMu.Unlock()
 	f.readCallMu.Lock()
 	defer f.readCallMu.Unlock()
 	f.reads.Add(1)
 	if admit != nil {
 		if err := admit(); err != nil {
+			f.signalCaptureReadAdmitted()
 			return speccapture.ObjectView{}, err
 		}
 	}
 	f.aclReads.Add(1)
+	f.signalCaptureReadAdmitted()
 	if f.readStarted != nil {
 		f.readStartOnce.Do(func() { close(f.readStarted) })
 	}

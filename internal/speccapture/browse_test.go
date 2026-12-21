@@ -2,6 +2,7 @@ package speccapture_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"strings"
 	"testing"
@@ -105,7 +106,7 @@ func TestReadObjectProofDomain(t *testing.T) {
 			attr := p.attrs[file.Path]
 			attr.FSID = tc.objectFSID
 			p.attrs[file.Path] = attr
-			_, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41})
+			_, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}, nil)
 			if tc.wantErr && !errors.Is(err, speccapture.ErrDifferentFilesystem) {
 				t.Fatalf("ReadObject error = %v, want ErrDifferentFilesystem", err)
 			}
@@ -131,7 +132,7 @@ func TestReadObjectProofDomain(t *testing.T) {
 func TestReadObjectRefusesSymlink(t *testing.T) {
 	p, _, file := newReadObjectReader(t)
 	p.attrs[file.Path] = transport.Attr{Kind: transport.KindSymlink, IsSymlink: true}
-	_, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41})
+	_, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}, nil)
 	if !errors.Is(err, speccapture.ErrSymlinkObject) {
 		t.Fatalf("err = %v, want ErrSymlinkObject", err)
 	}
@@ -149,7 +150,7 @@ func TestReadObjectSplitsAuditLines(t *testing.T) {
 		"A:g:GROUP@:rncy",
 		"U:SF:EVERYONE@:rwadxTNcCoy",
 	})
-	view, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41})
+	view, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestReadObjectSplitsAuditLines(t *testing.T) {
 
 func TestReadObjectOwnerAfterACL(t *testing.T) {
 	p, _, file := newReadObjectReader(t)
-	if _, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}); err != nil {
+	if _, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -180,7 +181,7 @@ func TestReadObjectOwnerDroppedOnChange(t *testing.T) {
 	p.secondACL = map[string][]byte{
 		file.Path: mustEncode(t, append(goldenFileACEs, "A::EVERYONE@:r")),
 	}
-	view, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41})
+	view, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,12 +202,48 @@ func TestReadObjectOwnerDroppedOnChange(t *testing.T) {
 
 func TestReadObjectNoWrites(t *testing.T) {
 	p, _, file := newReadObjectReader(t)
-	if _, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}); err != nil {
+	if _, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range p.calls {
 		if strings.HasPrefix(call, "SetACL:") || strings.HasPrefix(call, "ProbeTarget:") || call == "cleanup" {
 			t.Fatalf("write or probe call %q recorded; calls = %v", call, p.calls)
 		}
+	}
+}
+
+func TestReadObjectAdmissionBeforeEveryACLRequest(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		t.Run(fmt.Sprintf("admission call %d", failAt), func(t *testing.T) {
+			p, _, file := newReadObjectReader(t)
+			revoked := errors.New("proof revoked")
+			calls := 0
+			_, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}, func() error {
+				calls++
+				if calls == failAt {
+					return revoked
+				}
+				return nil
+			})
+			if !errors.Is(err, revoked) {
+				t.Fatalf("ReadObject error = %v, want admission error", err)
+			}
+			aclReads, ownerReads := 0, 0
+			for _, call := range p.calls {
+				if strings.HasPrefix(call, "GetACL:") {
+					aclReads++
+				}
+				if strings.HasPrefix(call, "Owner:") {
+					ownerReads++
+				}
+			}
+			wantACL := failAt - 1
+			if aclReads != wantACL {
+				t.Errorf("GetACL calls = %d, want %d; calls = %v", aclReads, wantACL, p.calls)
+			}
+			if ownerReads != 0 {
+				t.Errorf("Owner calls = %d, want 0 after revoked admission; calls = %v", ownerReads, p.calls)
+			}
+		})
 	}
 }
