@@ -239,7 +239,43 @@ func TestServerIdentityIsRecorded(t *testing.T) {
 	}
 }
 
-func TestRedialRefusesChangedServerIdentity(t *testing.T) {
+func TestRedialRefusesChangedProtocolIdentity(t *testing.T) {
+	for _, change := range []string{"owner major id", "scope"} {
+		t.Run(change, func(t *testing.T) {
+			srv := startFakeServer(t, withMaxFileSize(1<<46))
+			defer srv.Close()
+			cl := newTestClient(t, srv, Config{Connections: 1, Export: "/", RetryBudget: 3})
+			root, err := cl.Root()
+			if err != nil {
+				t.Fatalf("Root: %v", err)
+			}
+			epoch := cl.ProofEpoch()
+			srv.mu.Lock()
+			srv.mutateExchangeID = func(res *xdr.EXCHANGE_ID4resok) {
+				switch change {
+				case "owner major id":
+					res.Eir_server_owner.So_major_id = []byte("replacement-server")
+				case "scope":
+					res.Eir_server_scope = []byte("replacement-scope")
+				}
+			}
+			srv.mu.Unlock()
+			srv.DropConnection()
+
+			if _, err := cl.Stat(root); err == nil || !strings.Contains(err.Error(), "changed peer") {
+				t.Fatalf("Stat after identity-changing redial = %v, want changed-peer refusal", err)
+			}
+			if cl.ProofEpoch() != epoch {
+				t.Fatalf("ProofEpoch advanced from %d to %d after refusing replacement", epoch, cl.ProofEpoch())
+			}
+			if _, err := cl.Stat(root); err == nil || !strings.Contains(err.Error(), "changed peer") {
+				t.Fatalf("second Stat after refused redial = %v, want client to keep failing closed", err)
+			}
+		})
+	}
+}
+
+func TestRedialChangedImplementationMetadataStillRecovers(t *testing.T) {
 	srv := startFakeServer(t, withMaxFileSize(1<<46), withImplID("purestorage.com", "Purity//FB original"))
 	defer srv.Close()
 	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/", RetryBudget: 3})
@@ -249,18 +285,19 @@ func TestRedialRefusesChangedServerIdentity(t *testing.T) {
 	}
 	epoch := cl.ProofEpoch()
 	srv.mu.Lock()
-	srv.implID = &xdr.Nfs_impl_id4{Nii_domain: []byte("purestorage.com"), Nii_name: []byte("Purity//FB replacement")}
+	srv.implID = &xdr.Nfs_impl_id4{
+		Nii_domain: []byte("upgraded.purestorage.com"),
+		Nii_name:   []byte("Purity//FB firmware upgrade"),
+		Nii_date:   xdr.Nfstime4{Seconds: 1_700_000_000},
+	}
 	srv.mu.Unlock()
 	srv.DropConnection()
 
-	if _, err := cl.Stat(root); err == nil || !strings.Contains(err.Error(), "changed peer") {
-		t.Fatalf("Stat after identity-changing redial = %v, want changed-peer refusal", err)
+	if _, err := cl.Stat(root); err != nil {
+		t.Fatalf("same protocol identity with new implementation metadata was refused: %v", err)
 	}
-	if cl.ProofEpoch() != epoch {
-		t.Fatalf("ProofEpoch advanced from %d to %d after refusing replacement", epoch, cl.ProofEpoch())
-	}
-	if _, err := cl.Stat(root); err == nil || !strings.Contains(err.Error(), "changed peer") {
-		t.Fatalf("second Stat after refused redial = %v, want client to keep failing closed", err)
+	if cl.ProofEpoch() == epoch {
+		t.Fatal("same-server redial did not advance ProofEpoch")
 	}
 }
 

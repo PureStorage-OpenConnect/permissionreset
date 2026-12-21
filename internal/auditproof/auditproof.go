@@ -78,7 +78,7 @@ func Prove(p Prober, dir transport.Ref) (proof Proof, resultErr error) {
 		if err := cleanup(); err != nil {
 			proof = Proof{}
 			if resultErr != nil {
-				resultErr = fmt.Errorf("%w (also failed to clean up probe: %v)", resultErr, err)
+				resultErr = fmt.Errorf("%w (also failed to clean up probe: %w)", resultErr, err)
 			} else {
 				resultErr = fmt.Errorf("prove audit bypass: %w", err)
 			}

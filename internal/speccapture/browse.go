@@ -265,14 +265,16 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 			return ObjectView{}, err
 		}
 	}
-	if err := verifyPinnedHandle(r, ref); err != nil {
-		return ObjectView{}, withReadStageErrors(
-			fmt.Errorf("object %q changed while being read: %w", ref.Path, err), ownerErr, recheckErr)
-	}
+	finalErr := verifyPinnedHandle(r, ref)
 	if hasEpoch {
-		if err := requireProofEpoch(epochReader, domain.Epoch); err != nil {
-			return ObjectView{}, err
+		finalErr = proofEpochAfterFinalLookup(epochReader, domain.Epoch, finalErr)
+	}
+	if finalErr != nil {
+		if errors.Is(finalErr, ErrProofReplaced) {
+			return ObjectView{}, withReadStageErrors(finalErr, ownerErr, recheckErr)
 		}
+		return ObjectView{}, withReadStageErrors(
+			fmt.Errorf("object %q changed while being read: %w", ref.Path, finalErr), ownerErr, recheckErr)
 	}
 
 	lines, err := nfs4acl.FormatACL(raw)

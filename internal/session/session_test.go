@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -171,6 +172,21 @@ func (b *finalLookupErrorBackend) ResolveFresh(p string) (transport.Ref, error) 
 		return transport.Ref{}, b.finalErr
 	}
 	return transport.Ref{Path: p, FH: []byte("pinned:" + p), Pinned: true}, nil
+}
+
+type auditRejectCleanupBackend struct {
+	*fakeBackend
+	cleanupErr error
+}
+
+func (b *auditRejectCleanupBackend) ProbeTarget(dir transport.Ref) (transport.Ref, bool, func() error, error) {
+	target := transport.Ref{Path: dir.Path + "/.probe"}
+	b.acls[target.Path] = mustEncodeACL([]string{"A::OWNER@:r"})
+	return target, false, func() error { return b.cleanupErr }, nil
+}
+
+func (b *auditRejectCleanupBackend) SetACL(transport.Ref, []byte) error {
+	return syscall.EACCES
 }
 
 type gatedReadBackend struct {
@@ -774,6 +790,29 @@ func TestCaptureRecheckSessionLoss(t *testing.T) {
 	}
 }
 
+func TestCaptureAuditFailureWithCleanupLossRevokesProofAndReportsLoss(t *testing.T) {
+	loss := &nfs41.StatusError{Op: "REMOVE", Status: nfs41.NFS4ERR_DEADSESSION}
+	b := &auditRejectCleanupBackend{fakeBackend: newFakeSessionBackend("/vol"), cleanupErr: loss}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	revoked := false
+	_, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/dir"}, func() {
+		revoked = true
+	})
+	if !revoked {
+		t.Fatal("Capture did not revoke the failed proof before reporting cleanup loss")
+	}
+	if !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("Capture error = %v, want ErrSessionLost from cleanup", err)
+	}
+	if !errors.Is(err, auditproof.ErrAuditPrivilege) {
+		t.Fatalf("Capture error = %v, want ErrAuditPrivilege retained", err)
+	}
+	var gotLoss *nfs41.StatusError
+	if !errors.As(err, &gotLoss) || gotLoss != loss {
+		t.Fatalf("Capture error = %v, want cleanup DEADSESSION retained", err)
+	}
+}
+
 func TestReadObjectTerminalLossOutranksFinalLookupChange(t *testing.T) {
 	for _, recheck := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recheck=%v", recheck), func(t *testing.T) {
@@ -823,6 +862,54 @@ func TestCaptureTerminalLossOutranksFinalLookupChange(t *testing.T) {
 			}
 			if errors.Is(err, speccapture.ErrObjectChanged) {
 				t.Fatalf("final object change hid terminal loss: %v", err)
+			}
+		})
+	}
+}
+
+func TestReadObjectSavedTerminalLossOutranksFinalLookupNoent(t *testing.T) {
+	for _, recheck := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recheck=%v", recheck), func(t *testing.T) {
+			dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+			owner := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol")}
+			if recheck {
+				owner.recheckErr, owner.recheckPath = dead, "/vol/file.txt"
+			} else {
+				owner.ownerErr = dead
+			}
+			b := &finalLookupErrorBackend{
+				ownerErrorBackend: owner,
+				finalPath:         "/vol/file.txt",
+				finalErr:          &nfs41.StatusError{Op: "LOOKUP", Status: nfs41.NFS4ERR_NOENT},
+			}
+			s := connectFake(t, b, "/vol", Userspace, 0, nil)
+			_, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+			if !errors.Is(err, ErrSessionLost) {
+				t.Fatalf("ReadObject error = %v, want saved DEADSESSION to outrank final NOENT", err)
+			}
+		})
+	}
+}
+
+func TestCaptureSavedTerminalLossOutranksFinalLookupNoent(t *testing.T) {
+	for _, recheck := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recheck=%v", recheck), func(t *testing.T) {
+			dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+			owner := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol")}
+			if recheck {
+				owner.recheckErr, owner.recheckPath = dead, "/vol/file.txt"
+			} else {
+				owner.ownerErr = dead
+			}
+			b := &finalLookupErrorBackend{
+				ownerErrorBackend: owner,
+				finalPath:         "/vol/file.txt",
+				finalErr:          &nfs41.StatusError{Op: "LOOKUP", Status: nfs41.NFS4ERR_NOENT},
+			}
+			s := connectFake(t, b, "/vol", Userspace, 0, nil)
+			_, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/dir"}, nil)
+			if !errors.Is(err, ErrSessionLost) {
+				t.Fatalf("Capture error = %v, want saved DEADSESSION to outrank final NOENT", err)
 			}
 		})
 	}

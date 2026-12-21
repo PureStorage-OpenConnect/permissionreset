@@ -594,13 +594,18 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		if err := checkEpoch(); err != nil {
 			return nil, err
 		}
-		if err := verifyPinnedHandle(r, ref); err != nil {
-			return nil, withReadStageErrors(
-				fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, err),
-				dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
+		finalErr := verifyPinnedHandle(r, ref)
+		if epochReader != nil {
+			finalErr = proofEpochAfterFinalLookup(epochReader, proofEpoch, finalErr)
 		}
-		if err := checkEpoch(); err != nil {
-			return nil, err
+		if finalErr != nil {
+			if errors.Is(finalErr, ErrProofReplaced) {
+				return nil, withReadStageErrors(finalErr,
+					dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
+			}
+			return nil, withReadStageErrors(
+				fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, finalErr),
+				dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
 		}
 	}
 

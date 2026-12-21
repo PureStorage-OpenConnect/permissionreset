@@ -772,8 +772,10 @@ func sameServerIdentity(a, b *ServerIdentity) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.Owner == b.Owner && a.Minor == b.Minor && a.Scope == b.Scope &&
-		a.ImplDomain == b.ImplDomain && a.ImplName == b.ImplName && a.ImplDate.Equal(b.ImplDate)
+	// EXCHANGE_ID implementation metadata is optional firmware-identifying data,
+	// not protocol identity. A firmware upgrade may change all of it while the
+	// replacement session still reaches the same server.
+	return a.Owner == b.Owner && a.Minor == b.Minor && a.Scope == b.Scope
 }
 
 // ServerKey identifies the server incarnation used for proof-domain reads.
@@ -1306,7 +1308,10 @@ func (c *Client) stat(ctx context.Context, ref transport.Ref) (transport.Attr, e
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	attrs, err := c.getAttributes(ctx, ref, "stat", fattr4Mode, fattr4FSID, fattr4Type)
+	if err := c.checkACLReadFence(); err != nil {
+		return transport.Attr{}, err
+	}
+	attrs, err := c.getAttributesGuarded(ctx, ref, "stat", c.checkACLReadFence, fattr4Mode, fattr4FSID, fattr4Type)
 	if err != nil {
 		return transport.Attr{}, err
 	}
@@ -2590,7 +2595,7 @@ func (c *Client) filehandleForRef(ctx context.Context, ref transport.Ref) ([]byt
 // resolvePath performs one LOOKUP chain and caches a copy of the returned
 // handle rather than retaining a slice into the RPC reply.
 func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, error) {
-	return c.resolvePathMode(ctx, objectPath, true)
+	return c.resolvePathMode(ctx, objectPath, true, nil)
 }
 
 // resolvePathFresh performs the same LOOKUP chain without consulting or
@@ -2598,10 +2603,10 @@ func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, er
 // path component so a replaced export root cannot be resurrected from Init's
 // still-valid old handle.
 func (c *Client) resolvePathFresh(ctx context.Context, objectPath string) ([]byte, error) {
-	return c.resolvePathMode(ctx, objectPath, false)
+	return c.resolvePathMode(ctx, objectPath, false, c.checkACLReadFence)
 }
 
-func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheResult bool) ([]byte, error) {
+func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheResult bool, guard func() error) ([]byte, error) {
 	cleaned, err := normalizeAbsolutePath("object", objectPath, "")
 	if err != nil {
 		return nil, err
@@ -2618,7 +2623,7 @@ func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheRe
 	// root's filehandle, so starting from PUTFH costs nothing and never crosses.
 	if cacheResult {
 		if base, rel, ok := c.resolveBaseFor(cleaned); ok {
-			return c.resolveComponents(ctx, cleaned, cleaned, OpPutFH(base), rel)
+			return c.resolveComponents(ctx, cleaned, cleaned, OpPutFH(base), rel, guard)
 		}
 	}
 
@@ -2634,7 +2639,7 @@ func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheRe
 		if cacheResult {
 			cacheAs = cleaned
 		}
-		return c.resolveComponents(ctx, cleaned, cacheAs, OpPutRootFH(), nil)
+		return c.resolveComponents(ctx, cleaned, cacheAs, OpPutRootFH(), nil, guard)
 	}
 	// Only the LAST step is cached under `cleaned`. Caching an intermediate step
 	// there would file a parent directory's filehandle under the full path and
@@ -2645,7 +2650,7 @@ func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheRe
 		if cacheResult && i == len(components)-1 {
 			cacheAs = cleaned
 		}
-		fh, err := c.resolveComponents(ctx, cleaned, cacheAs, position, []string{component})
+		fh, err := c.resolveComponents(ctx, cleaned, cacheAs, position, []string{component}, guard)
 		if err != nil {
 			return nil, err
 		}
@@ -2686,7 +2691,7 @@ func (c *Client) resolveBaseFor(objectPath string) (base []byte, components []st
 // a LOOKUP per component, then GETFH. label names the whole resolution for error
 // messages; cacheAs is the path the resulting filehandle is cached under, and is
 // empty for an intermediate step that resolves only part of label.
-func (c *Client) resolveComponents(ctx context.Context, label, cacheAs string, position xdr.Nfs_argop4, components []string) ([]byte, error) {
+func (c *Client) resolveComponents(ctx context.Context, label, cacheAs string, position xdr.Nfs_argop4, components []string, guard func() error) ([]byte, error) {
 	ops := make([]xdr.Nfs_argop4, 0, len(components)+2)
 	ops = append(ops, position)
 	for _, component := range components {
@@ -2699,6 +2704,11 @@ func (c *Client) resolveComponents(ctx context.Context, label, cacheAs string, p
 		return nil, err
 	}
 	results, err := c.retryCallOn(ctx, entry, "resolve "+label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		if guard != nil {
+			if err := guard(); err != nil {
+				return 0, nil, err
+			}
+		}
 		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {

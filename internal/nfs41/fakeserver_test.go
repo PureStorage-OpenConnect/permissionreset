@@ -352,6 +352,7 @@ type fakeServer struct {
 	silentSetAttrs          []uint32
 	maxFileSize             uint64
 	implID                  *xdr.Nfs_impl_id4
+	mutateExchangeID        func(*xdr.EXCHANGE_ID4resok)
 	exchangeSequence        uint32
 	maxRequestSize          uint32
 	maxResponseSize         uint32
@@ -2003,6 +2004,7 @@ func (s *fakeServer) exchangeID(args xdr.EXCHANGE_ID4args) (xdr.Nfs_resop4, uint
 		s.clientIDs[owner] = clientID
 	}
 	implID := s.implID
+	mutateExchangeID := s.mutateExchangeID
 	exchangeSequence := s.exchangeSequence
 	s.mu.Unlock()
 
@@ -2019,6 +2021,9 @@ func (s *fakeServer) exchangeID(args xdr.EXCHANGE_ID4args) (xdr.Nfs_resop4, uint
 			So_major_id: []byte("permissionreset-fakeserver"),
 		},
 		Eir_server_scope: []byte("permissionreset-fakeserver"),
+	}
+	if mutateExchangeID != nil {
+		mutateExchangeID(resok)
 	}
 	if implID != nil {
 		// The array is bound to 1 in the XDR, and a server that declines to

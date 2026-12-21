@@ -115,6 +115,73 @@ func TestProbeFenceStopsWholeTransactionAfterRedial(t *testing.T) {
 	}
 }
 
+func assertProbeFenceRefusesRetry(t *testing.T, operation uint32, run func(*Client, transport.Ref, transport.Ref) error) {
+	t.Helper()
+	srv, cl, ref := aclFenceClient(t)
+	root, err := cl.Root()
+	if err != nil {
+		t.Fatalf("Root: %v", err)
+	}
+	epoch := cl.ProofEpoch()
+	sessions := srv.SessionCount()
+	callsBefore := srv.CallCount(operation)
+	cl.FenceACLReads(epoch)
+	defer cl.ClearACLFence()
+
+	// Fail the first SEQUENCE before the requested operation executes, then let
+	// the session rebuild succeed. The fence must stop the next attempt.
+	srv.InjectOnce(uint32(xdr.OP_SEQUENCE), NFS4ERR_BADSESSION)
+	if err := run(cl, root, ref); !errors.Is(err, ErrSessionReplaced) {
+		t.Fatalf("fenced operation error = %v, want ErrSessionReplaced", err)
+	}
+	if cl.ProofEpoch() == epoch || srv.SessionCount() <= sessions {
+		t.Fatal("test did not create a replacement session")
+	}
+	if got := srv.CallCount(operation); got != callsBefore {
+		t.Fatalf("operation %d calls = %d, want %d: retry reached the replacement session", operation, got, callsBefore)
+	}
+}
+
+func TestStatFenceRefusesRetryAfterSessionRebuild(t *testing.T) {
+	assertProbeFenceRefusesRetry(t, uint32(xdr.OP_GETATTR), func(cl *Client, _ transport.Ref, ref transport.Ref) error {
+		_, err := cl.Stat(ref)
+		return err
+	})
+}
+
+func TestResolveFreshFenceRefusesRetryAfterSessionRebuild(t *testing.T) {
+	assertProbeFenceRefusesRetry(t, uint32(xdr.OP_LOOKUP), func(cl *Client, _ transport.Ref, ref transport.Ref) error {
+		_, err := cl.ResolveFresh(ref.Path)
+		return err
+	})
+}
+
+func TestProbeFenceCreateRefusesRetryAfterSessionRebuild(t *testing.T) {
+	assertProbeFenceRefusesRetry(t, uint32(xdr.OP_CREATE), func(cl *Client, root transport.Ref, _ transport.Ref) error {
+		_, err := cl.Mkdir(root, "probe", nil, 0o750)
+		return err
+	})
+}
+
+func TestProbeFenceSetAttrRefusesRetryAfterSessionRebuild(t *testing.T) {
+	assertProbeFenceRefusesRetry(t, uint32(xdr.OP_SETATTR), func(cl *Client, _ transport.Ref, ref transport.Ref) error {
+		return cl.SetACL(ref, []byte{0, 0, 0, 0})
+	})
+}
+
+func TestProbeFenceGetAttrRefusesRetryAfterSessionRebuild(t *testing.T) {
+	assertProbeFenceRefusesRetry(t, uint32(xdr.OP_GETATTR), func(cl *Client, _ transport.Ref, ref transport.Ref) error {
+		_, err := cl.GetACL(ref)
+		return err
+	})
+}
+
+func TestProbeFenceRemoveRefusesRetryAfterSessionRebuild(t *testing.T) {
+	assertProbeFenceRefusesRetry(t, opREMOVE, func(cl *Client, root transport.Ref, _ transport.Ref) error {
+		return cl.Remove(root, "f")
+	})
+}
+
 func TestACLFenceRefusesRetryAfterSessionRebuild(t *testing.T) {
 	srv, cl, ref := aclFenceClient(t)
 	epoch := cl.ProofEpoch()

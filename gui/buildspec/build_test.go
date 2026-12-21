@@ -355,6 +355,31 @@ func TestBuildSpecFailedCaptureProofEndsBrowseProof(t *testing.T) {
 	}
 }
 
+func TestBuildSpecAuditCleanupLossRevokesProofAndDetaches(t *testing.T) {
+	fake := &fakeSess{
+		root:       "/export",
+		captureErr: errors.Join(auditproof.ErrAuditPrivilege, session.ErrSessionLost),
+	}
+	rt := &fakeRuntime{}
+	a := newTestApp(rt)
+	a.sess = fake
+	proveForTest(t, a, "/export/p")
+
+	_, err := a.BuildSpec(BuildRequest{Folder: "/export/d", File: "/export/f", ProbeDir: "/export/p"})
+	if !errors.Is(err, auditproof.ErrAuditPrivilege) || !errors.Is(err, session.ErrSessionLost) {
+		t.Fatalf("BuildSpec error = %v, want both audit rejection and session loss", err)
+	}
+	if proof := proofForTest(a); proof != nil {
+		t.Fatalf("browse proof survived audit rejection with cleanup loss: %+v", proof)
+	}
+	if a.sess != nil || !fake.wasClosed() {
+		t.Fatalf("lost capture session was not detached and closed: sess=%v closed=%v", a.sess, fake.wasClosed())
+	}
+	if got := rt.countEvents("session:lost"); got != 1 {
+		t.Fatalf("session:lost events = %d, want 1", got)
+	}
+}
+
 func TestCaptureRevocationInvalidatesOutstandingProofInstallation(t *testing.T) {
 	fake := &fakeSess{
 		root:          "/export",

@@ -367,16 +367,16 @@ func classifyLost(err error) error {
 		errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, nfs41.ErrConnClosed) {
-		return fmt.Errorf("%w: %v", ErrSessionLost, err)
+		return fmt.Errorf("%w: %w", ErrSessionLost, err)
 	}
 	var statusErr *nfs41.StatusError
 	if errors.As(err, &statusErr) &&
 		(statusErr.Status == nfs41.NFS4ERR_DEADSESSION || statusErr.Status == nfs41.NFS4ERR_BADSESSION) {
-		return fmt.Errorf("%w: %v", ErrSessionLost, err)
+		return fmt.Errorf("%w: %w", ErrSessionLost, err)
 	}
 	var netErr *net.OpError
 	if errors.As(err, &netErr) {
-		return fmt.Errorf("%w: %v", ErrSessionLost, err)
+		return fmt.Errorf("%w: %w", ErrSessionLost, err)
 	}
 	return err
 }
@@ -495,15 +495,19 @@ func (s *Session) Capture(dir, file string, opts speccapture.Options, onProofFai
 	}
 	res, err := speccapture.CaptureWithOptions(s.backend, transport.Ref{Path: dir}, transport.Ref{Path: file}, opts)
 	if err != nil {
-		if lost := ownerSessionLoss(err); lost != nil {
-			return nil, lost
-		}
 		// Revocation must precede the deferred unlock: a read queued behind this
-		// capture re-vets its proof before every ACL stage.
+		// capture re-vets its proof before every ACL stage. Do this before reporting
+		// a joined cleanup loss so terminal transport failure cannot skip revocation.
 		if onProofFailure != nil &&
 			(errors.Is(err, auditproof.ErrAuditPrivilege) || errors.Is(err, auditproof.ErrAuditNotRetained) ||
 				errors.Is(err, speccapture.ErrProofReplaced)) {
 			onProofFailure()
+		}
+		if lost := ownerSessionLoss(speccapture.ReadStageErrors(err)...); lost != nil {
+			return nil, lost
+		}
+		if lost := ownerSessionLoss(err); lost != nil {
+			return nil, lost
 		}
 		return nil, classifyLost(err)
 	}
@@ -562,6 +566,9 @@ func (s *Session) ReadObject(p string, domain speccapture.ProofDomain, admit fun
 	}
 	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean}, domain, admit)
 	if err != nil {
+		if lost := ownerSessionLoss(speccapture.ReadStageErrors(err)...); lost != nil {
+			return speccapture.ObjectView{}, lost
+		}
 		if lost := ownerSessionLoss(err); lost != nil {
 			return speccapture.ObjectView{}, lost
 		}

@@ -90,6 +90,11 @@ Build spec browse is userspace transport only; kernel transport browse reads are
 transport pins no handles. Kernel root `/` containment works. The ACL fence is client-wide, valid for
 the serialized single-entry GUI session, not per pool entry.
 
+The probe is fenced for its whole transaction (create, ACL write, ACL read, verification, cleanup). Cleanup
+removes the probe name only when its handle still matches the one the create returned. NFS has no
+conditional remove, so another client that replaces the probe between that check and the remove can
+still lose the replacement; this is a known residual, limited to the operator's own test folder.
+
 The probe folder must be on the same mount as the templates (kernel transport) or inside the
 export (userspace transport). It must already exist and be a directory, not a symlink: capture
 refuses a missing one (`ErrDirMissing`) or a non-directory (`ErrNotDir`) before the probe, and

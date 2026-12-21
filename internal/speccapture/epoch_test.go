@@ -177,6 +177,8 @@ type rebuildingPinningReader struct {
 	epoch             uint64
 	resolveCalls      map[string]int
 	advanceOnResolveN map[string]int
+	resolveErr        error
+	resolveErrOnN     map[string]int
 }
 
 func (r *rebuildingPinningReader) ResolveFresh(p string) (transport.Ref, error) {
@@ -186,6 +188,9 @@ func (r *rebuildingPinningReader) ResolveFresh(p string) (transport.Ref, error) 
 	r.resolveCalls[p]++
 	if r.resolveCalls[p] == r.advanceOnResolveN[p] {
 		r.epoch++
+	}
+	if r.resolveErr != nil && r.resolveCalls[p] == r.resolveErrOnN[p] {
+		return transport.Ref{}, r.resolveErr
 	}
 	return r.pinningReader.ResolveFresh(p)
 }
@@ -229,6 +234,72 @@ func TestCaptureFinalLookupEpochChangeReturnsProofReplaced(t *testing.T) {
 	}
 	if result != nil {
 		t.Fatalf("Capture returned old data after replacement: %+v", result)
+	}
+}
+
+func TestReadObjectFinalLookupErrorAfterRebuildReturnsProofReplaced(t *testing.T) {
+	base, _, file := newPinningReader(t)
+	lookupErr := &nfs41.StatusError{Op: "LOOKUP", Status: nfs41.NFS4ERR_NOENT}
+	r := &rebuildingPinningReader{
+		pinningReader: base, epoch: 7,
+		advanceOnResolveN: map[string]int{file.Path: 2},
+		resolveErr:        lookupErr,
+		resolveErrOnN:     map[string]int{file.Path: 2},
+	}
+	domain := r.domain()
+	domain.Epoch = r.epoch
+	view, err := speccapture.ReadObject(r, file, domain, nil)
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("ReadObject = (%+v, %v), want ErrProofReplaced", view, err)
+	}
+	if !errors.Is(err, lookupErr) {
+		t.Fatalf("ReadObject error = %v, want the final NOENT retained as a second cause", err)
+	}
+}
+
+func TestReadObjectFinalHandleChangeAfterRebuildReturnsProofReplaced(t *testing.T) {
+	base, _, file := newPinningReader(t)
+	base.changeOn[file.Path] = 2
+	r := &rebuildingPinningReader{
+		pinningReader: base, epoch: 7,
+		advanceOnResolveN: map[string]int{file.Path: 2},
+	}
+	domain := r.domain()
+	domain.Epoch = r.epoch
+	_, err := speccapture.ReadObject(r, file, domain, nil)
+	if !errors.Is(err, speccapture.ErrProofReplaced) || !errors.Is(err, speccapture.ErrObjectChanged) {
+		t.Fatalf("ReadObject error = %v, want ErrProofReplaced with ErrObjectChanged retained", err)
+	}
+}
+
+func TestCaptureFinalLookupErrorAfterRebuildReturnsProofReplaced(t *testing.T) {
+	base, dir, file := newPinningReader(t)
+	lookupErr := &nfs41.StatusError{Op: "LOOKUP", Status: nfs41.NFS4ERR_NOENT}
+	r := &rebuildingPinningReader{
+		pinningReader: base, epoch: 7,
+		advanceOnResolveN: map[string]int{file.Path: 2},
+		resolveErr:        lookupErr,
+		resolveErrOnN:     map[string]int{file.Path: 2},
+	}
+	result, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("Capture = (%+v, %v), want ErrProofReplaced", result, err)
+	}
+	if !errors.Is(err, lookupErr) {
+		t.Fatalf("Capture error = %v, want the final NOENT retained as a second cause", err)
+	}
+}
+
+func TestCaptureFinalHandleChangeAfterRebuildReturnsProofReplaced(t *testing.T) {
+	base, dir, file := newPinningReader(t)
+	base.changeOn[file.Path] = 2
+	r := &rebuildingPinningReader{
+		pinningReader: base, epoch: 7,
+		advanceOnResolveN: map[string]int{file.Path: 2},
+	}
+	result, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+	if !errors.Is(err, speccapture.ErrProofReplaced) || !errors.Is(err, speccapture.ErrObjectChanged) {
+		t.Fatalf("Capture = (%+v, %v), want ErrProofReplaced with ErrObjectChanged retained", result, err)
 	}
 }
 
