@@ -19,7 +19,7 @@ func TestProbeTargetWithSucceedsOnFirstTry(t *testing.T) {
 			mkdirCalls++
 			return transport.Ref{Path: dirRef.Path + "/" + name}, nil
 		},
-		func(dirRef transport.Ref, name string) error {
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
 			removeCalls++
 			return nil
 		},
@@ -57,7 +57,7 @@ func TestProbeTargetWithPathResolutionFailure(t *testing.T) {
 			t.Fatal("mkdir must not be called when path resolution fails")
 			return transport.Ref{}, nil
 		},
-		func(transport.Ref, string) error { return nil },
+		func(transport.Ref, string, transport.Ref) error { return nil },
 		func() string { return "probe" },
 		nil,
 	)
@@ -90,7 +90,7 @@ func TestProbeTargetWithCollisionRetries(t *testing.T) {
 			}
 			return transport.Ref{Path: dirRef.Path + "/" + name}, nil
 		},
-		func(transport.Ref, string) error { return nil },
+		func(transport.Ref, string, transport.Ref) error { return nil },
 		nextName,
 		nil,
 	)
@@ -117,7 +117,7 @@ func TestProbeTargetWithCollisionExhaustion(t *testing.T) {
 			attempts++
 			return transport.Ref{}, &StatusError{Op: "create", Status: NFS4ERR_EXIST}
 		},
-		func(transport.Ref, string) error { return nil },
+		func(transport.Ref, string, transport.Ref) error { return nil },
 		func() string { return "same-name" },
 		nil,
 	)
@@ -142,7 +142,7 @@ func TestProbeTargetWithCreateDenialNeverFallsBackToALiveObject(t *testing.T) {
 	target, _, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, denyErr },
-		func(transport.Ref, string) error { return nil },
+		func(transport.Ref, string, transport.Ref) error { return nil },
 		func() string { return "probe" },
 		nil,
 	)
@@ -165,7 +165,7 @@ func TestProbeTargetWithCancellation(t *testing.T) {
 	_, _, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, cancelErr },
-		func(transport.Ref, string) error { return nil },
+		func(transport.Ref, string, transport.Ref) error { return nil },
 		func() string { return "probe" },
 		nil,
 	)
@@ -188,7 +188,7 @@ func TestProbeTargetWithCleanupFailurePropagates(t *testing.T) {
 		func(dirRef transport.Ref, name string) (transport.Ref, error) {
 			return transport.Ref{Path: dirRef.Path + "/" + name}, nil
 		},
-		func(transport.Ref, string) error { return removeErr },
+		func(transport.Ref, string, transport.Ref) error { return removeErr },
 		func() string { return "probe" },
 		nil,
 	)

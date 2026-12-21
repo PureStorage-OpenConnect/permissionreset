@@ -165,6 +165,9 @@ func (a *App) dropProofForCapture(gen uint64, s sess) {
 	if a.connGen.Load() != gen {
 		return
 	}
+	// Revocation supersedes pending installations too: a ProveReads that began
+	// before this capture failed must not publish its success afterwards.
+	a.proofSeq++
 	if a.proof != nil && a.proof.gen == gen && a.proof.s == s {
 		a.proof = nil
 	}
@@ -217,12 +220,12 @@ func (a *App) ReadObject(path string) (ObjectResult, error) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, speccapture.ErrObjectChanged) {
-			return ObjectResult{}, fmt.Errorf("the selected object changed while it was being read; select it again: %w", err)
-		}
 		if errors.Is(err, speccapture.ErrProofReplaced) {
 			a.dropProofForTicket(proof.ticket, proof.gen, s)
 			return ObjectResult{}, errNoProof
+		}
+		if errors.Is(err, speccapture.ErrObjectChanged) {
+			return ObjectResult{}, fmt.Errorf("the selected object changed while it was being read; select it again: %w", err)
 		}
 		// Preserve session-loss handling even when a replacement proof has
 		// invalidated the returned bytes: the losing session must still detach

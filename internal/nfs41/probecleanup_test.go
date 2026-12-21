@@ -89,7 +89,7 @@ func TestProbeTargetWithIndeterminateCreateWarnsAndNeverRemoves(t *testing.T) {
 	_, _, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
-		func(dirRef transport.Ref, name string) error {
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
 			removed = append(removed, dirRef.Path+"/"+name)
 			return nil
 		},
@@ -128,7 +128,7 @@ func TestProbeTargetWithAmbiguousCreateUnderFallbackNameWarnsLikeAnyName(t *test
 	_, _, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
-		func(dirRef transport.Ref, name string) error {
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
 			removed = append(removed, dirRef.Path+"/"+name)
 			return nil
 		},
@@ -165,7 +165,7 @@ func TestProbeTargetWithDefinitiveCreateFailureDoesNotRemoveOrWarn(t *testing.T)
 		_, _, _, err := probeTargetWith(
 			func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 			func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, createErr },
-			func(transport.Ref, string) error { removed = true; return nil },
+			func(transport.Ref, string, transport.Ref) error { removed = true; return nil },
 			func() string { return "probe" },
 			func(msg string) { warnings = append(warnings, msg) },
 		)
@@ -191,7 +191,9 @@ func TestProbeCleanupToleratesNoSuchEntry(t *testing.T) {
 		func(dirRef transport.Ref, name string) (transport.Ref, error) {
 			return transport.Ref{Path: dirRef.Path + "/" + name}, nil
 		},
-		func(transport.Ref, string) error { return &StatusError{Op: "remove", Status: NFS4ERR_NOENT} },
+		func(transport.Ref, string, transport.Ref) error {
+			return &StatusError{Op: "remove", Status: NFS4ERR_NOENT}
+		},
 		func() string { return "probe-noent" },
 		nil,
 	)
@@ -215,7 +217,7 @@ func TestProbeTargetWithConnClosedCreateWarnsAndNeverRemoves(t *testing.T) {
 	_, _, _, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
-		func(transport.Ref, string) error { removed = true; return nil },
+		func(transport.Ref, string, transport.Ref) error { removed = true; return nil },
 		func() string { return name },
 		func(msg string) { warnings = append(warnings, msg) },
 	)
@@ -512,7 +514,7 @@ func TestProbeTargetWithAmbiguousCreateUnderRootWarnsTheJoinedPath(t *testing.T)
 	_, _, _, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, wrapped },
-		func(transport.Ref, string) error {
+		func(transport.Ref, string, transport.Ref) error {
 			t.Error("the remove seam must not be reached for an ambiguous create")
 			return nil
 		},

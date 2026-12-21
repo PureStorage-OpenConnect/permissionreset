@@ -78,9 +78,11 @@ var ErrSessionLost = errors.New("session: connection to the server was lost")
 // already closed, before this call was made.
 var ErrExpired = errors.New("session: expired after idle timeout")
 
-// Kernel paths cannot pin the object a path-based ACL read later opens, so the
-// safe object browser is available only through the userspace transport.
-var errBrowseNeedsUserspace = errors.New("browse reads need the userspace transport")
+// ErrBrowseNeedsUserspace reports that proof-bound GUI reads require the
+// userspace transport; kernel paths cannot pin the later ACL read's object.
+var ErrBrowseNeedsUserspace = errors.New("browse reads need the userspace transport")
+
+var errBrowseNeedsUserspace = ErrBrowseNeedsUserspace
 
 // backend is the narrow surface Session needs from either transport. It
 // embeds speccapture.Reader so Session.Capture can pass it straight through.
@@ -493,6 +495,9 @@ func (s *Session) Capture(dir, file string, opts speccapture.Options, onProofFai
 	}
 	res, err := speccapture.CaptureWithOptions(s.backend, transport.Ref{Path: dir}, transport.Ref{Path: file}, opts)
 	if err != nil {
+		if lost := ownerSessionLoss(err); lost != nil {
+			return nil, lost
+		}
 		// Revocation must precede the deferred unlock: a read queued behind this
 		// capture re-vets its proof before every ACL stage.
 		if onProofFailure != nil &&
@@ -557,6 +562,9 @@ func (s *Session) ReadObject(p string, domain speccapture.ProofDomain, admit fun
 	}
 	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean}, domain, admit)
 	if err != nil {
+		if lost := ownerSessionLoss(err); lost != nil {
+			return speccapture.ObjectView{}, lost
+		}
 		return speccapture.ObjectView{}, classifyLost(err)
 	}
 	if err := ownerSessionLoss(view.OwnerErr, view.RecheckErr); err != nil {

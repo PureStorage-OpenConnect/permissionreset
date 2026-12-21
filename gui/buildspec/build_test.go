@@ -56,6 +56,20 @@ func TestBuildSpecNeedsSession(t *testing.T) {
 	}
 }
 
+func TestBuildSpecRefusesKernelTransportBeforeCapture(t *testing.T) {
+	fake := &fakeSess{transport: session.Kernel, captureRes: plainResult()}
+	a := newTestApp(&fakeRuntime{})
+	a.sess = fake
+
+	_, err := a.BuildSpec(BuildRequest{Folder: "/export/d", File: "/export/f", ProbeDir: "/export/p"})
+	if err == nil || err.Error() != "browse reads need the userspace transport" {
+		t.Fatalf("BuildSpec error = %v, want userspace-only refusal", err)
+	}
+	if fake.gotDir != "" || fake.gotFile != "" {
+		t.Fatalf("kernel capture ran with exemplars %q and %q; want zero reads", fake.gotDir, fake.gotFile)
+	}
+}
+
 // TestBuildSpecProbesAndForcesSafeOptions pins the call the session receives:
 // the exemplar pair, the probe folder, and both unsafe options held off --
 // WithDACL false and AcceptUnprovenRead false whatever the caller meant.
@@ -338,6 +352,40 @@ func TestBuildSpecFailedCaptureProofEndsBrowseProof(t *testing.T) {
 				t.Fatalf("fake ACL reads = %d, want 0", got)
 			}
 		})
+	}
+}
+
+func TestCaptureRevocationInvalidatesOutstandingProofInstallation(t *testing.T) {
+	fake := &fakeSess{
+		root:          "/export",
+		captureErr:    auditproof.ErrAuditNotRetained,
+		proveBlockDir: "/export/pending",
+		proveStarted:  make(chan struct{}),
+		proveGate:     make(chan struct{}),
+	}
+	a := browseTestApp(t, fake)
+	proveDone := make(chan error, 1)
+	go func() {
+		_, err := a.ProveReads("/export/pending")
+		proveDone <- err
+	}()
+	waitBrowseSignal(t, fake.proveStarted, "ProveReads did not park before installation")
+
+	if _, err := a.BuildSpec(BuildRequest{Folder: "/export/d", File: "/export/f", ProbeDir: "/export/p"}); !errors.Is(err, auditproof.ErrAuditNotRetained) {
+		close(fake.proveGate)
+		t.Fatalf("BuildSpec error = %v, want ErrAuditNotRetained", err)
+	}
+	close(fake.proveGate)
+	select {
+	case err := <-proveDone:
+		if !errors.Is(err, errNoProof) {
+			t.Errorf("proof installation after revocation error = %v, want errNoProof", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ProveReads did not return")
+	}
+	if proof := proofForTest(a); proof != nil {
+		t.Fatalf("proof installed after capture revocation: %+v", proof)
 	}
 }
 

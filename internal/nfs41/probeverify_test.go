@@ -131,6 +131,49 @@ func TestProvenCreateCleanupSendsNoRemoveForANameThatIsNoLongerADirectory(t *tes
 	}
 }
 
+func TestProvenCreateCleanupRefusesDifferentDirectoryAtSameName(t *testing.T) {
+	var logged, typed []string
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	defer srv.Close()
+	cl := newTestClient(t, srv, Config{
+		Connections:   1,
+		Export:        "/",
+		Log:           func(msg string) { logged = append(logged, msg) },
+		ProbeWarnings: func(msg string) { typed = append(typed, msg) },
+	})
+
+	target, _, cleanup, err := cl.ProbeTarget(transport.Ref{})
+	if err != nil {
+		t.Fatalf("ProbeTarget: %v", err)
+	}
+	name := probeChildName(srv, "/")
+	if name == "" {
+		t.Fatal("the fake tree has no probe child after a successful create")
+	}
+	if !srv.ReplaceChild("/", name, fakeEntry{IsDir: true, FH: "different-object"}) {
+		t.Fatal("the fake could not replace the probe child")
+	}
+	removesBefore := srv.CallCount(opREMOVE)
+	cerr := cleanup()
+	if cerr == nil {
+		t.Fatal("cleanup = nil, want refusal for a different filehandle")
+	}
+	if d := srv.CallCount(opREMOVE) - removesBefore; d != 0 {
+		t.Errorf("REMOVE delta = %d, want 0 for replacement object", d)
+	}
+	for _, got := range [][]string{logged, typed} {
+		var saw bool
+		for _, line := range got {
+			if strings.Contains(line, target.Path) && strings.Contains(line, "WARNING") {
+				saw = true
+			}
+		}
+		if !saw {
+			t.Errorf("warnings = %v, want leftover-probe WARNING naming %s", got, target.Path)
+		}
+	}
+}
+
 // TestProvenCreateCleanupToleratesVanishedProbe: if the probe directory is
 // gone by cleanup time, the REMOVE answers NOENT and the desired
 // postcondition holds -- cleanup reports success, not a failure.
@@ -249,7 +292,7 @@ func TestStickyAmbiguitySurvivesSlotWaitExitAndWarnsNeverRemoves(t *testing.T) {
 	_, _, _, perr := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, err },
-		func(dirRef transport.Ref, got string) error {
+		func(dirRef transport.Ref, got string, created transport.Ref) error {
 			removed = append(removed, dirRef.Path+"/"+got)
 			return nil
 		},
@@ -277,7 +320,7 @@ func TestProbeTargetWithErrNotSentWithoutMarkerStillNeverRemoves(t *testing.T) {
 	_, _, _, _ = probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, notSent },
-		func(dirRef transport.Ref, name string) error {
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
 			removed = append(removed, dirRef.Path+"/"+name)
 			return nil
 		},

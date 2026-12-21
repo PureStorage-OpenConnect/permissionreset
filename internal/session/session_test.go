@@ -155,6 +155,24 @@ func (b *ownerErrorBackend) GetACL(ref transport.Ref) ([]byte, error) {
 	return b.fakeBackend.GetACL(ref)
 }
 
+type finalLookupErrorBackend struct {
+	*ownerErrorBackend
+	resolveCalls map[string]int
+	finalPath    string
+	finalErr     error
+}
+
+func (b *finalLookupErrorBackend) ResolveFresh(p string) (transport.Ref, error) {
+	if b.resolveCalls == nil {
+		b.resolveCalls = make(map[string]int)
+	}
+	b.resolveCalls[p]++
+	if b.resolveCalls[p] == 2 && p == b.finalPath {
+		return transport.Ref{}, b.finalErr
+	}
+	return transport.Ref{Path: p, FH: []byte("pinned:" + p), Pinned: true}, nil
+}
+
 type gatedReadBackend struct {
 	*fakeBackend
 	started     chan struct{}
@@ -753,6 +771,60 @@ func TestCaptureRecheckSessionLoss(t *testing.T) {
 	_, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/dir"}, nil)
 	if !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("Capture error = %v, want ErrSessionLost from ACL re-read", err)
+	}
+}
+
+func TestReadObjectTerminalLossOutranksFinalLookupChange(t *testing.T) {
+	for _, recheck := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recheck=%v", recheck), func(t *testing.T) {
+			dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+			owner := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol")}
+			if recheck {
+				owner.recheckErr, owner.recheckPath = dead, "/vol/file.txt"
+			} else {
+				owner.ownerErr = dead
+			}
+			b := &finalLookupErrorBackend{
+				ownerErrorBackend: owner,
+				finalPath:         "/vol/file.txt",
+				finalErr:          speccapture.ErrObjectChanged,
+			}
+			s := connectFake(t, b, "/vol", Userspace, 0, nil)
+			_, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+			if !errors.Is(err, ErrSessionLost) {
+				t.Fatalf("ReadObject error = %v, want saved terminal loss, not final object change", err)
+			}
+			if errors.Is(err, speccapture.ErrObjectChanged) {
+				t.Fatalf("final object change hid terminal loss: %v", err)
+			}
+		})
+	}
+}
+
+func TestCaptureTerminalLossOutranksFinalLookupChange(t *testing.T) {
+	for _, recheck := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recheck=%v", recheck), func(t *testing.T) {
+			dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+			owner := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol")}
+			if recheck {
+				owner.recheckErr, owner.recheckPath = dead, "/vol/file.txt"
+			} else {
+				owner.ownerErr = dead
+			}
+			b := &finalLookupErrorBackend{
+				ownerErrorBackend: owner,
+				finalPath:         "/vol/file.txt",
+				finalErr:          speccapture.ErrObjectChanged,
+			}
+			s := connectFake(t, b, "/vol", Userspace, 0, nil)
+			_, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/dir"}, nil)
+			if !errors.Is(err, ErrSessionLost) {
+				t.Fatalf("Capture error = %v, want saved terminal loss, not final object change", err)
+			}
+			if errors.Is(err, speccapture.ErrObjectChanged) {
+				t.Fatalf("final object change hid terminal loss: %v", err)
+			}
+		})
 	}
 }
 

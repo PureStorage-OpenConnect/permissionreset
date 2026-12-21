@@ -1,6 +1,7 @@
 package nfs41
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/binary"
@@ -616,6 +617,10 @@ func (c *Client) newPoolEntry(ctx context.Context) (*poolEntry, error) {
 		conn.Close()
 		return nil, err
 	}
+	if !sameServerIdentity(c.identity, reg.Identity()) {
+		conn.Close()
+		return nil, errors.New("nfs41: replacement EXCHANGE_ID reached a changed peer; refusing to publish the new session")
+	}
 
 	sessionCtx, cancel := context.WithTimeout(ctx, c.cfg.RPCTimeout)
 	session, err := NewSession(sessionCtx, conn, reg, uint32(c.cfg.Slots), c.cfg.Log)
@@ -761,6 +766,14 @@ func (c *Client) ServerIdentity() *ServerIdentity {
 	}
 	id := *c.identity
 	return &id
+}
+
+func sameServerIdentity(a, b *ServerIdentity) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Owner == b.Owner && a.Minor == b.Minor && a.Scope == b.Scope &&
+		a.ImplDomain == b.ImplDomain && a.ImplName == b.ImplName && a.ImplDate.Equal(b.ImplDate)
 }
 
 // ServerKey identifies the server incarnation used for proof-domain reads.
@@ -1410,7 +1423,10 @@ func (c *Client) setACL(ctx context.Context, ref transport.Ref, acl []byte) erro
 	if len(acl) == 0 {
 		return errors.New("nfs41: SetACL requires a non-empty ACL")
 	}
-	return c.setAttributes(ctx, ref, "set ACL", []uint32{fattr4ACL}, [][]byte{append([]byte(nil), acl...)})
+	if err := c.checkACLReadFence(); err != nil {
+		return err
+	}
+	return c.setAttributesGuarded(ctx, ref, "set ACL", c.checkACLReadFence, []uint32{fattr4ACL}, [][]byte{append([]byte(nil), acl...)})
 }
 
 // GetACL reads one complete fattr4_acl encoding.
@@ -1694,7 +1710,7 @@ func probePathNotDirectoryWarning(dirPath, name string, fileType xdr.Nfs_ftype4)
 func probeTargetWith(
 	resolveDir func() (transport.Ref, error),
 	mkdir func(dirRef transport.Ref, name string) (transport.Ref, error),
-	remove func(dirRef transport.Ref, name string) error,
+	remove func(dirRef transport.Ref, name string, created transport.Ref) error,
 	newName func() string,
 	warn func(string),
 ) (transport.Ref, bool, func() error, error) {
@@ -1719,7 +1735,7 @@ func probeTargetWith(
 				// only for a directory; see removeProbeVerified. NOENT answers
 				// "already gone" -- the desired postcondition, not a failure to
 				// report.
-				if err := remove(dirRef, name); err != nil && !isNoSuchEntry(err) {
+				if err := remove(dirRef, name, child); err != nil && !isNoSuchEntry(err) {
 					return fmt.Errorf("nfs41: remove disposable probe %s: %w", probePathOf(dirRef.Path, name), err)
 				}
 				return nil
@@ -2048,7 +2064,7 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 		func(dirRef transport.Ref, name string) (transport.Ref, error) {
 			return c.mkdir(ctx, dirRef, name, nil, 0o700)
 		},
-		func(dirRef transport.Ref, name string) error {
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
 			// Fresh and bounded, so a cleanup run after cancellation still
 			// runs, and still finishes. Verified: no REMOVE leaves this seam
 			// without a LOOKUP+GETATTR that resolved the name to a directory,
@@ -2057,7 +2073,7 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 			// answers to the name now (see removeProbeVerified).
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), probeCleanupTimeout)
 			defer cancel()
-			return c.removeProbeVerified(cleanupCtx, dirRef, name, warn)
+			return c.removeProbeVerified(cleanupCtx, dirRef, name, created, warn)
 		},
 		probeName,
 		warn,
@@ -2099,11 +2115,14 @@ func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.
 // rename-away-and-replant leaves behind -- and narrows, but does not close, the
 // rest. warn may be nil, which drops the operator-facing line and keeps the
 // error.
-func (c *Client) removeProbeVerified(ctx context.Context, dirRef transport.Ref, name string, warn func(string)) error {
-	fileType, err := c.probeEntryType(ctx, dirRef, name)
+func (c *Client) removeProbeVerified(ctx context.Context, dirRef transport.Ref, name string, created transport.Ref, warn func(string)) error {
+	fileType, currentFH, err := c.probeEntryIdentity(ctx, dirRef, name)
 	if err != nil {
 		if isNoSuchEntry(err) {
 			return nil
+		}
+		if warn != nil {
+			warn(possibleLeftoverProbeWarning(dirRef.Path, name))
 		}
 		return fmt.Errorf("nfs41: verify probe entry %s before removal: %w", probePathOf(dirRef.Path, name), err)
 	}
@@ -2113,53 +2132,68 @@ func (c *Client) removeProbeVerified(ctx context.Context, dirRef transport.Ref, 
 		}
 		return fmt.Errorf("nfs41: probe entry %s exists and is not a directory (NFS type %d), so it was not removed", probePathOf(dirRef.Path, name), uint32(fileType))
 	}
+	if len(created.FH) == 0 || !bytes.Equal(currentFH, created.FH) {
+		if warn != nil {
+			warn(possibleLeftoverProbeWarning(dirRef.Path, name))
+		}
+		return fmt.Errorf("nfs41: probe entry %s has a different filehandle than the CREATE returned, so it was not removed", probePathOf(dirRef.Path, name))
+	}
 	if err := c.remove(ctx, dirRef, name); err != nil {
 		if isNoSuchEntry(err) {
 			// Vanished between the verification and the REMOVE: the desired
 			// postcondition still holds.
 			return nil
 		}
+		if warn != nil {
+			warn(possibleLeftoverProbeWarning(dirRef.Path, name))
+		}
 		return err
 	}
 	return nil
 }
 
-// probeEntryType LOOKUPs name under dirRef and GETATTRs its type in one
-// COMPOUND, returning what the server says the entry is. A LOOKUP answered
-// NFS4ERR_NOENT surfaces as a *StatusError the caller tests with
-// isNoSuchEntry. A reply that omits FATTR4_TYPE is an error, not a guess:
-// removal is licensed by a proved directory, and an attribute the client
-// cannot read proves nothing.
-func (c *Client) probeEntryType(ctx context.Context, dirRef transport.Ref, name string) (xdr.Nfs_ftype4, error) {
+// probeEntryIdentity LOOKUPs name under dirRef and returns its filehandle and
+// type in one COMPOUND. Cleanup compares that handle with CREATE's result before
+// it is licensed to remove the entry. A reply that omits either fact is an error,
+// not a guess. A LOOKUP answered NFS4ERR_NOENT surfaces as a *StatusError the
+// caller tests with isNoSuchEntry.
+func (c *Client) probeEntryIdentity(ctx context.Context, dirRef transport.Ref, name string) (xdr.Nfs_ftype4, []byte, error) {
 	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
-		return 0, fmt.Errorf("nfs41: probe entry %s: %w", probePathOf(dirRef.Path, name), err)
+		return 0, nil, fmt.Errorf("nfs41: probe entry %s: %w", probePathOf(dirRef.Path, name), err)
 	}
 	entry, err := c.pickEntry()
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	ops := []xdr.Nfs_argop4{OpPutFH(dirFH), OpLookup(name), OpGetAttr(fattr4Type)}
+	ops := []xdr.Nfs_argop4{OpPutFH(dirFH), OpLookup(name), OpGetFH(), OpGetAttr(fattr4Type)}
 	label := "probe entry " + probePathOf(dirRef.Path, name)
 	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		if err := c.checkACLReadFence(); err != nil {
+			return 0, nil, err
+		}
 		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
-		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+		return 0, nil, fmt.Errorf("nfs41: %s: %w", label, err)
 	}
-	// results: [SEQUENCE, PUTFH, LOOKUP, GETATTR]
-	if len(results) != 4 {
-		return 0, fmt.Errorf("nfs41: %s returned an unexpected result sequence (%d ops)", label, len(results))
+	// results: [SEQUENCE, PUTFH, LOOKUP, GETFH, GETATTR]
+	if len(results) != 5 {
+		return 0, nil, fmt.Errorf("nfs41: %s returned an unexpected result sequence (%d ops)", label, len(results))
 	}
-	attrs, err := getAttrResult(results[3])
+	fh, err := getFHResult(results[3])
 	if err != nil {
-		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+		return 0, nil, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	attrs, err := getAttrResult(results[4])
+	if err != nil {
+		return 0, nil, fmt.Errorf("nfs41: %s: %w", label, err)
 	}
 	fileType, err := decodeUint32Attribute(attrs, fattr4Type)
 	if err != nil {
-		return 0, fmt.Errorf("nfs41: %s: %w", label, err)
+		return 0, nil, fmt.Errorf("nfs41: %s: %w", label, err)
 	}
-	return xdr.Nfs_ftype4(fileType), nil
+	return xdr.Nfs_ftype4(fileType), fh, nil
 }
 
 // CreateFile creates a regular file in dirRef with its ACL and mode set in one
@@ -2231,6 +2265,9 @@ func (c *Client) mkdir(ctx context.Context, dirRef transport.Ref, name string, a
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := c.checkACLReadFence(); err != nil {
+		return transport.Ref{}, err
+	}
 	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: mkdir %s/%s: %w", dirRef.Path, name, err)
@@ -2257,6 +2294,9 @@ func (c *Client) mkdir(ctx context.Context, dirRef transport.Ref, name string, a
 
 	label := "mkdir " + name
 	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		if err := c.checkACLReadFence(); err != nil {
+			return 0, nil, err
+		}
 		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
@@ -2293,6 +2333,9 @@ func (c *Client) remove(ctx context.Context, dirRef transport.Ref, name string) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := c.checkACLReadFence(); err != nil {
+		return err
+	}
 	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
 		return fmt.Errorf("nfs41: remove %s/%s: %w", dirRef.Path, name, err)
@@ -2306,6 +2349,9 @@ func (c *Client) remove(ctx context.Context, dirRef transport.Ref, name string) 
 
 	label := "remove " + name
 	_, err = c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		if err := c.checkACLReadFence(); err != nil {
+			return 0, nil, err
+		}
 		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
@@ -2738,7 +2784,11 @@ func getAttrResult(result xdr.Nfs_resop4) (attrs map[uint32][]byte, err error) {
 }
 
 func (c *Client) setAttributes(ctx context.Context, ref transport.Ref, label string, bits []uint32, values [][]byte) error {
-	reply, err := c.callRefFast(ctx, ref, label, func(fh []byte) []xdr.Nfs_argop4 {
+	return c.setAttributesGuarded(ctx, ref, label, nil, bits, values)
+}
+
+func (c *Client) setAttributesGuarded(ctx context.Context, ref transport.Ref, label string, guard func() error, bits []uint32, values [][]byte) error {
+	reply, err := c.callRefFastGuarded(ctx, ref, label, guard, func(fh []byte) []xdr.Nfs_argop4 {
 		return []xdr.Nfs_argop4{OpPutFH(fh), OpSetAttr(bits, values)}
 	})
 	if err != nil {

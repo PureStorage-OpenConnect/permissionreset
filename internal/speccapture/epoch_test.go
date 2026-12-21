@@ -21,6 +21,7 @@ type epochReader struct {
 	fenceCalls       int
 	clearCalls       int
 	sessionErrOnRead bool
+	probeErr         error
 }
 
 func newEpochReader(t *testing.T) (*epochReader, transport.Ref, transport.Ref) {
@@ -51,6 +52,9 @@ func (r *epochReader) ResolveFresh(p string) (transport.Ref, error) {
 }
 
 func (r *epochReader) ProbeTarget(dir transport.Ref) (transport.Ref, bool, func() error, error) {
+	if r.probeErr != nil {
+		return transport.Ref{}, false, nil, r.probeErr
+	}
 	if r.advanceOnProbe {
 		r.epoch++
 	}
@@ -63,6 +67,43 @@ func (r *epochReader) GetACL(ref transport.Ref) ([]byte, error) {
 		return nil, nfs41.ErrSessionReplaced
 	}
 	return r.readObjectReader.ownerProber.GetACL(ref)
+}
+
+func TestProveReadsFencesWholeProbeAndClearsOnReturn(t *testing.T) {
+	r, _, _ := newEpochReader(t)
+	if _, _, err := speccapture.ProveReads(r, "/vol/scratch"); err != nil {
+		t.Fatalf("ProveReads: %v", err)
+	}
+	if r.fenceCalls != 1 || r.fencedEpoch != 7 {
+		t.Fatalf("fence calls/epoch = %d/%d, want 1/7", r.fenceCalls, r.fencedEpoch)
+	}
+	if r.clearCalls != 1 || r.fenceSet {
+		t.Fatalf("fence was not cleared: clearCalls=%d fenceSet=%v", r.clearCalls, r.fenceSet)
+	}
+}
+
+type panicOnProbeEpochReader struct{ *epochReader }
+
+func (r *panicOnProbeEpochReader) ProbeTarget(transport.Ref) (transport.Ref, bool, func() error, error) {
+	panic("probe panic")
+}
+
+func TestProveReadsClearsFenceOnProbePanic(t *testing.T) {
+	r := &panicOnProbeEpochReader{epochReader: func() *epochReader {
+		base, _, _ := newEpochReader(t)
+		return base
+	}()}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("ProveReads did not propagate the probe panic")
+			}
+		}()
+		_, _, _ = speccapture.ProveReads(r, "/vol/scratch")
+	}()
+	if r.fenceCalls != 1 || r.clearCalls != 1 || r.fenceSet {
+		t.Fatalf("fence after panic: calls=%d clears=%d set=%v; want one set and one clear", r.fenceCalls, r.clearCalls, r.fenceSet)
+	}
 }
 
 func TestProveReadsBindsProofEpoch(t *testing.T) {
@@ -104,11 +145,11 @@ func TestReadObjectRefusesProofFromEarlierEpoch(t *testing.T) {
 	if got := exemplarReads(r.calls) - before; got != 0 {
 		t.Fatalf("exemplar GetACL calls = %d, want 0; calls = %v", got, r.calls)
 	}
-	if r.fenceCalls != 1 || r.fencedEpoch != domain.Epoch {
-		t.Fatalf("fence calls/epoch = %d/%d, want 1/%d", r.fenceCalls, r.fencedEpoch, domain.Epoch)
+	if r.fenceCalls != 2 || r.fencedEpoch != domain.Epoch {
+		t.Fatalf("fence calls/epoch = %d/%d, want proof and read fences at 2/%d", r.fenceCalls, r.fencedEpoch, domain.Epoch)
 	}
-	if r.clearCalls != 1 || r.fenceSet {
-		t.Fatalf("fence was not cleared: clearCalls=%d fenceSet=%v", r.clearCalls, r.fenceSet)
+	if r.clearCalls != 2 || r.fenceSet {
+		t.Fatalf("fences were not cleared: clearCalls=%d fenceSet=%v, want 2/false", r.clearCalls, r.fenceSet)
 	}
 }
 
@@ -133,12 +174,75 @@ func TestCaptureRefusesEpochChangeBetweenResolveAndRead(t *testing.T) {
 
 type rebuildingPinningReader struct {
 	*pinningReader
-	epoch uint64
+	epoch             uint64
+	resolveCalls      map[string]int
+	advanceOnResolveN map[string]int
+}
+
+func (r *rebuildingPinningReader) ResolveFresh(p string) (transport.Ref, error) {
+	if r.resolveCalls == nil {
+		r.resolveCalls = make(map[string]int)
+	}
+	r.resolveCalls[p]++
+	if r.resolveCalls[p] == r.advanceOnResolveN[p] {
+		r.epoch++
+	}
+	return r.pinningReader.ResolveFresh(p)
 }
 
 func (r *rebuildingPinningReader) ProofEpoch() uint64   { return r.epoch }
 func (r *rebuildingPinningReader) FenceACLReads(uint64) {}
 func (r *rebuildingPinningReader) ClearACLFence()       {}
+
+func TestReadObjectFinalLookupEpochChangeReturnsProofReplaced(t *testing.T) {
+	base, _, file := newPinningReader(t)
+	r := &rebuildingPinningReader{
+		pinningReader: base, epoch: 7,
+		advanceOnResolveN: map[string]int{file.Path: 2},
+	}
+	domain := r.domain()
+	domain.Epoch = r.epoch
+	view, err := speccapture.ReadObject(r, file, domain, nil)
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("ReadObject = (%+v, %v), want ErrProofReplaced after final lookup", view, err)
+	}
+	if errors.Is(err, speccapture.ErrObjectChanged) {
+		t.Fatalf("epoch change was reported as object-local: %v", err)
+	}
+	if view.Owner.Uid != 0 || len(view.DACL) != 0 {
+		t.Fatalf("ReadObject returned old data after replacement: %+v", view)
+	}
+}
+
+func TestCaptureFinalLookupEpochChangeReturnsProofReplaced(t *testing.T) {
+	base, dir, file := newPinningReader(t)
+	r := &rebuildingPinningReader{
+		pinningReader: base, epoch: 7,
+		advanceOnResolveN: map[string]int{file.Path: 2},
+	}
+	result, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("Capture = (%+v, %v), want ErrProofReplaced after final lookup", result, err)
+	}
+	if errors.Is(err, speccapture.ErrObjectChanged) {
+		t.Fatalf("epoch change was reported as object-local: %v", err)
+	}
+	if result != nil {
+		t.Fatalf("Capture returned old data after replacement: %+v", result)
+	}
+}
+
+func TestCaptureProbeSessionReplacementMapsToProofReplacement(t *testing.T) {
+	r, dir, file := newEpochReader(t)
+	r.probeErr = nfs41.ErrSessionReplaced
+	result, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("Capture = (%+v, %v), want wrapped ErrProofReplaced", result, err)
+	}
+	if result != nil {
+		t.Fatalf("Capture returned data after probe replacement: %+v", result)
+	}
+}
 
 func TestReadObjectRebuildReportsProofReplacedBeforeDomainMismatch(t *testing.T) {
 	base, _, file := newPinningReader(t)

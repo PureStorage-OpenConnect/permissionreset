@@ -37,7 +37,7 @@ func TestProbeTargetWithNotSentCreateNeverRemoves(t *testing.T) {
 	_, _, _, err := probeTargetWith(
 		func() (transport.Ref, error) { return transport.Ref{Path: "/root"}, nil },
 		func(transport.Ref, string) (transport.Ref, error) { return transport.Ref{}, notSent },
-		func(dirRef transport.Ref, name string) error {
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
 			removed = append(removed, dirRef.Path+"/"+name)
 			return nil
 		},
@@ -79,7 +79,7 @@ func TestProbeTargetWithExistAfterAmbiguousAttemptNeverRemovesButWarns(t *testin
 			}
 			return transport.Ref{Path: dirRef.Path + "/" + name}, nil
 		},
-		func(dirRef transport.Ref, name string) error {
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
 			removed = append(removed, dirRef.Path+"/"+name)
 			return nil
 		},
@@ -123,7 +123,7 @@ func TestProbeTargetWithExistWithoutAmbiguityNeverRemoves(t *testing.T) {
 		func(transport.Ref, string) (transport.Ref, error) {
 			return transport.Ref{}, &StatusError{Op: "mkdir", Status: NFS4ERR_EXIST}
 		},
-		func(dirRef transport.Ref, name string) error {
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
 			removed = append(removed, name)
 			return nil
 		},

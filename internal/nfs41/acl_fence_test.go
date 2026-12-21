@@ -2,9 +2,12 @@ package nfs41
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs4acl"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
@@ -32,6 +35,83 @@ func TestRebuildFailurePreservesOriginalSessionStatus(t *testing.T) {
 	var rebuild *SessionCreateError
 	if !errors.As(err, &rebuild) || rebuild.Status != NFS4ERR_RESOURCE {
 		t.Fatalf("Stat error = %v, want wrapped CREATE_SESSION RESOURCE failure", err)
+	}
+}
+
+type redialAfterFirstACLProber struct {
+	*Client
+	srv               *fakeServer
+	dropped           bool
+	getAttrsAfterDrop int
+	setAttrsAfterDrop int
+	removesAfterDrop  int
+}
+
+func (p *redialAfterFirstACLProber) ProbeTarget(dir transport.Ref) (transport.Ref, bool, func() error, error) {
+	target, isDir, cleanup, err := p.Client.ProbeTarget(dir)
+	if err != nil {
+		return transport.Ref{}, false, nil, err
+	}
+	acl, err := nfs4acl.ParseACLSpec([]string{"A::OWNER@:r"})
+	if err != nil {
+		return transport.Ref{}, false, nil, err
+	}
+	if err := p.Client.SetACL(target, acl); err != nil {
+		return transport.Ref{}, false, nil, err
+	}
+	return target, isDir, cleanup, nil
+}
+
+func (p *redialAfterFirstACLProber) GetACL(ref transport.Ref) ([]byte, error) {
+	acl, err := p.Client.GetACL(ref)
+	if err == nil && !p.dropped {
+		p.dropped = true
+		p.srv.DropConnection()
+		p.getAttrsAfterDrop = p.srv.CallCount(uint32(xdr.OP_GETATTR))
+		p.setAttrsAfterDrop = p.srv.CallCount(uint32(xdr.OP_SETATTR))
+		p.removesAfterDrop = p.srv.CallCount(opREMOVE)
+	}
+	return acl, err
+}
+
+func TestProbeFenceStopsWholeTransactionAfterRedial(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46))
+	defer srv.Close()
+	var warnings []string
+	cl := newTestClient(t, srv, Config{
+		Connections: 1, Export: "/", RetryBudget: 3,
+		ProbeWarnings: func(msg string) { warnings = append(warnings, msg) },
+	})
+	prober := &redialAfterFirstACLProber{Client: cl, srv: srv}
+	epoch := cl.ProofEpoch()
+	cl.FenceACLReads(epoch)
+	defer cl.ClearACLFence()
+
+	proof, err := auditproof.Prove(prober, transport.Ref{})
+	if !errors.Is(err, ErrSessionReplaced) {
+		t.Fatalf("proof = %+v, error = %v; want ErrSessionReplaced", proof, err)
+	}
+	if proof.Probe != "" {
+		t.Fatalf("proof succeeded after a redial: %+v", proof)
+	}
+	if !prober.dropped || cl.ProofEpoch() == epoch {
+		t.Fatal("test did not force a successful redial after the probe's first ACL read")
+	}
+	if len(warnings) == 0 || !strings.Contains(warnings[len(warnings)-1], "may have been left behind") {
+		t.Fatalf("ProbeWarnings = %v, want refused cleanup to report a possible leftover", warnings)
+	}
+	for _, tc := range []struct {
+		name  string
+		op    uint32
+		after int
+	}{
+		{name: "GETATTR", op: uint32(xdr.OP_GETATTR), after: prober.getAttrsAfterDrop},
+		{name: "SETATTR", op: uint32(xdr.OP_SETATTR), after: prober.setAttrsAfterDrop},
+		{name: "REMOVE", op: opREMOVE, after: prober.removesAfterDrop},
+	} {
+		if got := srv.CallCount(tc.op); got != tc.after {
+			t.Errorf("%s calls after redial = %d, before completion = %d; replacement session received a fenced probe request", tc.name, got, tc.after)
+		}
 	}
 }
 

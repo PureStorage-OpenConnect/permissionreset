@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 )
 
@@ -71,6 +72,9 @@ func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
 	a.mu.Unlock()
 	if s == nil {
 		return BuildResult{}, errNoSession
+	}
+	if s.Transport() == session.Kernel {
+		return BuildResult{}, session.ErrBrowseNeedsUserspace
 	}
 	a.emit("busy", "capturing")
 	defer a.emit("busy", "")

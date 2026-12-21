@@ -37,3 +37,16 @@ func mapProofReadError(err error) error {
 	}
 	return err
 }
+
+// withReadStageErrors keeps owner and ACL-recheck diagnostics attached to a
+// later terminal error. The session wrapper classifies those saved transport
+// losses before the final error can hide them.
+func withReadStageErrors(err error, saved ...error) error {
+	joined := []error{err}
+	for _, stageErr := range saved {
+		if stageErr != nil {
+			joined = append(joined, stageErr)
+		}
+	}
+	return errors.Join(joined...)
+}

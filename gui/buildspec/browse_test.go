@@ -132,6 +132,24 @@ func TestReadObjectProofReplacedDropsProof(t *testing.T) {
 	}
 }
 
+func TestReadObjectReplacementOutranksObjectChange(t *testing.T) {
+	fake := &fakeSess{
+		root: "/export",
+		readErr: fmt.Errorf("final lookup: %w: %w",
+			speccapture.ErrObjectChanged, speccapture.ErrProofReplaced),
+	}
+	a := browseTestApp(t, fake)
+	proveForTest(t, a, "/export/p")
+
+	_, err := a.ReadObject("/export/p/f")
+	if !errors.Is(err, errNoProof) {
+		t.Fatalf("ReadObject error = %v, want replacement to drop proof", err)
+	}
+	if proof := proofForTest(a); proof != nil {
+		t.Fatalf("proof survived replacement: %+v", proof)
+	}
+}
+
 func TestBuildSpecProofReplacedDropsBrowseProof(t *testing.T) {
 	fake := &fakeSess{
 		root:       "/export",

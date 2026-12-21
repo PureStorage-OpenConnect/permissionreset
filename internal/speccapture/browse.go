@@ -116,6 +116,8 @@ func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error
 	var epoch uint64
 	if hasEpoch {
 		epoch = epochReader.ProofEpoch()
+		epochReader.FenceACLReads(epoch)
+		defer epochReader.ClearACLFence()
 	}
 	probeRef, err := pinnedReadRef(r, transport.Ref{Path: probeDir})
 	if err != nil {
@@ -151,7 +153,7 @@ func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error
 		},
 	})
 	if err != nil {
-		return auditproof.Proof{}, ProofDomain{}, err
+		return auditproof.Proof{}, ProofDomain{}, mapProofReadError(err)
 	}
 	if hasEpoch {
 		if err := requireProofEpoch(epochReader, epoch); err != nil {
@@ -264,7 +266,13 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 		}
 	}
 	if err := verifyPinnedHandle(r, ref); err != nil {
-		return ObjectView{}, fmt.Errorf("object %q changed while being read: %w", ref.Path, err)
+		return ObjectView{}, withReadStageErrors(
+			fmt.Errorf("object %q changed while being read: %w", ref.Path, err), ownerErr, recheckErr)
+	}
+	if hasEpoch {
+		if err := requireProofEpoch(epochReader, domain.Epoch); err != nil {
+			return ObjectView{}, err
+		}
 	}
 
 	lines, err := nfs4acl.FormatACL(raw)

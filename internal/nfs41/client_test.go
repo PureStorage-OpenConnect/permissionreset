@@ -239,6 +239,49 @@ func TestServerIdentityIsRecorded(t *testing.T) {
 	}
 }
 
+func TestRedialRefusesChangedServerIdentity(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46), withImplID("purestorage.com", "Purity//FB original"))
+	defer srv.Close()
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/", RetryBudget: 3})
+	root, err := cl.Root()
+	if err != nil {
+		t.Fatalf("Root: %v", err)
+	}
+	epoch := cl.ProofEpoch()
+	srv.mu.Lock()
+	srv.implID = &xdr.Nfs_impl_id4{Nii_domain: []byte("purestorage.com"), Nii_name: []byte("Purity//FB replacement")}
+	srv.mu.Unlock()
+	srv.DropConnection()
+
+	if _, err := cl.Stat(root); err == nil || !strings.Contains(err.Error(), "changed peer") {
+		t.Fatalf("Stat after identity-changing redial = %v, want changed-peer refusal", err)
+	}
+	if cl.ProofEpoch() != epoch {
+		t.Fatalf("ProofEpoch advanced from %d to %d after refusing replacement", epoch, cl.ProofEpoch())
+	}
+	if _, err := cl.Stat(root); err == nil || !strings.Contains(err.Error(), "changed peer") {
+		t.Fatalf("second Stat after refused redial = %v, want client to keep failing closed", err)
+	}
+}
+
+func TestRedialSameServerIdentityStillRecovers(t *testing.T) {
+	srv := startFakeServer(t, withMaxFileSize(1<<46), withImplID("purestorage.com", "Purity//FB original"))
+	defer srv.Close()
+	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/", RetryBudget: 3})
+	root, err := cl.Root()
+	if err != nil {
+		t.Fatalf("Root: %v", err)
+	}
+	epoch := cl.ProofEpoch()
+	srv.DropConnection()
+	if _, err := cl.Stat(root); err != nil {
+		t.Fatalf("same-identity redial Stat: %v", err)
+	}
+	if cl.ProofEpoch() == epoch {
+		t.Fatal("same-identity redial did not advance ProofEpoch")
+	}
+}
+
 // TestRetryBudgetIsExhausted proves there is no unbounded loop. A server stuck
 // returning DELAY must eventually fail the object rather than spin forever.
 func TestRetryBudgetIsExhausted(t *testing.T) {

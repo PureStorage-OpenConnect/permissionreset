@@ -510,7 +510,7 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	}
 	proofNote, proved, err := proveReadSafe(r, opts)
 	if err != nil {
-		return nil, err
+		return nil, mapProofReadError(err)
 	}
 	if err := checkEpoch(); err != nil {
 		return nil, err
@@ -595,7 +595,12 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 			return nil, err
 		}
 		if err := verifyPinnedHandle(r, ref); err != nil {
-			return nil, fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, err)
+			return nil, withReadStageErrors(
+				fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, err),
+				dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
+		}
+		if err := checkEpoch(); err != nil {
+			return nil, err
 		}
 	}
 
