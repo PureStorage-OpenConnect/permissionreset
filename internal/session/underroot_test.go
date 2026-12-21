@@ -1,6 +1,8 @@
 package session
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -49,6 +51,41 @@ func TestCheckPathUserspaceExportRoot(t *testing.T) {
 
 // TestUnderRootOrdinaryRoot still rejects siblings and escapes; tightening
 // root "/" must not have relaxed the ordinary export case.
+func TestKernelRootSlashAndEscapeContainment(t *testing.T) {
+	s := &Session{transport: Kernel, root: string(filepath.Separator)}
+	probe := t.TempDir()
+	nested := filepath.Join(probe, "a", "b")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if clean, err := s.browsePath(nested, true); err != nil || clean != nested {
+		t.Fatalf("browsePath(%q) = %q, %v; want the nested path accepted", nested, clean, err)
+	}
+	if clean, err := s.browsePath(nested, false); err != nil || clean != nested {
+		t.Fatalf("object browsePath(%q) = %q, %v; want the nested path accepted", nested, clean, err)
+	}
+	if !resolvedInsideRoot(nested, string(filepath.Separator), false) {
+		t.Fatal("resolvedInsideRoot rejected a descendant of /")
+	}
+
+	// Root-aware handling must not weaken containment for an ordinary root.
+	s.root = probe
+	if _, err := s.browsePath(filepath.Join(probe, "a", "..", "..", "escape"), true); err == nil {
+		t.Fatal("browsePath accepted a '..' escape from an ordinary root")
+	}
+	outside := t.TempDir()
+	jump := filepath.Join(probe, "jump")
+	if err := os.Symlink(outside, jump); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.browsePath(filepath.Join(jump, "escape"), false); err == nil {
+		t.Fatal("browsePath accepted a parent symlink outside an ordinary root")
+	}
+	if resolvedInsideRoot(filepath.Join(probe+"-sibling", "x"), probe, false) {
+		t.Fatal("resolvedInsideRoot accepted a sibling sharing the root prefix")
+	}
+}
+
 func TestUnderRootOrdinaryRoot(t *testing.T) {
 	tests := []struct {
 		name      string

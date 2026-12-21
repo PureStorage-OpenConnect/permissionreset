@@ -9,6 +9,11 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
 )
 
+// ErrSessionReplaced reports an ACL read refused because its fenced proof
+// belongs to an earlier session generation. It is terminal: retrying would
+// send the ACL request on a session whose audit bypass was never proved.
+var ErrSessionReplaced = errors.New("nfs41: session replaced since the ACL read proof")
+
 // StatusError wraps an NFS4 status code so callers can check specific errors
 // with errors.As.
 type StatusError struct {
@@ -107,6 +112,9 @@ func classify(status uint32, err error) disposition {
 	// meaningful status to consult, so examining one would classify a dead
 	// connection by whatever zero value the caller happened to pass.
 	if err != nil {
+		if errors.Is(err, ErrSessionReplaced) {
+			return dispFail
+		}
 		// GARBAGE_ARGS is the exception, and it has to be tested before the
 		// blanket rebuild. It is a well-formed reply from a live connection, so
 		// the premise above -- transport failed, no meaningful status -- does not

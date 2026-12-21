@@ -218,7 +218,13 @@ func (s *Session) enter() (func(), error) {
 		return func() {}, ErrExpired
 	}
 	s.lastUsed = s.now()
-	return s.mu.Unlock, nil
+	return func() {
+		// Admission alone is not activity for an operation that outlives the
+		// idle interval. Completion is activity too; refresh while the session
+		// lock is still held so the idle tick cannot observe a stale timestamp.
+		s.lastUsed = s.now()
+		s.mu.Unlock()
+	}, nil
 }
 
 // underRoot checks that p is an absolute forward-slash path under root.
@@ -275,7 +281,11 @@ func (s *Session) checkPath(p string, allowRoot bool) error {
 			}
 			return fmt.Errorf("path %q is the session root %q; give a path inside it", p, s.root)
 		}
-		if !strings.HasPrefix(abs, rootClean+string(filepath.Separator)) {
+		prefix := rootClean + string(filepath.Separator)
+		if rootClean == string(filepath.Separator) {
+			prefix = rootClean
+		}
+		if !strings.HasPrefix(abs, prefix) {
 			return fmt.Errorf("path %q is not inside %q", p, s.root)
 		}
 		return nil
@@ -367,6 +377,18 @@ func classifyLost(err error) error {
 		return fmt.Errorf("%w: %v", ErrSessionLost, err)
 	}
 	return err
+}
+
+// ownerSessionLoss inspects errors that speccapture deliberately hides behind
+// an "unavailable" display state. Only a terminal transport failure changes
+// the Session result; ordinary owner failures remain display-only.
+func ownerSessionLoss(errs ...error) error {
+	for _, err := range errs {
+		if lost := classifyLost(err); errors.Is(lost, ErrSessionLost) {
+			return lost
+		}
+	}
+	return nil
 }
 
 const (
@@ -474,10 +496,14 @@ func (s *Session) Capture(dir, file string, opts speccapture.Options, onProofFai
 		// Revocation must precede the deferred unlock: a read queued behind this
 		// capture re-vets its proof before every ACL stage.
 		if onProofFailure != nil &&
-			(errors.Is(err, auditproof.ErrAuditPrivilege) || errors.Is(err, auditproof.ErrAuditNotRetained)) {
+			(errors.Is(err, auditproof.ErrAuditPrivilege) || errors.Is(err, auditproof.ErrAuditNotRetained) ||
+				errors.Is(err, speccapture.ErrProofReplaced)) {
 			onProofFailure()
 		}
 		return nil, classifyLost(err)
+	}
+	if err := ownerSessionLoss(res.DirOwnerErr, res.FileOwnerErr, res.DirRecheckErr, res.FileRecheckErr); err != nil {
+		return nil, err
 	}
 	return res, nil
 }
@@ -532,6 +558,9 @@ func (s *Session) ReadObject(p string, domain speccapture.ProofDomain, admit fun
 	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean}, domain, admit)
 	if err != nil {
 		return speccapture.ObjectView{}, classifyLost(err)
+	}
+	if err := ownerSessionLoss(view.OwnerErr, view.RecheckErr); err != nil {
+		return speccapture.ObjectView{}, err
 	}
 	return view, nil
 }

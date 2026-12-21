@@ -38,6 +38,18 @@ func (u *userspaceBackend) GetACL(ref transport.Ref) ([]byte, error) {
 	return u.client.GetACL(ref)
 }
 
+func (u *userspaceBackend) ProofEpoch() uint64 {
+	return u.client.ProofEpoch()
+}
+
+func (u *userspaceBackend) FenceACLReads(epoch uint64) {
+	u.client.FenceACLReads(epoch)
+}
+
+func (u *userspaceBackend) ClearACLFence() {
+	u.client.ClearACLFence()
+}
+
 func (u *userspaceBackend) ReadDirLimited(ref transport.Ref, limit int) ([]transport.Dirent, bool, error) {
 	return u.client.ReadDirLimited(ref, limit)
 }

@@ -12,7 +12,8 @@ import (
 // ProofDomain identifies the filesystem covered by a successful browse proof.
 // FSID zero is unknown and never authorizes a read.
 type ProofDomain struct {
-	FSID uint64
+	FSID  uint64
+	Epoch uint64
 }
 
 // ProveReads proves the audit bypass with a disposable probe under probeDir and
@@ -23,6 +24,11 @@ type ProofDomain struct {
 func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error) {
 	if probeDir == "" {
 		return auditproof.Proof{}, ProofDomain{}, ErrUnprovenRead
+	}
+	epochReader, hasEpoch := r.(EpochReader)
+	var epoch uint64
+	if hasEpoch {
+		epoch = epochReader.ProofEpoch()
 	}
 	attr, err := r.Stat(transport.Ref{Path: probeDir})
 	if err != nil {
@@ -51,7 +57,12 @@ func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error
 	if err != nil {
 		return auditproof.Proof{}, ProofDomain{}, err
 	}
-	return proof, ProofDomain{FSID: attr.FSID}, nil
+	if hasEpoch {
+		if err := requireProofEpoch(epochReader, epoch); err != nil {
+			return auditproof.Proof{}, ProofDomain{}, err
+		}
+	}
+	return proof, ProofDomain{FSID: attr.FSID, Epoch: epoch}, nil
 }
 
 // ObjectView is one object's permission data for display.
@@ -62,6 +73,12 @@ type ObjectView struct {
 	SACL   []string
 	Owner  OwnerInfo
 	Alarms int
+
+	// OwnerErr and RecheckErr preserve transport failures hidden by the
+	// display-level "unavailable" owner state. The session wrapper needs them
+	// to distinguish a dead connection from an ordinary owner-read failure.
+	OwnerErr   error `json:"-"`
+	RecheckErr error `json:"-"`
 }
 
 // ErrSymlinkObject reports an attempt to read through a symbolic link.
@@ -79,6 +96,11 @@ var ErrDifferentFilesystem = errors.New("object is outside the proof's filesyste
 // when non-nil, must approve immediately before the ACL read and again before
 // the owner read plus ACL re-read; its error aborts that transport stage.
 func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() error) (ObjectView, error) {
+	epochReader, hasEpoch := r.(EpochReader)
+	if hasEpoch {
+		epochReader.FenceACLReads(domain.Epoch)
+		defer epochReader.ClearACLFence()
+	}
 	attr, err := r.Stat(ref)
 	if err != nil {
 		return ObjectView{}, fmt.Errorf("stat object %q: %w", ref.Path, err)
@@ -95,9 +117,14 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 			return ObjectView{}, err
 		}
 	}
+	if hasEpoch {
+		if err := requireProofEpoch(epochReader, domain.Epoch); err != nil {
+			return ObjectView{}, err
+		}
+	}
 	raw, err := r.GetACL(ref)
 	if err != nil {
-		return ObjectView{}, fmt.Errorf("get ACL for object %q: %w", ref.Path, err)
+		return ObjectView{}, fmt.Errorf("get ACL for object %q: %w", ref.Path, mapProofReadError(err))
 	}
 	// Owner and the ACL re-read are another proof-authorized transport stage.
 	// Re-vet immediately before either can reach the reader.
@@ -106,8 +133,16 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 			return ObjectView{}, err
 		}
 	}
-	owner := readOwnerInfo(r, ref)
-	owner = recheckOwnerACL(r, ref, raw, owner)
+	if hasEpoch {
+		if err := requireProofEpoch(epochReader, domain.Epoch); err != nil {
+			return ObjectView{}, err
+		}
+	}
+	owner, ownerErr := readOwnerInfo(r, ref)
+	owner, recheckErr := recheckOwnerACL(r, ref, raw, owner)
+	if err := mapProofReadError(recheckErr); errors.Is(err, ErrProofReplaced) {
+		return ObjectView{}, err
+	}
 
 	lines, err := nfs4acl.FormatACL(raw)
 	if err != nil {
@@ -118,11 +153,13 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 		return ObjectView{}, fmt.Errorf("object ACL %q: %w", ref.Path, err)
 	}
 	return ObjectView{
-		Kind:   attr.Kind,
-		Mode:   attr.Mode,
-		DACL:   dacl,
-		SACL:   sacl,
-		Owner:  owner,
-		Alarms: alarms,
+		Kind:       attr.Kind,
+		Mode:       attr.Mode,
+		DACL:       dacl,
+		SACL:       sacl,
+		Owner:      owner,
+		Alarms:     alarms,
+		OwnerErr:   ownerErr,
+		RecheckErr: recheckErr,
 	}, nil
 }

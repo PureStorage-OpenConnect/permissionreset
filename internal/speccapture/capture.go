@@ -163,17 +163,23 @@ func ownerReadSucceeded(o OwnerInfo) bool {
 // built from the first read are kept exactly as captured. Only an exemplar
 // whose Owner call succeeded is re-read; there is no id claim to defend when
 // the read never ran.
-func recheckOwnerACLs(r Reader, dir, file transport.Ref, dirRaw, fileRaw []byte, dirOwner, fileOwner OwnerInfo) (OwnerInfo, OwnerInfo) {
-	return recheckOwnerACL(r, dir, dirRaw, dirOwner), recheckOwnerACL(r, file, fileRaw, fileOwner)
+func recheckOwnerACLs(r Reader, dir, file transport.Ref, dirRaw, fileRaw []byte, dirOwner, fileOwner OwnerInfo) (OwnerInfo, OwnerInfo, error, error) {
+	dirResult, dirErr := recheckOwnerACL(r, dir, dirRaw, dirOwner)
+	fileResult, fileErr := recheckOwnerACL(r, file, fileRaw, fileOwner)
+	return dirResult, fileResult, dirErr, fileErr
 }
 
-func recheckOwnerACL(r Reader, ref transport.Ref, raw []byte, owner OwnerInfo) OwnerInfo {
+func recheckOwnerACL(r Reader, ref transport.Ref, raw []byte, owner OwnerInfo) (OwnerInfo, error) {
 	if ownerReadSucceeded(owner) {
-		if current, err := r.GetACL(ref); err != nil || !bytes.Equal(current, raw) {
-			return unavailableOwner()
+		current, err := r.GetACL(ref)
+		if err != nil {
+			return unavailableOwner(), err
+		}
+		if !bytes.Equal(current, raw) {
+			return unavailableOwner(), nil
 		}
 	}
-	return owner
+	return owner, nil
 }
 
 // readOwnerInfo reads one exemplar's owner ids when r can read them at all.
@@ -183,15 +189,15 @@ func recheckOwnerACL(r Reader, ref transport.Ref, raw []byte, owner OwnerInfo) O
 // when the read-safety proof actually SUCCEEDED (not on the accepted
 // unproven-read path, where no proof ran) and after the exemplar ACL reads —
 // never before (PS-02: nothing touches the exemplars ahead of the proof).
-func readOwnerInfo(r Reader, ref transport.Ref) OwnerInfo {
+func readOwnerInfo(r Reader, ref transport.Ref) (OwnerInfo, error) {
 	info := OwnerInfo{UidState: OwnerStateUnavailable, GidState: OwnerStateUnavailable}
 	or, ok := r.(transport.OwnerReader)
 	if !ok {
-		return info
+		return info, nil
 	}
 	uid, gid, err := or.Owner(ref)
 	if err != nil {
-		return info
+		return info, err
 	}
 	// -1 is transport.OwnerReader's sentinel for "the server reported a name
 	// for this field" (see its doc): the read succeeded, the field has no
@@ -208,7 +214,7 @@ func readOwnerInfo(r Reader, ref transport.Ref) OwnerInfo {
 		info.Gid = gid
 		info.GidState = OwnerStateOK
 	}
-	return info
+	return info, nil
 }
 
 // Options selects what a capture with audit ACEs emits and how the capture
@@ -335,8 +341,17 @@ type Result struct {
 	// that capability, a failed read, or an exemplar whose ACL changed
 	// between the reads yields OwnerStateUnavailable without failing the
 	// capture; the ids never alter the YAML or the ACE lines.
-	DirOwner  OwnerInfo      // directory exemplar's owner ids, after the ACL reads
-	FileOwner OwnerInfo      // file exemplar's owner ids, after the ACL reads
+	DirOwner  OwnerInfo // directory exemplar's owner ids, after the ACL reads
+	FileOwner OwnerInfo // file exemplar's owner ids, after the ACL reads
+
+	// These errors preserve why owner data became unavailable. They are
+	// transport diagnostics, not display data; internal/session inspects them
+	// for terminal connection loss before returning the capture.
+	DirOwnerErr    error `json:"-"`
+	FileOwnerErr   error `json:"-"`
+	DirRecheckErr  error `json:"-"`
+	FileRecheckErr error `json:"-"`
+
 	KeepsDACL bool           // the YAML has DACL-keeping rules (sacl: without acl:)
 	Notes     []string       // operator notes for stderr, one line each, without a NOTE: prefix
 	YAML      []byte         // validated spec YAML, ready to write to a file
@@ -400,9 +415,21 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 
 	// Prove the read is safe before either ACL is read (PS-02): the warning
 	// about unprivileged reads further down comes too late to protect them.
+	epochReader, hasEpoch := r.(EpochReader)
+	var proofEpoch uint64
+	if hasEpoch && opts.ProbeDir != "" {
+		proofEpoch = epochReader.ProofEpoch()
+	}
 	proofNote, proved, err := proveReadSafe(r, opts)
 	if err != nil {
 		return nil, err
+	}
+	if proved && hasEpoch {
+		if err := requireProofEpoch(epochReader, proofEpoch); err != nil {
+			return nil, err
+		}
+		epochReader.FenceACLReads(proofEpoch)
+		defer epochReader.ClearACLFence()
 	}
 	if proved {
 		// The proof authorizes reads only on the probe directory's filesystem.
@@ -421,13 +448,23 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	}
 
 	// Read ACLs individually for precise error attribution.
+	if proved && hasEpoch {
+		if err := requireProofEpoch(epochReader, proofEpoch); err != nil {
+			return nil, err
+		}
+	}
 	dirRaw, err := r.GetACL(dir)
 	if err != nil {
-		return nil, fmt.Errorf("get ACL for directory %q: %w", dir.Path, err)
+		return nil, fmt.Errorf("get ACL for directory %q: %w", dir.Path, mapProofReadError(err))
+	}
+	if proved && hasEpoch {
+		if err := requireProofEpoch(epochReader, proofEpoch); err != nil {
+			return nil, err
+		}
 	}
 	fileRaw, err := r.GetACL(file)
 	if err != nil {
-		return nil, fmt.Errorf("get ACL for file %q: %w", file.Path, err)
+		return nil, fmt.Errorf("get ACL for file %q: %w", file.Path, mapProofReadError(err))
 	}
 
 	// Read the exemplars' owner ids ONLY when the audit-bypass proof actually
@@ -442,10 +479,21 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	// re-read and compared (recheckOwnerACLs): an object that changed between
 	// the reads loses its ids, not its ACE lines.
 	owner, fileOwner := unavailableOwner(), unavailableOwner()
+	var dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr error
 	if proved {
-		owner = readOwnerInfo(r, dir)
-		fileOwner = readOwnerInfo(r, file)
-		owner, fileOwner = recheckOwnerACLs(r, dir, file, dirRaw, fileRaw, owner, fileOwner)
+		if hasEpoch {
+			if err := requireProofEpoch(epochReader, proofEpoch); err != nil {
+				return nil, err
+			}
+		}
+		owner, dirOwnerErr = readOwnerInfo(r, dir)
+		fileOwner, fileOwnerErr = readOwnerInfo(r, file)
+		owner, fileOwner, dirRecheckErr, fileRecheckErr = recheckOwnerACLs(r, dir, file, dirRaw, fileRaw, owner, fileOwner)
+	}
+	for _, recheckErr := range []error{dirRecheckErr, fileRecheckErr} {
+		if err := mapProofReadError(recheckErr); errors.Is(err, ErrProofReplaced) {
+			return nil, err
+		}
 	}
 
 	// Format ACEs. FormatACL rejects unsupported mask bits and names the ACE index.
@@ -469,6 +517,10 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	res.FileMode = fileAttr.Mode
 	res.DirOwner = owner
 	res.FileOwner = fileOwner
+	res.DirOwnerErr = dirOwnerErr
+	res.FileOwnerErr = fileOwnerErr
+	res.DirRecheckErr = dirRecheckErr
+	res.FileRecheckErr = fileRecheckErr
 	res.addProofNote(proofNote)
 	return res, nil
 }

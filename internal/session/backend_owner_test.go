@@ -5,6 +5,7 @@ package session
 import (
 	"testing"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
@@ -29,6 +30,7 @@ func TestKernelBackendIsNotAnOwnerReader(t *testing.T) {
 // this file stops building; the runtime check mirrors it for readers of the
 // test list.
 var _ transport.OwnerReader = (*userspaceBackend)(nil)
+var _ speccapture.EpochReader = (*userspaceBackend)(nil)
 
 func TestUserspaceBackendIsAnOwnerReader(t *testing.T) {
 	var b any = &userspaceBackend{}

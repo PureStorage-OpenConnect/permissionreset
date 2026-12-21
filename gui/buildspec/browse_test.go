@@ -109,6 +109,46 @@ func TestProveReadsThenRead(t *testing.T) {
 	}
 }
 
+func TestReadObjectProofReplacedDropsProof(t *testing.T) {
+	fake := &fakeSess{
+		root:    "/export",
+		readErr: fmt.Errorf("read after reconnect: %w", speccapture.ErrProofReplaced),
+	}
+	a := browseTestApp(t, fake)
+	proveForTest(t, a, "/export/p")
+
+	_, err := a.ReadObject("/export/p/f")
+	if !errors.Is(err, errNoProof) {
+		t.Fatalf("ReadObject error = %v, want errNoProof", err)
+	}
+	if got := fake.aclReads.Load(); got != 0 {
+		t.Fatalf("GetACL calls = %d, want 0", got)
+	}
+	if proof := proofForTest(a); proof != nil {
+		t.Fatalf("proof survived session replacement: %+v", proof)
+	}
+	if a.session() != sess(fake) || fake.wasClosed() {
+		t.Fatal("proof replacement detached an otherwise live session")
+	}
+}
+
+func TestBuildSpecProofReplacedDropsBrowseProof(t *testing.T) {
+	fake := &fakeSess{
+		root:       "/export",
+		captureErr: fmt.Errorf("capture after reconnect: %w", speccapture.ErrProofReplaced),
+	}
+	a := browseTestApp(t, fake)
+	proveForTest(t, a, "/export/p")
+
+	_, err := a.BuildSpec(BuildRequest{Folder: "/export/d", File: "/export/f", ProbeDir: "/export/p"})
+	if !errors.Is(err, errNoProof) {
+		t.Fatalf("BuildSpec error = %v, want errNoProof", err)
+	}
+	if proof := proofForTest(a); proof != nil {
+		t.Fatalf("browse proof survived capture session replacement: %+v", proof)
+	}
+}
+
 func TestProofMaxAge(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

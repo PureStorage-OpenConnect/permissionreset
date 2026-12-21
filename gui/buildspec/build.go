@@ -85,6 +85,12 @@ func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
 		a.dropProofForCapture(gen, s)
 	})
 	if err != nil {
+		if errors.Is(err, speccapture.ErrProofReplaced) {
+			// Session.Capture revoked the record under its lock, before a newer
+			// proof could be admitted. The frontend's existing no-proof path ends
+			// the browse proof UI as well.
+			return BuildResult{}, errNoProof
+		}
 		if errors.Is(err, auditproof.ErrAuditPrivilege) || errors.Is(err, auditproof.ErrAuditNotRetained) {
 			a.dropProofForSession(gen, s)
 		}

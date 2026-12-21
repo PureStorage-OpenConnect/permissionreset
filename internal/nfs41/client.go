@@ -314,6 +314,12 @@ type Client struct {
 	nextEntry atomic.Uint64
 	closed    atomic.Bool
 
+	// proofEpoch identifies the exact session generation on which an audit
+	// bypass was proved. A read fence pins ACL reads to that generation.
+	proofEpoch    atomic.Uint64
+	aclFenceEpoch atomic.Uint64
+	aclFenceSet   atomic.Bool
+
 	cacheMu sync.RWMutex
 	// fhCache maps a cleaned absolute path to a filehandle for the two callers
 	// that genuinely have only a path: the export and target roots resolved at
@@ -711,6 +717,34 @@ func (c *Client) Platform() Platform {
 		return PlatformUnknown
 	}
 	return c.platform
+}
+
+// ProofEpoch returns the client's connection-generation epoch. Every
+// successful session rebuild or connection replacement advances it.
+func (c *Client) ProofEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.proofEpoch.Load()
+}
+
+// FenceACLReads restricts GetACL and GetACLBatch to epoch. A mismatch refuses
+// the read before anything is sent and is never retried.
+func (c *Client) FenceACLReads(epoch uint64) {
+	c.aclFenceEpoch.Store(epoch)
+	c.aclFenceSet.Store(true)
+}
+
+// ClearACLFence removes the restriction installed by FenceACLReads.
+func (c *Client) ClearACLFence() {
+	c.aclFenceSet.Store(false)
+}
+
+func (c *Client) checkACLReadFence() error {
+	if c.aclFenceSet.Load() && c.ProofEpoch() != c.aclFenceEpoch.Load() {
+		return ErrSessionReplaced
+	}
+	return nil
 }
 
 // ServerIdentity returns a copy of the identity reported by EXCHANGE_ID.
@@ -1343,7 +1377,10 @@ func (c *Client) getACL(ctx context.Context, ref transport.Ref) ([]byte, error) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	attrs, err := c.getAttributes(ctx, ref, "get ACL", fattr4ACL)
+	if err := c.checkACLReadFence(); err != nil {
+		return nil, err
+	}
+	attrs, err := c.getAttributesGuarded(ctx, ref, "get ACL", c.checkACLReadFence, fattr4ACL)
 	if err != nil {
 		return nil, err
 	}
@@ -1370,6 +1407,9 @@ func (c *Client) getACLBatch(ctx context.Context, refs []transport.Ref) ([][]byt
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := c.checkACLReadFence(); err != nil {
+		return nil, err
 	}
 
 	filehandles := make([][]byte, len(refs))
@@ -1400,6 +1440,9 @@ func (c *Client) getACLBatch(ctx context.Context, refs []transport.Ref) ([][]byt
 		}
 		results, err := c.retryCallOn(ctx, entry, "get ACL batch",
 			func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+				if err := c.checkACLReadFence(); err != nil {
+					return 0, nil, err
+				}
 				return c.sessionDo(callCtx, entry, ops)
 			},
 			nil,
@@ -2559,7 +2602,11 @@ func getFHResult(result xdr.Nfs_resop4) (fh []byte, err error) {
 }
 
 func (c *Client) getAttributes(ctx context.Context, ref transport.Ref, label string, bits ...uint32) (map[uint32][]byte, error) {
-	reply, err := c.callRefFast(ctx, ref, label, func(fh []byte) []xdr.Nfs_argop4 {
+	return c.getAttributesGuarded(ctx, ref, label, nil, bits...)
+}
+
+func (c *Client) getAttributesGuarded(ctx context.Context, ref transport.Ref, label string, guard func() error, bits ...uint32) (map[uint32][]byte, error) {
+	reply, err := c.callRefFastGuarded(ctx, ref, label, guard, func(fh []byte) []xdr.Nfs_argop4 {
 		return []xdr.Nfs_argop4{OpPutFH(fh), OpGetAttr(bits...)}
 	})
 	if err != nil {
@@ -2659,6 +2706,10 @@ func attributeBitmapHas(bitmap []uint32, bit uint32) bool {
 // generated decoder is reached only via Session.Do (session setup) and
 // resolveComponents (path resolution).
 func (c *Client) callRefFast(ctx context.Context, ref transport.Ref, label string, build func([]byte) []xdr.Nfs_argop4) (readDirReply, error) {
+	return c.callRefFastGuarded(ctx, ref, label, nil, build)
+}
+
+func (c *Client) callRefFastGuarded(ctx context.Context, ref transport.Ref, label string, guard func() error, build func([]byte) []xdr.Nfs_argop4) (readDirReply, error) {
 	fh, err := c.filehandleForRef(ctx, ref)
 	if err != nil {
 		return readDirReply{}, fmt.Errorf("nfs41: %s %s: %w", label, ref.Path, err)
@@ -2669,6 +2720,11 @@ func (c *Client) callRefFast(ctx context.Context, ref transport.Ref, label strin
 	}
 
 	return retryCall(c, ctx, entry, label+" "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
+		if guard != nil {
+			if err := guard(); err != nil {
+				return 0, readDirReply{}, err
+			}
+		}
 		return c.sessionDoFast(callCtx, entry, build(append([]byte(nil), fh...)))
 	}, func(recoveryCtx context.Context) error {
 		resolved, err := c.resolvePath(recoveryCtx, ref.Path)
@@ -2873,6 +2929,7 @@ func (c *Client) rebuildEntry(ctx context.Context, entry *poolEntry, failedGener
 	cancel()
 	if err == nil {
 		entry.generation++
+		c.proofEpoch.Add(1)
 		entry.lifecycle.Unlock()
 		return nil
 	}
@@ -2909,6 +2966,7 @@ func (c *Client) rebuildEntry(ctx context.Context, entry *poolEntry, failedGener
 	entry.conn = replacement.conn
 	entry.session = replacement.session
 	entry.generation++
+	c.proofEpoch.Add(1)
 	entry.lifecycle.Unlock()
 	return oldConn.Close()
 }

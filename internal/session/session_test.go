@@ -127,6 +127,34 @@ func (f *fakeBackend) Close() error {
 
 var _ backend = (*fakeBackend)(nil)
 
+type ownerErrorBackend struct {
+	*fakeBackend
+	ownerErr    error
+	recheckErr  error
+	recheckPath string
+	aclCalls    map[string]int
+}
+
+func (b *ownerErrorBackend) Owner(ref transport.Ref) (int64, int64, error) {
+	b.record("Owner:" + ref.Path)
+	if b.ownerErr != nil {
+		return 0, 0, b.ownerErr
+	}
+	return 1000, 100, nil
+}
+
+func (b *ownerErrorBackend) GetACL(ref transport.Ref) ([]byte, error) {
+	if b.aclCalls == nil {
+		b.aclCalls = make(map[string]int)
+	}
+	b.aclCalls[ref.Path]++
+	if ref.Path == b.recheckPath && b.aclCalls[ref.Path] >= 2 && b.recheckErr != nil {
+		b.record("GetACL:" + ref.Path)
+		return nil, b.recheckErr
+	}
+	return b.fakeBackend.GetACL(ref)
+}
+
 type gatedReadBackend struct {
 	*fakeBackend
 	started     chan struct{}
@@ -680,6 +708,66 @@ func TestReadDirEOFClassifiedAsSessionLost(t *testing.T) {
 	}
 }
 
+func TestReadObjectOwnerSessionLoss(t *testing.T) {
+	dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+	b := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol"), ownerErr: dead}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	_, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+	if !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("ReadObject error = %v, want ErrSessionLost from Owner", err)
+	}
+}
+
+func TestReadObjectRecheckSessionLoss(t *testing.T) {
+	dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+	b := &ownerErrorBackend{
+		fakeBackend: newFakeSessionBackend("/vol"),
+		recheckErr:  dead,
+		recheckPath: "/vol/file.txt",
+	}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	_, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+	if !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("ReadObject error = %v, want ErrSessionLost from ACL re-read", err)
+	}
+}
+
+func TestCaptureOwnerSessionLoss(t *testing.T) {
+	dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+	b := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol"), ownerErr: dead}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	_, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/dir"}, nil)
+	if !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("Capture error = %v, want ErrSessionLost from Owner", err)
+	}
+}
+
+func TestCaptureRecheckSessionLoss(t *testing.T) {
+	dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+	b := &ownerErrorBackend{
+		fakeBackend: newFakeSessionBackend("/vol"),
+		recheckErr:  dead,
+		recheckPath: "/vol/dir",
+	}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	_, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/dir"}, nil)
+	if !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("Capture error = %v, want ErrSessionLost from ACL re-read", err)
+	}
+}
+
+func TestReadObjectOrdinaryOwnerErrorStaysUnavailable(t *testing.T) {
+	b := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol"), ownerErr: errors.New("owner unsupported")}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	view, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+	if err != nil {
+		t.Fatalf("ReadObject: %v", err)
+	}
+	if view.Owner.UidState != speccapture.OwnerStateUnavailable || view.Owner.GidState != speccapture.OwnerStateUnavailable {
+		t.Fatalf("owner = %+v, want both fields unavailable", view.Owner)
+	}
+}
+
 func TestClassifyLostTerminalNFSSessionErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -709,6 +797,41 @@ func TestIdleExpiry(t *testing.T) {
 	}
 	if _, _, err := s.ListDir("/vol", 0); !errors.Is(err, ErrExpired) {
 		t.Fatalf("err = %v, want ErrExpired", err)
+	}
+}
+
+func TestOperationCompletionRefreshesIdle(t *testing.T) {
+	b := &gatedReadBackend{
+		fakeBackend: newFakeSessionBackend("/vol"),
+		started:     make(chan struct{}),
+		gate:        make(chan struct{}),
+	}
+	cur := time.Unix(0, 0)
+	clock := func() time.Time { return cur }
+	s := connectFake(t, b, "/vol", Userspace, 10*time.Second, clock)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+		done <- err
+	}()
+	select {
+	case <-b.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadObject did not reach the backend")
+	}
+	cur = cur.Add(11 * time.Second)
+	close(b.gate)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ReadObject: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadObject did not return")
+	}
+	if s.Expired() {
+		t.Fatal("session expired immediately after an admitted operation completed")
 	}
 }
 

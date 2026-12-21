@@ -15,6 +15,7 @@ const proofMaxAge = 15 * time.Minute
 // probeDir is the operator-chosen folder the proof ran in, not a read-path
 // restriction.
 type proofRecord struct {
+	ticket   uint64
 	gen      uint64
 	s        sess
 	probeDir string
@@ -109,7 +110,7 @@ func (a *App) ProveReads(probeDir string) (ProofResult, error) {
 	if current {
 		a.proofMu.Lock()
 		if a.proofSeq == ticket {
-			a.proof = &proofRecord{gen: gen, s: s, probeDir: probeDir, domain: domain, provedAt: a.now()}
+			a.proof = &proofRecord{ticket: ticket, gen: gen, s: s, probeDir: probeDir, domain: domain, provedAt: a.now()}
 		} else {
 			current = false
 		}
@@ -215,6 +216,10 @@ func (a *App) ReadObject(path string) (ObjectResult, error) {
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, speccapture.ErrProofReplaced) {
+			a.dropProofForTicket(proof.ticket, proof.gen, s)
+			return ObjectResult{}, errNoProof
+		}
 		// Preserve session-loss handling even when a replacement proof has
 		// invalidated the returned bytes: the losing session must still detach
 		// and emit session:lost instead of being hidden behind errNoProof.

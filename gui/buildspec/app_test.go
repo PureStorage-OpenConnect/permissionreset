@@ -200,7 +200,8 @@ func (f *fakeSess) Capture(dir, file string, opts speccapture.Options, onProofFa
 		<-f.captureGate
 	}
 	if f.captureErr != nil && onProofFailure != nil &&
-		(errors.Is(f.captureErr, auditproof.ErrAuditPrivilege) || errors.Is(f.captureErr, auditproof.ErrAuditNotRetained)) {
+		(errors.Is(f.captureErr, auditproof.ErrAuditPrivilege) || errors.Is(f.captureErr, auditproof.ErrAuditNotRetained) ||
+			errors.Is(f.captureErr, speccapture.ErrProofReplaced)) {
 		onProofFailure()
 	}
 	f.captureMu.Unlock()
@@ -239,6 +240,10 @@ func (f *fakeSess) ReadObject(p string, domain speccapture.ProofDomain, admit fu
 			f.signalCaptureReadAdmitted()
 			return speccapture.ObjectView{}, err
 		}
+	}
+	if errors.Is(f.readErr, speccapture.ErrProofReplaced) {
+		f.signalCaptureReadAdmitted()
+		return speccapture.ObjectView{}, f.readErr
 	}
 	f.aclReads.Add(1)
 	f.signalCaptureReadAdmitted()
