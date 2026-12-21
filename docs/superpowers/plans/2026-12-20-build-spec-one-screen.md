@@ -32,6 +32,10 @@
 3. A test folder typed with a padded segment ("/export/a /") is refused like `BuildSpec` does, not proved under a sibling. Test in Task 3.
 4. A failed proof drops the proof record, for any folder: no read is allowed after a failed proof until a new proof passes. Test in Task 3.
 5. "Use This Spec" with a panel cache cleared by a proof end treats both examples as changed (14.10 item 3). Test in Task 5.
+6. **Changed after the safety review:** proof scope is the probe folder's filesystem, not the whole connection. Compare the full NFS fsid4 (major and minor) and userspace server key before any ACL read; refuse a different or unknown domain. Apply the same check to both capture exemplars.
+7. **Changed after the safety review:** a proof expires 15 minutes after it completes, and reads and listings never extend it. A connection epoch advances on every userspace session rebuild or redial; refuse an epoch-mismatched ACL read before sending it, including the retry after a transparent rebuild. A replaced session returns "no proof", drops the GUI proof and clears the panel for both browse and capture.
+8. **Changed after the safety review:** browse reads and capture resolve afresh from the server root, pin one handle for stat, ACL, owner and ACL re-read, then re-resolve. A stale or different handle fails closed with "the selected object changed", never a retry by name. Pin the audit probe target too. Terminal session loss during owner or ACL re-read detaches the app and ends the proof; do not report owner "unavailable".
+9. **Changed after the safety review:** browse reads are userspace transport only; refuse kernel browse reads. Kernel root `/` containment works, but kernel transport pins no handles. An operation longer than the idle interval refreshes the idle timer when it ends. The ACL fence is client-wide for the serialized single-entry GUI session, not per pool entry.
 
 ---
 
@@ -297,6 +301,6 @@ Expected: exit 0.
 Run: `PATH="/usr/local/go/bin:$PATH" go test ./... && (cd gui/buildspec && PATH="/usr/local/go/bin:$PATH" go test -race ./...)`
 Expected: PASS.
 
-- [ ] **Step 2: Request the review** with a fresh reviewer that has not seen this plan's reasoning. Scope: no ACL read before a proof on any path; the record binding (generation, session, test folder); the second check before `ReadObject` returns; the proof scope is the whole connection (14.10 item 1) and the reviewer must confirm or reject it; `BuildSpec` unchanged.
+- [ ] **Step 2: Request the review** with a fresh reviewer that has not seen this plan's reasoning. Scope: no ACL read before a proof on any path; the record binding (generation, session, test folder); the second check before `ReadObject` returns; the proof scope in 14.10 item 1; `BuildSpec` unchanged. **Changed after the safety review:** the accepted scope is the probe folder's full fsid4 and userspace server key, not the whole connection; both capture exemplars get the same comparison before an ACL read.
 - [ ] **Step 3: Fix each confirmed finding** with a test first, then re-run Step 1.
-- [ ] **Step 4: Report** implementation done, qualification pending. Ask the maintainer whether to send the exact commit to the `permissionreset-lab` session for the 14.8 lab run (a proof, 20 or more selections, a reconnect, a capture that matches the panels). Do not edit the lab repository.
+- [ ] **Step 4: Report** implementation done, qualification pending. Ask the maintainer whether to run the 14.8 qualification (a proof, 20 or more selections, a reconnect, a capture that matches the panels). **Changed after the safety review:** qualification against real arrays must also exercise the fresh walk from the pseudo-filesystem root, one component per request; that walk has not run on a real array.

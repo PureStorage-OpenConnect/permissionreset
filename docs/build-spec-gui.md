@@ -75,9 +75,26 @@ and an approximation of the equivalent CLI command).
    directory and press "Set Test Folder", or type a test-folder path in section 1 and press "Set
    Folder". Until the proof passes, the middle pane says "Choose a test folder to show permissions".
    The app proves safe reads once in the test folder, then reads one object per selection: stat, ACL,
-   owner/group, and an ACL re-read. A reconnect, session loss, idle timeout, Disconnect, or new test
-   folder requires a new proof; leaving the step does not. A tree listing reads no ACL, and symlinks
-   are marked "link, not followed".
+   owner/group, and an ACL re-read. A tree listing reads no ACL, and symlinks are marked "link, not
+   followed".
+
+   The proof covers only the test folder's filesystem. Before an ACL read, the app compares the
+   selected object's full NFS fsid4 (major and minor) and userspace server key with the proof's; a
+   different or unknown domain is refused. Capture applies the same check to both exemplars. The
+   server key changes on every redial. The proof expires 15 minutes after it completes, and reads and
+   listings never extend it. A reconnect, session loss, idle timeout, Disconnect, or new test folder
+   requires a new proof; leaving the step does not.
+
+   The proof is bound to the connection session's epoch, which advances on every session rebuild or
+   redial. If the epoch differs, an ACL read is refused before anything is sent, including a retry
+   after a transparent rebuild. A replaced session reports "no proof": the app drops the proof and
+   clears the panel, and you must prove again. This fence applies to browse reads and capture.
+
+   Browse reads and capture resolve the selected object afresh from the server root and pin that
+   handle for stat, ACL, owner/group and ACL re-read. They re-resolve at the end; a stale or different
+   handle fails with "the selected object changed" instead of retrying by name. The audit probe target
+   is pinned too. If the session is lost during the owner read or ACL re-read, the app detaches and
+   ends the proof rather than reporting the owner as "unavailable".
 
    The selected-object pane shows the kind, name, path, owner, group, mode, and a plain-language
    summary of who can do what. Entries appear under "Own entries", "Marked inherited", and "Audit
@@ -149,9 +166,16 @@ identity where the platform provides one.
 
 The Browse dialog lists one directory level at a time, capped at 2000 entries (hard maximum
 5000); a truncated listing says so and the path fields take the rest. A session expires after
-15 minutes of idle time; the app shows a reconnect banner and returns to the Connect screen with
-server, export, uid, gid and folder intact. A preview's confirmation id lasts 15 minutes, is used
-once, and dies with any new scan, reconnect or Back from the confirm screen.
+15 minutes of idle time; an operation longer than the idle interval refreshes the idle timer when it
+ends. On expiry the app shows a reconnect banner and returns to the Connect screen with server,
+export, uid, gid and folder intact. A preview's confirmation id lasts 15 minutes, is used once, and
+dies with any new scan, reconnect or Back from the confirm screen.
+
+Build spec browse uses userspace transport only; kernel transport browse reads are refused. Kernel
+root `/` containment works, but kernel transport pins no handles. The ACL fence is client-wide and
+valid for the serialized single-entry GUI session, not per pool entry. Qualification against real
+arrays is pending: the fresh walk from the pseudo-filesystem root, one component per request, has not
+been run on a real array.
 
 ## Not in this phase
 

@@ -732,6 +732,12 @@ Build spec is one screen. The file tree is in the center. The operator selects a
 the tree and sees its ACL, mode, and owner/group beside the tree, then marks one folder and one
 file as the examples. The permissions inform the choice; they are not a check after it.
 
+The proof covers reads only on the probe folder's filesystem, not the whole connection. It records
+the full NFS fsid4 (major and minor) and a userspace server key that changes on every redial. The
+selected object's fsid4 and server key are compared with the proof's before any ACL is read; a
+different or unknown domain is refused. Capture applies the same check to both exemplars. A proof
+has a hard maximum age of 15 minutes from completion; reads and listings never extend it.
+
 Non-goals: no change to Connect, Scan, Apply, or Verify; no change to the spec that capture
 produces; no SACL support (Q6 stays); no unproven read (section 13.3 stays).
 
@@ -881,9 +887,11 @@ current; `flow.mjs` gains no new step and no new event beyond what the proof sta
 
 ### 14.8 Qualification
 
-Pending. Offline tests do not show how the per-selection read behaves on FlashBlade (latency per
-click, the owner re-read check under load). The lab run must cover a proof, 20 or more
-selections, a reconnect, and a capture that matches the panels.
+Pending. Offline tests do not show how the per-selection read behaves on a real array (latency per
+click, the owner re-read check under load). Qualification against real arrays is pending: in
+particular, the fresh walk from the pseudo-filesystem root, one component per request, has not been
+run on a real array. The qualification run must cover a proof, 20 or more selections, a reconnect,
+and a capture that matches the panels.
 
 ### 14.9 Approaches considered
 
@@ -899,12 +907,13 @@ selections, a reconnect, and a capture that matches the panels.
 A builder read of this section asked 6 questions. Each answer below is a design call, marked as
 such, for the maintainer to check.
 
-1. **Scope of the proof (design call).** The proof covers the connection: the identity and
-   export it was made on. `ReadObject` reads any object under the session root, not only under
-   the test folder. This is how capture works today (the probe folder and the two exemplars can
-   be anywhere in the export) and how a `--compare` run works (one proof, then every object
-   under the root). The safety review must confirm this scope. A nested mount under the export
-   is a separate filesystem; this revision does not handle it, the same as capture today.
+1. **Scope of the proof (design call).** The proof covers reads only on the probe folder's
+   filesystem, not the whole connection. Its domain is the full NFS fsid4 (major and minor) plus a
+   userspace server key that changes on every redial. Before any ACL is read, the selected object's
+   fsid4 and server key are compared with the proof's; a different or unknown domain is refused.
+   Capture applies the same check to both exemplars. A nested mount under the export is therefore a
+   separate, refused domain. Browse reads are userspace transport only: kernel transport browse reads
+   are refused and pin no handles. Kernel root `/` containment works.
 2. **"Use this spec" on a difference (design call).** The comparison runs in the frontend: it
    compares the captured DACL lines, audit lines, mode, and owner/group of each example with the
    last panel read of that path. On a difference, the frontend keeps that `BuildSpec` result
@@ -917,15 +926,23 @@ such, for the maintainer to check.
    cleared. If "Use this spec" has no panel read to compare with, it treats each example as
    changed, so the operator sees the captured values before the second press.
 4. **Concurrency (builder call, with these rules).** Session calls already serialize on the
-   session lock (`session.enter`), which also refreshes the idle timer, so reads keep the
-   session alive like `ListDir`. `App` holds the proof under its own lock, as a record of the
-   session and the test folder. `ReadObject` checks the record against the current session
-   before the read and again before it returns (the `claimCurrent` pattern); a result from an
-   ended proof is dropped with the "no proof" error. A new `ProveReads` replaces the record
-   only after it passes; a failed `ProveReads` drops the record. No cancellation of an in-flight read is needed: each read is one stat,
-   one ACL read, one owner read, and one ACL re-read.
-5. **Selection reads and the test folder.** The 250 ms settle applies to arrow keys only; a
-   click reads at once. `ProveReads` applies `CheckWorkDir` (the folder must exist and be a
-   directory, not a symlink). A typed test folder need not be loaded in the tree.
+   session lock (`session.enter`). An operation longer than the idle interval refreshes the idle
+   timer when it ends. The proof has an independent hard deadline 15 minutes after completion;
+   reads and listings never extend it. The userspace client keeps a connection epoch that advances
+   on every session rebuild or redial. An ACL read fenced to a proof epoch is refused before anything
+   is sent when the epoch differs, including on the retry after a transparent rebuild. A replaced
+   session reports "no proof"; the GUI drops the proof and clears the panel, and the operator must
+   prove again. This applies to the browse read and to Build spec capture. `App` holds the proof
+   under its own lock, checks it before the read and again before returning, and drops it after a
+   failed proof. The ACL fence is client-wide, valid for the serialized single-entry GUI session, not
+   per pool entry. No cancellation of an in-flight read is needed.
+5. **Selection reads and the test folder.** Browse reads and capture resolve the selected object
+   afresh from the server root, with no path-to-filehandle cache. They pin that handle for stat, ACL,
+   owner and ACL re-read, then re-resolve at the end. A stale or different handle fails closed with
+   "the selected object changed" instead of retrying by name. The audit probe target is pinned too.
+   Terminal session loss during the owner read or ACL re-read is reported as a lost session: the app
+   detaches and the proof ends, rather than reporting owner "unavailable". The 250 ms settle applies
+   to arrow keys only; a click reads at once. `ProveReads` applies `CheckWorkDir` (the folder must
+   exist and be a directory, not a symlink). A typed test folder need not be loaded in the tree.
 6. **The remembered test folder (design call).** It is kept in memory for the app run only, as
    a default for the field. It needs a new proof every time.

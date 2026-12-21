@@ -65,9 +65,30 @@ Capture reads 2 templates: 1 directory and 1 file. All 3 entry points use
 | `--probe-dir DIR` | Proves the bypass under `DIR`, then reads the templates. |
 | `--verify-write DIR` | `DIR` is also the default probe folder. |
 | GUI Verify | Uses its scratch folder as the probe folder. |
-| Build spec browse (GUI) | proves once in the test folder, then reads one object per selection (stat, ACL, owner, ACL re-read); a reconnect, a session loss, Disconnect or a new test folder needs a new proof. |
+| Build spec browse (GUI) | Proves once in the test folder, then reads one object per selection (stat, ACL, owner, ACL re-read). The proof expires 15 minutes after it completes; reads and listings never extend it. A reconnect, session replacement or loss, idle timeout, Disconnect or new test folder needs a new proof. |
 | `--accept-unproven-read` (GUI: "Read without proof") | Reads with no proof. The output carries a NOTE that says so. |
 | None of the above | Refused with `ErrUnprovenRead`. Nothing is read. |
+
+A proof covers reads only on the probe folder's filesystem, not the whole connection. Its domain is
+the full NFS fsid4 (major and minor) plus a userspace server key that changes on every redial. The
+selected object's fsid4 and server key are compared with the proof's before any ACL is read; a
+different or unknown domain is refused. Capture applies the same check to both exemplars.
+
+The userspace client's connection epoch advances on every session rebuild or redial. An ACL read
+fenced to a proof epoch is refused before anything is sent when the epoch differs, including the
+retry after a transparent rebuild. This applies to browse reads and Build spec capture. A replaced
+session reports "no proof"; the GUI drops the proof, clears the panel and requires a new proof.
+
+On userspace transport, browse reads and capture resolve the selected object afresh from the server
+root, with no path-to-filehandle cache. They pin that handle for stat, ACL, owner and ACL re-read,
+then re-resolve at the end. A stale or different handle fails closed with "the selected object
+changed" instead of retrying by name. The audit probe target is pinned too. Terminal session loss
+during the owner read or ACL re-read is a lost session: the app detaches and the proof ends, rather
+than reporting the owner as "unavailable".
+
+Build spec browse is userspace transport only; kernel transport browse reads are refused, and kernel
+transport pins no handles. Kernel root `/` containment works. The ACL fence is client-wide, valid for
+the serialized single-entry GUI session, not per pool entry.
 
 The probe folder must be on the same mount as the templates (kernel transport) or inside the
 export (userspace transport). It must already exist and be a directory, not a symlink: capture
