@@ -2,6 +2,7 @@ package speccapture_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
@@ -14,6 +15,7 @@ type epochReader struct {
 	*readObjectReader
 	epoch            uint64
 	advanceOnProbe   bool
+	advanceOnResolve string
 	fenceSet         bool
 	fencedEpoch      uint64
 	fenceCalls       int
@@ -38,6 +40,14 @@ func (r *epochReader) FenceACLReads(epoch uint64) {
 func (r *epochReader) ClearACLFence() {
 	r.clearCalls++
 	r.fenceSet = false
+}
+
+func (r *epochReader) ResolveFresh(p string) (transport.Ref, error) {
+	if r.advanceOnResolve == p {
+		r.epoch++
+		r.advanceOnResolve = ""
+	}
+	return transport.Ref{Path: p, FH: []byte("pinned:" + p), Pinned: true}, nil
 }
 
 func (r *epochReader) ProbeTarget(dir transport.Ref) (transport.Ref, bool, func() error, error) {
@@ -99,6 +109,54 @@ func TestReadObjectRefusesProofFromEarlierEpoch(t *testing.T) {
 	}
 	if r.clearCalls != 1 || r.fenceSet {
 		t.Fatalf("fence was not cleared: clearCalls=%d fenceSet=%v", r.clearCalls, r.fenceSet)
+	}
+}
+
+func TestCaptureRefusesEpochChangeBetweenResolveAndRead(t *testing.T) {
+	r, dir, file := newEpochReader(t)
+	r.advanceOnResolve = file.Path
+
+	result, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("Capture = (%+v, %v), want ErrProofReplaced", result, err)
+	}
+	aclReads := 0
+	for _, call := range r.calls {
+		if strings.HasPrefix(call, "GetACL:") {
+			aclReads++
+		}
+	}
+	if aclReads != 0 {
+		t.Fatalf("ACL reads after the epoch changed = %d, want 0; calls = %v", aclReads, r.calls)
+	}
+}
+
+type rebuildingPinningReader struct {
+	*pinningReader
+	epoch uint64
+}
+
+func (r *rebuildingPinningReader) ProofEpoch() uint64   { return r.epoch }
+func (r *rebuildingPinningReader) FenceACLReads(uint64) {}
+func (r *rebuildingPinningReader) ClearACLFence()       {}
+
+func TestReadObjectRebuildReportsProofReplacedBeforeDomainMismatch(t *testing.T) {
+	base, _, file := newPinningReader(t)
+	r := &rebuildingPinningReader{pinningReader: base, epoch: 7}
+	domain := r.domain()
+	domain.Epoch = r.epoch
+	r.epoch++
+	r.server = "server-b"
+
+	_, err := speccapture.ReadObject(r, file, domain, nil)
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("ReadObject error = %v, want ErrProofReplaced, not ErrDifferentFilesystem", err)
+	}
+	if errors.Is(err, speccapture.ErrDifferentFilesystem) {
+		t.Fatalf("ReadObject error = %v, domain mismatch hid the replaced proof", err)
+	}
+	if got := exemplarReads(r.calls); got != 0 {
+		t.Fatalf("exemplar GetACL calls = %d, want 0", got)
 	}
 }
 

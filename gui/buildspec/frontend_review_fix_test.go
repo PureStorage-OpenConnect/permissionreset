@@ -507,6 +507,25 @@ eq('click after capture-proof failure issues no readObject', reads, 0);
 `)
 }
 
+func TestFrontendBuildSpecNoProofEndsProof(t *testing.T) {
+	runReviewDriver(t, "buildspec_no_proof_ends_proof.mjs", `
+await connectJourney();
+await markExamplesJourney();
+m.api.buildSpec = () => Promise.reject(new Error('no safe-read proof for this connection: choose a test folder'));
+click('use-spec');
+await waitForHtml('Choose a test folder to show permissions', 'revoked-proof error is visible');
+const dismiss = findControl(main, 'dismiss-error');
+if (!dismiss) fail('error dismissal not rendered');
+else fire(dismiss, { type: 'click' });
+lacks('BuildSpec errNoProof ends the UI proof', 'Safe reads proven.');
+let reads = 0;
+m.api.readObject = () => { reads++; return Promise.reject(new Error('read must not reach the API')); };
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await sleep(350);
+eq('click after BuildSpec errNoProof issues no readObject', reads, 0);
+`)
+}
+
 // TestFrontendRejectedReplacementProofRetiresOldProof covers padded and empty
 // submissions. Both values must reach ProveReads so its backend epoch retires
 // the old proof, and the failed UI proof must block reads before the binding.

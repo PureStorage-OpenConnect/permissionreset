@@ -196,18 +196,33 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 	if hasEpoch {
 		epochReader.FenceACLReads(domain.Epoch)
 		defer epochReader.ClearACLFence()
+		// Epoch identity precedes every other proof-domain fact. A rebuild changes
+		// ServerKey too, but that later mismatch must not hide ErrProofReplaced.
+		if err := requireProofEpoch(epochReader, domain.Epoch); err != nil {
+			return ObjectView{}, err
+		}
 	}
 	pinnedRef, err := pinnedReadRef(r, ref)
 	if err != nil {
 		return ObjectView{}, fmt.Errorf("resolve object %q: %w", ref.Path, err)
 	}
 	ref = pinnedRef
+	if hasEpoch {
+		if err := requireProofEpoch(epochReader, domain.Epoch); err != nil {
+			return ObjectView{}, err
+		}
+	}
 	attr, err := r.Stat(ref)
 	if err != nil {
 		return ObjectView{}, fmt.Errorf("stat object %q: %w", ref.Path, err)
 	}
 	if attr.Kind == transport.KindSymlink {
 		return ObjectView{}, fmt.Errorf("object %q %w", ref.Path, ErrSymlinkObject)
+	}
+	if hasEpoch {
+		if err := requireProofEpoch(epochReader, domain.Epoch); err != nil {
+			return ObjectView{}, err
+		}
 	}
 	if !proofDomainMatches(r, attr, domain) {
 		return ObjectView{}, fmt.Errorf("object %q (filesystem %d:%d on %q, proof filesystem %d:%d on %q): %w",

@@ -297,12 +297,13 @@ const RULES = [
 const GENERIC_SENTENCE = 'Something went wrong.';
 const GENERIC_ACTION = 'Try again; open Details for the full message.';
 
-// isAuditProofFailure identifies the two failures that invalidate a successful
-// browse proof. Other capture errors leave the existing proof state alone.
+// isAuditProofFailure identifies capture failures that invalidate a successful
+// browse proof, including the backend reporting that it already revoked that
+// proof. Other capture errors leave the existing proof state alone.
 export function isAuditProofFailure(err) {
   const raw = err && err.message !== undefined ? err.message : err;
   const text = raw === undefined || raw === null ? '' : String(raw);
-  return /lacks the array's audit bypass|did not retain them/.test(text);
+  return /lacks the array's audit bypass|did not retain them|no safe-read proof for this connection/.test(text);
 }
 
 // plainError turns a raw Go error text into what the screen shows:

@@ -402,19 +402,44 @@ func Capture(r Reader, dir, file transport.Ref) (*Result, error) {
 
 // CaptureWithOptions is Capture with the audit-ACE output choice made explicit.
 func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Result, error) {
+	epochReader, hasEpoch := r.(EpochReader)
+	var proofEpoch uint64
+	if hasEpoch {
+		// Snapshot before the first lookup, and fence probe and exemplar ACL reads
+		// for the entire call. The fence is cleared on every return path.
+		proofEpoch = epochReader.ProofEpoch()
+		epochReader.FenceACLReads(proofEpoch)
+		defer epochReader.ClearACLFence()
+	}
+	checkEpoch := func() error {
+		if !hasEpoch {
+			return nil
+		}
+		return requireProofEpoch(epochReader, proofEpoch)
+	}
+
 	var err error
 	dir, err = pinnedReadRef(r, dir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve directory exemplar %q: %w", dir.Path, err)
 	}
+	if err := checkEpoch(); err != nil {
+		return nil, err
+	}
 	file, err = pinnedReadRef(r, file)
 	if err != nil {
 		return nil, fmt.Errorf("resolve file exemplar %q: %w", file.Path, err)
+	}
+	if err := checkEpoch(); err != nil {
+		return nil, err
 	}
 	// Stat both exemplars before touching any ACL.
 	dirAttr, err := r.Stat(dir)
 	if err != nil {
 		return nil, fmt.Errorf("stat directory exemplar %q: %w", dir.Path, err)
+	}
+	if err := checkEpoch(); err != nil {
+		return nil, err
 	}
 	fileAttr, err := r.Stat(file)
 	if err != nil {
@@ -448,6 +473,9 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	// even the disposable proof reads an ACL. The check is repeated after the
 	// proof to close any identity change during the probe.
 	if opts.ProbeDir != "" {
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
 		probeRef, err := pinnedReadRef(r, transport.Ref{Path: opts.ProbeDir})
 		if err != nil {
 			if isNotExist(err) {
@@ -456,11 +484,17 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 			return nil, fmt.Errorf("resolve probe directory %q: %w", opts.ProbeDir, err)
 		}
 		opts.probeDirRef = probeRef
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
 		probeAttr, err := checkWorkDirAttr(r, probeRef, "probe directory")
 		if err != nil {
 			return nil, err
 		}
-		domain, err := proofDomainFor(r, probeAttr, 0)
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		domain, err := proofDomainFor(r, probeAttr, proofEpoch)
 		if err != nil {
 			return nil, fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
 		}
@@ -471,21 +505,15 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 
 	// Prove the read is safe before either ACL is read (PS-02): the warning
 	// about unprivileged reads further down comes too late to protect them.
-	epochReader, hasEpoch := r.(EpochReader)
-	var proofEpoch uint64
-	if hasEpoch && opts.ProbeDir != "" {
-		proofEpoch = epochReader.ProofEpoch()
+	if err := checkEpoch(); err != nil {
+		return nil, err
 	}
 	proofNote, proved, err := proveReadSafe(r, opts)
 	if err != nil {
 		return nil, err
 	}
-	if proved && hasEpoch {
-		if err := requireProofEpoch(epochReader, proofEpoch); err != nil {
-			return nil, err
-		}
-		epochReader.FenceACLReads(proofEpoch)
-		defer epochReader.ClearACLFence()
+	if err := checkEpoch(); err != nil {
+		return nil, err
 	}
 	if proved {
 		// Re-resolve the probe after proof and compare the full fsid4 and server
@@ -494,9 +522,15 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		if err != nil {
 			return nil, fmt.Errorf("resolve probe directory %q after proof: %w", opts.ProbeDir, err)
 		}
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
 		probeAttr, err := checkWorkDirAttr(r, probeRef, "probe directory")
 		if err != nil {
 			return nil, fmt.Errorf("after proof: %w", err)
+		}
+		if err := checkEpoch(); err != nil {
+			return nil, err
 		}
 		domain, err := proofDomainFor(r, probeAttr, proofEpoch)
 		if err != nil {
@@ -508,19 +542,15 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	}
 
 	// Read ACLs individually for precise error attribution.
-	if proved && hasEpoch {
-		if err := requireProofEpoch(epochReader, proofEpoch); err != nil {
-			return nil, err
-		}
+	if err := checkEpoch(); err != nil {
+		return nil, err
 	}
 	dirRaw, err := r.GetACL(dir)
 	if err != nil {
 		return nil, fmt.Errorf("get ACL for directory %q: %w", dir.Path, mapProofReadError(err))
 	}
-	if proved && hasEpoch {
-		if err := requireProofEpoch(epochReader, proofEpoch); err != nil {
-			return nil, err
-		}
+	if err := checkEpoch(); err != nil {
+		return nil, err
 	}
 	fileRaw, err := r.GetACL(file)
 	if err != nil {
@@ -541,13 +571,17 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	owner, fileOwner := unavailableOwner(), unavailableOwner()
 	var dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr error
 	if proved {
-		if hasEpoch {
-			if err := requireProofEpoch(epochReader, proofEpoch); err != nil {
-				return nil, err
-			}
+		if err := checkEpoch(); err != nil {
+			return nil, err
 		}
 		owner, dirOwnerErr = readOwnerInfo(r, dir)
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
 		fileOwner, fileOwnerErr = readOwnerInfo(r, file)
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
 		owner, fileOwner, dirRecheckErr, fileRecheckErr = recheckOwnerACLs(r, dir, file, dirRaw, fileRaw, owner, fileOwner)
 	}
 	for _, stageErr := range []error{dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr} {
@@ -557,6 +591,9 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		}
 	}
 	for _, ref := range []transport.Ref{dir, file} {
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
 		if err := verifyPinnedHandle(r, ref); err != nil {
 			return nil, fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, err)
 		}

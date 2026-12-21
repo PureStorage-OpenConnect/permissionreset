@@ -734,7 +734,9 @@ func (c *Client) ProofEpoch() uint64 {
 }
 
 // FenceACLReads restricts GetACL and GetACLBatch to epoch. A mismatch refuses
-// the read before anything is sent and is never retried.
+// the read before anything is sent and is never retried. The fence is client-wide,
+// not scoped to one pool entry, so it is valid only for callers that serialize all
+// fenced operations on the client, as the GUI's single session does.
 func (c *Client) FenceACLReads(epoch uint64) {
 	c.aclFenceEpoch.Store(epoch)
 	c.aclFenceSet.Store(true)
@@ -2517,7 +2519,10 @@ func (c *Client) filehandleForRef(ctx context.Context, ref transport.Ref) ([]byt
 	}
 	// A pinned reference is an identity assertion, not a path lookup request.
 	// Never replace its handle with a cached value and never write it to fhCache.
-	if ref.Pinned && len(ref.FH) != 0 {
+	if ref.Pinned {
+		if len(ref.FH) == 0 {
+			return nil, errors.New("nfs41: pinned object reference has an empty filehandle")
+		}
 		return append([]byte(nil), ref.FH...), nil
 	}
 	// The cache wins over a caller's old Ref.FH so stale-filehandle recovery
@@ -2543,8 +2548,9 @@ func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, er
 }
 
 // resolvePathFresh performs the same LOOKUP chain without consulting or
-// populating fhCache. Its export-root base is the handle negotiated at Init,
-// not a path-cache entry.
+// populating fhCache. It always starts at PUTROOTFH and looks up every absolute
+// path component so a replaced export root cannot be resurrected from Init's
+// still-valid old handle.
 func (c *Client) resolvePathFresh(ctx context.Context, objectPath string) ([]byte, error) {
 	return c.resolvePathMode(ctx, objectPath, false)
 }
@@ -2554,8 +2560,9 @@ func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheRe
 	if err != nil {
 		return nil, err
 	}
-	// Resolve from the export root's filehandle whenever it is known, which is
-	// every call except the one at Init that resolves the export itself.
+	// Ordinary cached resolution starts from the export root's filehandle whenever
+	// it is known. Fresh resolution deliberately skips this base: the saved handle
+	// may still identify an export directory that another client renamed away.
 	//
 	// This is not an optimisation. MEASURED 2026-08-21 on an S200 (Purity 4.8.0):
 	// a FlashBlade refuses the LOOKUP that follows the pseudo-filesystem crossing
@@ -2563,18 +2570,15 @@ func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheRe
 	// NFS4ERR_NOENT and no path below the export root could be addressed at all.
 	// Chaining WITHIN a filesystem is fine, and Init already holds the export
 	// root's filehandle, so starting from PUTFH costs nothing and never crosses.
-	if base, rel, ok := c.resolveBaseFor(cleaned); ok {
-		cacheAs := ""
-		if cacheResult {
-			cacheAs = cleaned
+	if cacheResult {
+		if base, rel, ok := c.resolveBaseFor(cleaned); ok {
+			return c.resolveComponents(ctx, cleaned, cleaned, OpPutFH(base), rel)
 		}
-		return c.resolveComponents(ctx, cleaned, cacheAs, OpPutFH(base), rel)
 	}
 
-	// No export root yet: walk from the pseudo-filesystem root, ONE component per
-	// COMPOUND, carrying the filehandle forward with PUTFH. One round trip per
-	// component rather than one in total, which is affordable only because this
-	// path runs once per client for a shallow export path.
+	// Walk from the pseudo-filesystem root, ONE component per COMPOUND, carrying
+	// the filehandle forward with PUTFH. Fresh resolution deliberately pays one
+	// round trip per component so it never trusts a handle saved at Init.
 	components := []string{}
 	if cleaned != "/" {
 		components = strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
@@ -2664,6 +2668,9 @@ func (c *Client) resolveComponents(ctx context.Context, label, cacheAs string, p
 	fh, err := getFHResult(last)
 	if err != nil {
 		return nil, fmt.Errorf("nfs41: resolve %s: %w", label, err)
+	}
+	if len(fh) == 0 {
+		return nil, fmt.Errorf("nfs41: resolve %s: GETFH returned an empty filehandle", label)
 	}
 	if cacheAs != "" {
 		c.cacheFilehandle(cacheAs, fh)
@@ -2994,7 +3001,7 @@ func retryCall[T any](
 			// returned error is allowed to carry is exactly the earlier
 			// attempts' (notSentError), not the retry's.
 			if err := c.rebuildEntry(ctx, entry, failedGeneration, failedRegistration); err != nil {
-				return zero, notSentError(fmt.Errorf("nfs41: %s: rebuild session after %v: %w", label, lastErr, err), mayHaveExecuted)
+				return zero, notSentError(fmt.Errorf("nfs41: %s: rebuild session after %w: rebuild failed: %w", label, lastErr, err), mayHaveExecuted)
 			}
 		case dispFail:
 			return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s: %w", label, lastErr), mayHaveExecuted)

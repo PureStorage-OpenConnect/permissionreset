@@ -776,6 +776,9 @@ func TestClassifyLostTerminalNFSSessionErrors(t *testing.T) {
 		{name: "dead session", err: &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}},
 		{name: "bad session", err: &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_BADSESSION}},
 		{name: "closed connection", err: nfs41.ErrConnClosed},
+		{name: "dead session joined with failed rebuild", err: fmt.Errorf("original: %w; rebuild: %w",
+			&nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION},
+			&nfs41.SessionCreateError{Status: nfs41.NFS4ERR_RESOURCE})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := classifyLost(fmt.Errorf("read object: %w", tc.err))

@@ -368,6 +368,8 @@ type fakeServer struct {
 	// zeroForeChannelGrants counts how many more accepted CREATE_SESSIONs grant an
 	// unusable zero ca_maxoperations. See withZeroForeChannelLimitOnce.
 	zeroForeChannelGrants int
+	// emptyGetFH models a malformed successful GETFH reply with no object handle.
+	emptyGetFH bool
 
 	// tree maps a directory filehandle to its children. ACLFor reads acls,
 	// which SETATTR writes.
@@ -1718,7 +1720,11 @@ func (s *fakeServer) runOp(opnum uint32, d *wireDecoder, st *compoundState) (xdr
 		}
 		r := xdr.Nfs_resop4{Resop: xdr.OP_GETFH}
 		r.Opgetfh().Status = xdr.NFS4_OK
-		*r.Opgetfh().Resok4() = xdr.GETFH4resok{Object: []byte(st.fh)}
+		fh := st.fh
+		if s.emptyGetFH {
+			fh = ""
+		}
+		*r.Opgetfh().Resok4() = xdr.GETFH4resok{Object: []byte(fh)}
 		return r, NFS4_OK
 
 	case uint32(xdr.OP_GETATTR):

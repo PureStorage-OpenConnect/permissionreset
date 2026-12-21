@@ -2,7 +2,9 @@ package nfs41
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
@@ -41,6 +43,55 @@ func TestResolveFreshPinnedReadIgnoresCachedHandle(t *testing.T) {
 	cached, ok := cl.cachedFilehandle("/chosen")
 	if !ok || !bytes.Equal(cached, []byte("old")) {
 		t.Fatalf("ResolveFresh changed fhCache to %q (present %v), want the old entry untouched", cached, ok)
+	}
+}
+
+func TestResolveFreshWalksFromRootAfterExportReplacement(t *testing.T) {
+	srv := startFakeServer(t)
+	defer srv.Close()
+	srv.AddTree(map[string][]fakeEntry{
+		"/": {{Name: "export", IsDir: true, FH: "old-export"}},
+	})
+	cl := newTestClient(t, srv, Config{Export: "/export"})
+
+	srv.mu.Lock()
+	oldTarget := srv.byFH["old-export"]
+	srv.mu.Unlock()
+	if !srv.ReplaceChild("/", "export", fakeEntry{IsDir: true, FH: "new-export"}) {
+		t.Fatal("fake export replacement failed")
+	}
+	// The renamed object remains readable through its old handle. Only a fresh
+	// walk from PUTROOTFH can discover the object now occupying the export path.
+	srv.mu.Lock()
+	srv.byFH["old-export"] = oldTarget
+	srv.mu.Unlock()
+
+	ref, err := cl.ResolveFresh("/export")
+	if err != nil {
+		t.Fatalf("ResolveFresh: %v", err)
+	}
+	if string(ref.FH) != "new-export" || !ref.Pinned {
+		t.Fatalf("ResolveFresh ref = %+v, want pinned new-export handle", ref)
+	}
+}
+
+func TestPinnedRefWithEmptyHandleIsRejected(t *testing.T) {
+	cl := &Client{fhCache: map[string][]byte{"/chosen": []byte("cached")}}
+	fh, err := cl.filehandleForRef(context.Background(), transport.Ref{Path: "/chosen", Pinned: true})
+	if err == nil || !strings.Contains(err.Error(), "pinned") || !strings.Contains(err.Error(), "empty filehandle") {
+		t.Fatalf("filehandleForRef = (%q, %v), want a pinned empty-filehandle refusal", fh, err)
+	}
+}
+
+func TestResolveFreshRefusesEmptyGETFH(t *testing.T) {
+	srv := startFakeServer(t)
+	defer srv.Close()
+	cl := newTestClient(t, srv, Config{Export: "/"})
+	srv.emptyGetFH = true
+
+	ref, err := cl.ResolveFresh("/")
+	if err == nil || !strings.Contains(err.Error(), "empty filehandle") {
+		t.Fatalf("ResolveFresh = (%+v, %v), want empty-filehandle refusal", ref, err)
 	}
 }
 

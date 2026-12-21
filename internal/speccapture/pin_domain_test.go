@@ -10,6 +10,12 @@ import (
 
 const testFoldMultiplier = uint64(0x9E3779B97F4A7C15)
 
+type pinnedACLCall struct {
+	path   string
+	pinned bool
+	fh     string
+}
+
 type pinningReader struct {
 	*readObjectReader
 	server       string
@@ -19,6 +25,7 @@ type pinningReader struct {
 	changeOn     map[string]int
 	pinnedStats  map[string]bool
 	pinnedACLs   map[string]bool
+	aclCalls     []pinnedACLCall
 	pinnedOwners map[string]bool
 }
 
@@ -67,6 +74,7 @@ func (r *pinningReader) Stat(ref transport.Ref) (transport.Attr, error) {
 }
 
 func (r *pinningReader) GetACL(ref transport.Ref) ([]byte, error) {
+	r.aclCalls = append(r.aclCalls, pinnedACLCall{path: ref.Path, pinned: ref.Pinned, fh: string(ref.FH)})
 	if ref.Path == "/vol/dir" || ref.Path == "/vol/file.txt" {
 		r.pinnedACLs[ref.Path] = ref.Pinned
 	}
@@ -106,6 +114,14 @@ func TestReadObjectUsesPinnedHandleForEveryStage(t *testing.T) {
 	}
 	if !r.pinnedStats[file.Path] || !r.pinnedACLs[file.Path] || !r.pinnedOwners[file.Path] {
 		t.Fatalf("pinned stages = stat %v, ACL %v, owner %v; want all true", r.pinnedStats[file.Path], r.pinnedACLs[file.Path], r.pinnedOwners[file.Path])
+	}
+	if len(r.aclCalls) != 2 {
+		t.Fatalf("ACL calls = %+v, want first read and re-read", r.aclCalls)
+	}
+	for i, call := range r.aclCalls {
+		if call.path != file.Path || !call.pinned || call.fh != "pinned:"+file.Path {
+			t.Errorf("ACL call %d = %+v, want pinned handle %q", i+1, call, "pinned:"+file.Path)
+		}
 	}
 }
 

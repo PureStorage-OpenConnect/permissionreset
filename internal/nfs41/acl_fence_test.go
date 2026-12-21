@@ -19,6 +19,22 @@ func aclFenceClient(t *testing.T) (*fakeServer, *Client, transport.Ref) {
 	return srv, cl, transport.Ref{Path: "/f", FH: []byte("f")}
 }
 
+func TestRebuildFailurePreservesOriginalSessionStatus(t *testing.T) {
+	srv, cl, ref := aclFenceClient(t)
+	srv.InjectOnce(uint32(xdr.OP_SEQUENCE), NFS4ERR_BADSESSION)
+	srv.InjectOnce(uint32(xdr.OP_CREATE_SESSION), NFS4ERR_RESOURCE)
+
+	_, err := cl.Stat(ref)
+	var original *StatusError
+	if !errors.As(err, &original) || original.Status != NFS4ERR_BADSESSION {
+		t.Fatalf("Stat error = %v, want wrapped original BADSESSION StatusError", err)
+	}
+	var rebuild *SessionCreateError
+	if !errors.As(err, &rebuild) || rebuild.Status != NFS4ERR_RESOURCE {
+		t.Fatalf("Stat error = %v, want wrapped CREATE_SESSION RESOURCE failure", err)
+	}
+}
+
 func TestACLFenceRefusesRetryAfterSessionRebuild(t *testing.T) {
 	srv, cl, ref := aclFenceClient(t)
 	epoch := cl.ProofEpoch()
