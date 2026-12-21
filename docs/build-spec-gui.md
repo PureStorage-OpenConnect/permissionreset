@@ -70,10 +70,30 @@ and an approximation of the equivalent CLI command).
    name the folder to repair — it is never chosen for you and a blank field keeps the later steps
    locked. Tick "Repair the whole export" only to target the export root itself; that choice asks
    for its own extra confirmation at Apply. Auxiliary gids and timeouts live under Details.
-2. **Build spec.** Give one example folder and one example file (path fields, each with a
-   one-level Browse dialog). The app first creates and removes a temporary test folder in the
-   probe folder — defaulting to the folder to repair, changeable under Details — and only reads
-   the exemplars after that proof. Exemplars carrying audit (SACL) entries are refused, never
+2. **Build spec.** The step has 3 panes: the tree on the left, the selected object in the wide
+   middle pane, and numbered sections on the right: 1 Test folder, 2 Examples, and 3 Spec. Choose a
+   directory and press "Set Test Folder", or type a test-folder path in section 1 and press "Set
+   Folder". Until the proof passes, the middle pane says "Choose a test folder to show permissions".
+   The app proves safe reads once in the test folder, then reads one object per selection: stat, ACL,
+   owner/group, and an ACL re-read. A reconnect, session loss, idle timeout, Disconnect, or new test
+   folder requires a new proof; leaving the step does not. A tree listing reads no ACL, and symlinks
+   are marked "link, not followed".
+
+   The selected-object pane shows the kind, name, path, owner, group, mode, and a plain-language
+   summary of who can do what. Entries appear under "Own entries", "Marked inherited", and "Audit
+   entries"; the raw ACL stays closed under "Raw ACL (nfs4_getfacl form)". After a read, press "Use
+   for Folders" on a directory or "Use for Files" on a regular file to mark it as an example. The
+   "Folders copy from" and "Files copy from" slots in section 2 show the chosen paths, entry counts,
+   and modes. Selecting another object never clears an example. Tree chips say "read", "audited",
+   "folder example", or "file example"; an unread row has none.
+
+   The fixed footer contains "Use This Spec" and Back. The primary button needs both examples; until
+   then the footer says "Needs a folder example and a file example." "Use This Spec" captures the two
+   examples and compares the captured values with those last shown. If they match, it accepts the
+   spec and moves to Scan. If either example differs, the first press stays on the screen, says
+   "These permissions changed since you viewed them.", and shows the captured values; the second
+   press accepts those values without another capture. The footer also states "This step only reads.
+   Nothing is written to the tree." Exemplars carrying audit (SACL) entries are refused, never
    silently stripped: save the spec and use the command line, or choose different examples.
 3. **Scan.** A read-only walk of the folder against the spec (plus any extra excludes under
    Details). The verdict decides what unlocks next: differences open the Apply preview; a clean,

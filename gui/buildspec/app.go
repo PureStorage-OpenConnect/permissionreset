@@ -949,10 +949,12 @@ func toCaptureResult(r *speccapture.Result) CaptureResult {
 // acceptUnprovenRead) and App.Verify(scratch, dir, file, withDACL), the two
 // call sites that could forward build-spec's --with-dacl and
 // --accept-unproven-read. The linear flow's Build spec step replaced both:
-// BuildSpec (build.go) is the ONLY capture path, it makes the probe proof
-// mandatory, and it forces WithDACL and AcceptUnprovenRead off at the request
-// — there is no binding left that can ask for an unproven read or a DACL
-// rewrite. toCaptureResult stays because BuildResult embeds it.
+// BuildSpec (build.go) is the ONLY capture path, and the browse read path is
+// ProveReads then ReadObject in browse.go. BuildSpec makes the probe proof
+// mandatory and forces WithDACL and AcceptUnprovenRead off at the request; the
+// browse bindings require a live proof. There is no binding left that can ask
+// for an unproven read or a DACL rewrite. toCaptureResult stays because
+// BuildResult embeds it.
 
 // SaveResult is the outcome of SaveSpec and ChooseScratch.
 type SaveResult struct {

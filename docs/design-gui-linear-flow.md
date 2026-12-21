@@ -703,17 +703,19 @@ so a large server id keeps every digit. The SMB "protected" and "auto-inherit" b
 carried over NFS; the screen shows each entry's inherited flag and a one-line note that SMB-only
 state is not visible here.
 
-**13.3 Restored as optional, behind Details.** Tree browser (tree, filter box, breadcrumb;
-fills the focused path field); transport (shown fixed to userspace with the reason: the kernel
-transport needs a mount, which Windows and macOS do not have); Logs view; the CLI-equivalent
-line (already behind Details); the DACL switch (disabled, reason shown). **Not restored:**
-"Read without proof" (an unproven read can empty inheriting audit; never offered), and the SACL
-plan view (SACL is still out, Q6).
+**13.3 Restored as optional, behind Details.** Transport (shown fixed to userspace with the reason:
+the kernel transport needs a mount, which Windows and macOS do not have); Logs view; the
+CLI-equivalent line (already behind Details); the DACL switch (disabled, reason shown). **For Build
+spec, revision 4 (section 14) supersedes the old two-phase capture and removes the example path
+fields, their one-level Browse dialog, and the separate tree dialog.** The tree and the selected
+object's permissions now sit on the one Build spec screen (14.3). **Not restored:** "Read without
+proof" (an unproven read can empty inheriting audit; never offered), and the SACL plan view (SACL is
+still out, Q6).
 
 ## 14. Revision 4: one screen to pick the examples (maintainer feedback)
 
-> Status: approved by the maintainer on 2026-12-20, with the 3-pane layout of the permissionreset-smb
-> Explore tab (14.3). No code yet. Qualification pending (14.8).
+> Status: built, not qualified. Approved by the maintainer on 2026-12-20, with the 3-pane layout of
+> the permissionreset-smb Explore tab (14.3).
 
 ### 14.1 Problem
 

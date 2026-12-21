@@ -65,6 +65,7 @@ Capture reads 2 templates: 1 directory and 1 file. All 3 entry points use
 | `--probe-dir DIR` | Proves the bypass under `DIR`, then reads the templates. |
 | `--verify-write DIR` | `DIR` is also the default probe folder. |
 | GUI Verify | Uses its scratch folder as the probe folder. |
+| Build spec browse (GUI) | proves once in the test folder, then reads one object per selection (stat, ACL, owner, ACL re-read); a reconnect, a session loss, Disconnect or a new test folder needs a new proof. |
 | `--accept-unproven-read` (GUI: "Read without proof") | Reads with no proof. The output carries a NOTE that says so. |
 | None of the above | Refused with `ErrUnprovenRead`. Nothing is read. |
 
