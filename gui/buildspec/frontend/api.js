@@ -97,6 +97,8 @@ function realApi() {
     connect: (req) => App.Connect(req),
     exports: () => App.Exports(),
     listDir: (path, limit) => App.ListDir(path, limit),
+    proveReads: (dir) => App.ProveReads(dir),
+    readObject: (path) => App.ReadObject(path),
     // BuildSpec is the ONLY capture path: the legacy Capture/Verify bindings
     // (which forwarded AcceptUnprovenRead/WithDACL for the old single-screen
     // UI) are removed — the linear flow always proves the safe read via the
@@ -145,6 +147,8 @@ function unavailableApi() {
     connect: fail,
     exports: fail,
     listDir: fail,
+    proveReads: fail,
+    readObject: fail,
     buildSpec: fail,
     saveSpec: fail,
     saclPlan: fail,
@@ -332,6 +336,7 @@ function replayError() {
 // Texts copied verbatim from the Go side so the mock refuses with the SAME
 // words production will (errors.mjs maps them to screen sentences).
 const ERR_NO_SESSION = 'no active session; connect first';
+const ERR_NO_PROOF = 'no safe-read proof for this connection: choose a test folder';
 const ERR_SCAN_RUNNING = 'a scan is already running; wait for it or cancel it';
 const ERR_PREVIEW_RUNNING = 'a preview is already running; wait for it or cancel it';
 const ERR_APPLY_RUNNING = 'an apply is already running; wait for it to finish';
@@ -384,6 +389,7 @@ function mockApi() {
   let mockGate = null; // {mismatched, scannedAt, root, wholeExport, excludes} while a scan authorizes a preview
   let mockPendingPreview = null; // {id, root, wholeExport, expiresAt} consumed by startApply
   let mockConnectGen = 0; // mirrors the Go connGen an installed session carries
+  let mockProof = null; // {gen, dir}; reconnect, disconnect or failure clears it
   // Mirrors the backend's inputRevision (apply.go's InvalidatePreview): raised
   // by invalidatePreview, a new scan, a reconnect and a disconnect. A preview
   // in flight at claim time carries its own number and mints NO id once the
@@ -610,6 +616,7 @@ function mockApi() {
       return delay(300).then(() => {
         fireBusy('');
         session = { transport: req.transport, mountPath: req.mountPath };
+        mockProof = null;
         // Any reconnect invalidates the preview gate and any issued id: the
         // backend binds both to the connection generation.
         mockGate = null;
@@ -643,6 +650,51 @@ function mockApi() {
         const entries = MOCK_TREE[path] || [];
         const truncated = typeof limit === 'number' && entries.length > limit;
         return { entries: truncated ? entries.slice(0, limit) : entries, truncated };
+      });
+    },
+    // Revision 4: one proof per installed connection, then one read per
+    // selection. Every failed proof clears the old record, as the Go binding
+    // does; a result whose connection moved while delayed is discarded.
+    proveReads: (dir) => {
+      mockProof = null;
+      if (!session) return Promise.reject(new Error(ERR_NO_SESSION));
+      const probeDir = String(dir || '');
+      if (probeDir.split('/').some((seg) => /^\s|\s$/.test(seg))) {
+        return Promise.reject(new Error(ERR_PADDED_PATH));
+      }
+      if (probeDir === '/data') {
+        return Promise.reject(new Error('path "/data" is the session root "/data"; give a path inside it'));
+      }
+      const sessionAtStart = session;
+      const gen = mockConnectGen;
+      return delay(200).then(() => {
+        if (session !== sessionAtStart || mockConnectGen !== gen) {
+          return Promise.reject(new Error(ERR_NO_PROOF));
+        }
+        mockProof = { gen, dir: probeDir };
+        return { probeDir, note: 'Safe reads proven.' };
+      });
+    },
+    readObject: (path) => {
+      if (!session || !mockProof || mockProof.gen !== mockConnectGen) {
+        return Promise.reject(new Error(ERR_NO_PROOF));
+      }
+      const proofAtStart = mockProof;
+      const objectPath = String(path || '');
+      const isDir = Object.prototype.hasOwnProperty.call(MOCK_TREE, objectPath);
+      const audited = objectPath.indexOf('/ediscovery/') >= 0;
+      return delay(120).then(() => {
+        if (mockProof !== proofAtStart || mockProof.gen !== mockConnectGen) {
+          return Promise.reject(new Error(ERR_NO_PROOF));
+        }
+        return {
+          path: objectPath,
+          kind: isDir ? 'dir' : 'file',
+          mode: isDir ? 0o770 : 0o660,
+          dacl: (isDir ? MOCK_DIR_ACES : MOCK_FILE_ACES).slice(),
+          sacl: audited ? (isDir ? MOCK_DIR_SACL : MOCK_FILE_SACL).slice() : [],
+          owner: { ...(isDir ? MOCK_DIR_OWNER : MOCK_FILE_OWNER) },
+        };
       });
     },
     // Build spec: the linear flow's probe-first capture. Mirrors build.go:
@@ -869,6 +921,7 @@ function mockApi() {
       mockPendingPreview = null;
       mockPreviewRev++;
       session = null;
+      mockProof = null;
       mockAddLog('disconnect: the session was closed');
       return delay(80).then(() => ({}));
     },

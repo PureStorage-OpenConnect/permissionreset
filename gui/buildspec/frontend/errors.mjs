@@ -22,6 +22,14 @@ const AUDIT_BYPASS_REMEDY =
 
 // entries are evaluated top to bottom; first match wins.
 const RULES = [
+  // browse.go errNoProof — the selected-object panel returns to its initial
+  // no-proof state instead of displaying bytes from an ended connection proof.
+  {
+    name: 'no-safe-read-proof',
+    test: /no safe-read proof for this connection/,
+    sentence: 'Choose a test folder to show permissions',
+    action: 'Choose a test folder, then Set Folder.',
+  },
   // build.go errProbeRequired — probe folder is mandatory in the linear flow.
   {
     name: 'probe-required',

@@ -671,7 +671,7 @@ globalThis.window = {};
 {
   const m = await import(%q + '?nostub');
   eq('isMock true without bindings', m.isMock, true);
-  const calls = ['capabilities','connect','exports','listDir','buildSpec','saveSpec','saclPlan','savePlan','chooseScratch','chooseSpec','startScan','cancelScan','lastScan','previewApply','invalidatePreview','startApply','lastApply','logs','disconnect'];
+  const calls = ['capabilities','connect','exports','listDir','proveReads','readObject','buildSpec','saveSpec','saclPlan','savePlan','chooseScratch','chooseSpec','startScan','cancelScan','lastScan','previewApply','invalidatePreview','startApply','lastApply','logs','disconnect'];
   for (const fn of calls) {
     ok('api.' + fn + ' exists', typeof m.api[fn] === 'function');
     let msg = 'NO-REJECT';

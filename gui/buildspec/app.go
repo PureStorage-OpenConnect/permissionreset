@@ -16,6 +16,7 @@ import (
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/cmdflags"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/platform"
@@ -46,6 +47,11 @@ type sess interface {
 	Transport() session.Transport
 	ListDir(string, int) ([]session.Entry, bool, error)
 	Exports(context.Context) ([]string, bool, error)
+	// ProveReads and ReadObject are the revision-4 object browser's proof and
+	// subsequent single-object read. App binds the proof to the connection;
+	// neither method offers an unproven-read option.
+	ProveReads(string) (auditproof.Proof, error)
+	ReadObject(string) (speccapture.ObjectView, error)
 	// Capture is the read BuildSpec (build.go) runs its exemplar pair
 	// through -- always with ProbeDir set and WithDACL/AcceptUnprovenRead
 	// forced off. The old App.Capture/App.Verify bindings that forwarded
@@ -119,6 +125,11 @@ type App struct {
 	ctx  context.Context
 	rt   runtimeSeam
 	sess sess
+
+	// proofMu guards the successful browse proof. Its record is valid only
+	// while the session pointer and connection generation still match it.
+	proofMu sync.Mutex
+	proof   *proofRecord
 
 	// Connection identity from the last Connect, kept because a Scan builds its
 	// own transport from Server/Export/Auth rather than borrowing the session's.
@@ -284,6 +295,7 @@ func (a *App) tick() {
 	detach := a.connGen.Load() == gen && a.sess == s && a.scanPhase == scanIdle
 	if detach {
 		a.connGen.Add(1)
+		a.dropProof()
 		a.sess = nil
 		// The connection is gone: the apply handshake that was bound to it dies
 		// with it (a preview id must never survive a reconnect -- design
@@ -315,6 +327,7 @@ var shutdownWriterGrace = 30 * time.Second
 
 func (a *App) shutdown(ctx context.Context) {
 	a.connGen.Add(1)
+	a.dropProof()
 	// Interrupt AND drain a running scan first, without holding a.mu: a scan
 	// still walking must finish its report before the App goes away, and the
 	// scan's completion path must never queue behind a lock shutdown holds.
@@ -664,6 +677,7 @@ func (a *App) swapConnectionLocked() (claim uint64, old sess, replaced *captured
 		return 0, nil, nil, true
 	}
 	claim = a.connGen.Add(1)
+	a.dropProof()
 	a.bumpInputRevisionLocked()
 	a.applyGate = nil
 	a.applyPreview = nil
@@ -706,6 +720,7 @@ func (a *App) handleSessionErr(origin sess, err error) error {
 			a.scanMu.Lock()
 			lostGen = a.connGen.Load() // the generation THIS session belonged to
 			a.connGen.Add(1)
+			a.dropProof()
 			a.bumpInputRevisionLocked()
 			a.applyGate = nil
 			a.applyPreview = nil
@@ -1094,6 +1109,7 @@ func (a *App) Disconnect() error {
 	if applyBusy {
 		return errApplyRunning
 	}
+	a.dropProof()
 	// Stop the scan/preview that owned the slot at the swap (off-lock, so its
 	// report can drain), then close the detached session.
 	scanErr := a.stopCapturedScan(replaced)

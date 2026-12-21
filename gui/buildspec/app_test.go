@@ -16,6 +16,7 @@ import (
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/platform"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
@@ -128,23 +129,31 @@ func (f *fakeRuntime) OpenFileDialog(ctx context.Context, options wailsruntime.O
 	return f.filePath, f.fileErr
 }
 
-// fakeSess is a sess for tests. Capture is the only read the App makes: the
-// legacy App.Capture/App.Verify bindings were removed with the single-screen
-// UI (build.go's BuildSpec is the only capture path).
+// fakeSess is a sess for tests. BuildSpec reads only through Capture; the
+// revision-4 object browser proves once through ProveReads, then reads one
+// object through ReadObject.
 type fakeSess struct {
-	root       string
-	transport  session.Transport
-	entries    []session.Entry
-	truncated  bool
-	listErr    error
-	captureRes *speccapture.Result
-	captureErr error
-	gotOpts    speccapture.Options
-	gotDir     string // exemplar args last passed to Capture
-	gotFile    string
-	expired    bool
-	closeCalls atomic.Int32  // counted atomically: Close can land from any goroutine
-	listGate   chan struct{} // when non-nil, ListDir blocks until it is closed
+	root        string
+	transport   session.Transport
+	entries     []session.Entry
+	truncated   bool
+	listErr     error
+	captureRes  *speccapture.Result
+	captureErr  error
+	gotOpts     speccapture.Options
+	gotDir      string // exemplar args last passed to Capture
+	gotFile     string
+	proveErr    error
+	readView    speccapture.ObjectView
+	readErr     error
+	gotProbeDir string
+	expired     bool
+	proves      atomic.Int32
+	reads       atomic.Int32
+	closeCalls  atomic.Int32  // counted atomically: Close can land from any goroutine
+	listGate    chan struct{} // when non-nil, ListDir blocks until it is closed
+	readStarted chan struct{} // when non-nil, closed as ReadObject parks
+	readGate    chan struct{} // when non-nil, ReadObject blocks until it is closed
 }
 
 func (f *fakeSess) wasClosed() bool { return f.closeCalls.Load() > 0 }
@@ -162,6 +171,21 @@ func (f *fakeSess) Capture(dir, file string, opts speccapture.Options) (*speccap
 	f.gotOpts = opts
 	f.gotDir, f.gotFile = dir, file
 	return f.captureRes, f.captureErr
+}
+func (f *fakeSess) ProveReads(dir string) (auditproof.Proof, error) {
+	f.proves.Add(1)
+	f.gotProbeDir = dir
+	return auditproof.Proof{}, f.proveErr
+}
+func (f *fakeSess) ReadObject(p string) (speccapture.ObjectView, error) {
+	f.reads.Add(1)
+	if f.readStarted != nil {
+		close(f.readStarted)
+	}
+	if f.readGate != nil {
+		<-f.readGate
+	}
+	return f.readView, f.readErr
 }
 func (f *fakeSess) Expired() bool { return f.expired }
 func (f *fakeSess) Close() error  { f.closeCalls.Add(1); return nil }
