@@ -286,7 +286,7 @@ func TestRedialChangedImplementationMetadataStillRecovers(t *testing.T) {
 	epoch := cl.ProofEpoch()
 	srv.mu.Lock()
 	srv.implID = &xdr.Nfs_impl_id4{
-		Nii_domain: []byte("upgraded.purestorage.com"),
+		Nii_domain: []byte("upgraded.example.test"),
 		Nii_name:   []byte("Purity//FB firmware upgrade"),
 		Nii_date:   xdr.Nfstime4{Seconds: 1_700_000_000},
 	}
