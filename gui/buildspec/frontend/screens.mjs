@@ -53,7 +53,7 @@ function fmtInt(n) {
 // kept there.
 function icon(name) {
   return (
-    '<svg class="icon" width="15" height="15" aria-hidden="true" focusable="false">' +
+    '<svg class="icon" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
     '<use href="#' + esc(name) + '"></use></svg>'
   );
 }
@@ -264,7 +264,7 @@ export function renderStepBar(flowState, busy) {
     const st = status[step.key] ? status[step.key].status : 'locked';
     const aria = st === 'current' ? ' aria-current="step"' : '';
     const spinner = step.key === 'connect' && connectBusy
-      ? ' <svg class="icon steps__spinner" width="15" height="15" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg><span class="visually-hidden">Connecting</span>'
+      ? ' <svg class="icon steps__spinner" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg><span class="visually-hidden">Connecting</span>'
       : '';
     const mark = st === 'done' ? ' ' + icon('i-check') : '';
     const lockedWord = st === 'locked' ? '<span class="steps__locked">locked</span>' : '';
@@ -1181,7 +1181,8 @@ function treeRows(v, path, browse) {
         ? '<button type="button" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + escAttr(e.path) + '">Set Folder</button>'
         : '';
       const kids = expanded
-        ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) + treeRows(v, e.path, browse) +
+        ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) +
+          '<ul class="browlist browlist--tree">' + treeRows(v, e.path, browse) + '</ul>' +
           (child.truncated ? TREE_TRUNCATED_HINT : '') + '</div>'
         : '';
       return '<li class="browerow browerow--tree"><div class="browerow__line">' + twist + nameBtn + setFolder + '</div>' + kids + '</li>';

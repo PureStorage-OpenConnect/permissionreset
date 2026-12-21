@@ -370,6 +370,7 @@ body { overflow-x: hidden; }
    nesting; the twist button opens/collapses one folder at a time. */
 .browerow--tree .browerow__line { display: flex; align-items: center; gap: 2px; }
 .browerow__kids { margin-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.browerow__kids > .browlist { margin: 0; }
 .browerow__twist {
   border: 0; background: none; cursor: pointer; color: var(--ep-text-soft);
   font-size: 12px; line-height: 1; padding: 2px 4px; width: 20px; text-align: center;
