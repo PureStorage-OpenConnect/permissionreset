@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
@@ -401,6 +402,44 @@ func (s *Session) Capture(dir, file string, opts speccapture.Options) (*speccapt
 		return nil, classifyLost(err)
 	}
 	return res, nil
+}
+
+// ProveReads proves the audit bypass with a disposable probe under probeDir,
+// which must be strictly inside s.Root(). A successful proof permits later
+// ReadObject calls on this live connection.
+func (s *Session) ProveReads(probeDir string) (auditproof.Proof, error) {
+	unlock, err := s.enter()
+	defer unlock()
+	if err != nil {
+		return auditproof.Proof{}, err
+	}
+	if err := s.checkPath(probeDir, false); err != nil {
+		return auditproof.Proof{}, err
+	}
+	proof, err := speccapture.ProveReads(s.backend, probeDir)
+	if err != nil {
+		return auditproof.Proof{}, classifyLost(err)
+	}
+	return proof, nil
+}
+
+// ReadObject reads one object's attributes, ACL and owner ids. p may name the
+// session root or a path inside it. The caller must hold a successful proof
+// from ProveReads; symbolic links are refused and no object is written.
+func (s *Session) ReadObject(p string) (speccapture.ObjectView, error) {
+	unlock, err := s.enter()
+	defer unlock()
+	if err != nil {
+		return speccapture.ObjectView{}, err
+	}
+	if err := s.checkPath(p, true); err != nil {
+		return speccapture.ObjectView{}, err
+	}
+	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: p})
+	if err != nil {
+		return speccapture.ObjectView{}, classifyLost(err)
+	}
+	return view, nil
 }
 
 // Verify captures dir and file, then replays the resulting ACLs through

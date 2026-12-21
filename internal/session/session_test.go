@@ -29,6 +29,7 @@ type fakeBackend struct {
 
 	closeCalls int32
 	lastLimit  int
+	calls      []string
 
 	mu       sync.Mutex
 	inFlight int32
@@ -54,11 +55,29 @@ func (f *fakeBackend) Stat(ref transport.Ref) (transport.Attr, error) {
 }
 
 func (f *fakeBackend) GetACL(ref transport.Ref) ([]byte, error) {
+	f.calls = append(f.calls, "GetACL:"+ref.Path)
 	b, ok := f.acls[ref.Path]
 	if !ok {
 		return nil, fmt.Errorf("no ACL for %q", ref.Path)
 	}
 	return b, nil
+}
+
+func (f *fakeBackend) ProbeTarget(dir transport.Ref) (transport.Ref, bool, func() error, error) {
+	f.calls = append(f.calls, "Create:"+dir.Path)
+	target := transport.Ref{Path: dir.Path + "/.probe"}
+	f.acls[target.Path] = mustEncodeACL([]string{"A::OWNER@:r"})
+	return target, false, func() error {
+		f.calls = append(f.calls, "Remove:"+target.Path)
+		delete(f.acls, target.Path)
+		return nil
+	}, nil
+}
+
+func (f *fakeBackend) SetACL(ref transport.Ref, acl []byte) error {
+	f.calls = append(f.calls, "SetACL:"+ref.Path)
+	f.acls[ref.Path] = acl
+	return nil
 }
 
 func (f *fakeBackend) ReadDirLimited(ref transport.Ref, limit int) ([]transport.Dirent, bool, error) {
@@ -265,6 +284,69 @@ func TestCaptureOutsideRootRejected(t *testing.T) {
 	s := connectFake(t, b, "/vol", Kernel, 0, nil)
 	if _, err := s.Capture("/other/dir", "/vol/file.txt", speccapture.Options{AcceptUnprovenRead: true}); err == nil {
 		t.Fatal("expected rejection")
+	}
+}
+
+func TestSessionProveReadsRefusesRoot(t *testing.T) {
+	b := newFakeSessionBackend("/vol")
+	s := connectFake(t, b, "/vol", Kernel, 0, nil)
+	if _, err := s.ProveReads(s.Root()); err == nil {
+		t.Fatal("expected session root to be rejected")
+	}
+	for _, call := range b.calls {
+		if strings.HasPrefix(call, "Create:") {
+			t.Fatalf("probe created for the session root; calls = %v", b.calls)
+		}
+	}
+}
+
+func TestSessionProveReadsOutsideRoot(t *testing.T) {
+	b := newFakeSessionBackend("/vol")
+	s := connectFake(t, b, "/vol", Kernel, 0, nil)
+	if _, err := s.ProveReads("/elsewhere"); err == nil {
+		t.Fatal("expected path outside the session root to be rejected")
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("backend calls = %v, want none", b.calls)
+	}
+}
+
+func TestSessionReadObjectOutsideRoot(t *testing.T) {
+	b := newFakeSessionBackend("/vol")
+	s := connectFake(t, b, "/vol", Kernel, 0, nil)
+	if _, err := s.ReadObject("/elsewhere"); err == nil {
+		t.Fatal("expected path outside the session root to be rejected")
+	}
+	for _, call := range b.calls {
+		if strings.HasPrefix(call, "GetACL:") {
+			t.Fatalf("ACL read for a path outside the session root; calls = %v", b.calls)
+		}
+	}
+}
+
+func TestSessionReadObjectRefreshesIdle(t *testing.T) {
+	b := newFakeSessionBackend("/vol")
+	cur := time.Unix(0, 0)
+	clock := func() time.Time { return cur }
+	s := connectFake(t, b, "/vol", Kernel, 10*time.Second, clock)
+	cur = cur.Add(8 * time.Second)
+	if _, err := s.ReadObject("/vol/file.txt"); err != nil {
+		t.Fatalf("ReadObject: %v", err)
+	}
+	cur = cur.Add(4 * time.Second)
+	if s.Expired() {
+		t.Fatal("expected a recent ReadObject to keep the session active")
+	}
+}
+
+func TestSessionReadObjectAfterClose(t *testing.T) {
+	b := newFakeSessionBackend("/vol")
+	s := connectFake(t, b, "/vol", Kernel, 0, nil)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := s.ReadObject("/vol/file.txt"); !errors.Is(err, ErrExpired) {
+		t.Fatalf("ReadObject err = %v, want ErrExpired", err)
 	}
 }
 
