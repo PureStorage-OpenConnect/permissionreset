@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 )
 
@@ -64,7 +65,10 @@ func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
 	if req.ProbeDir == "" {
 		return BuildResult{}, errProbeRequired
 	}
-	s := a.session()
+	a.mu.Lock()
+	s := a.sess
+	gen := a.connGen.Load()
+	a.mu.Unlock()
 	if s == nil {
 		return BuildResult{}, errNoSession
 	}
@@ -77,6 +81,9 @@ func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
 		AcceptUnprovenRead: false,
 	})
 	if err != nil {
+		if errors.Is(err, auditproof.ErrAuditPrivilege) || errors.Is(err, auditproof.ErrAuditNotRetained) {
+			a.dropProofForSession(gen, s)
+		}
 		return BuildResult{}, a.handleSessionErr(s, err)
 	}
 	out := BuildResult{CaptureResult: toCaptureResult(res)}

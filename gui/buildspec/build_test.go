@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 )
@@ -307,6 +309,33 @@ func TestBuildSpecRefusesAuditExemplar(t *testing.T) {
 	}
 	if res.Yaml == "" || !res.HasSacl {
 		t.Errorf("spec must still come back: yaml=%q hasSacl=%v", res.Yaml, res.HasSacl)
+	}
+}
+
+func TestBuildSpecFailedCaptureProofEndsBrowseProof(t *testing.T) {
+	for _, proofErr := range []error{auditproof.ErrAuditPrivilege, auditproof.ErrAuditNotRetained} {
+		t.Run(proofErr.Error(), func(t *testing.T) {
+			fake := &fakeSess{root: "/export", captureErr: proofErr}
+			a := browseTestApp(t, fake)
+			proveForTest(t, a, "/export/p")
+
+			_, err := a.BuildSpec(BuildRequest{Folder: "/export/d", File: "/export/f", ProbeDir: "/export/p"})
+			if !errors.Is(err, proofErr) {
+				t.Fatalf("BuildSpec error = %v, want %v", err, proofErr)
+			}
+			if fake.gotOpts.ProbeDir != "/export/p" || fake.gotOpts.WithDACL || fake.gotOpts.AcceptUnprovenRead {
+				t.Fatalf("BuildSpec options = %+v, want probe with both unsafe options off", fake.gotOpts)
+			}
+			if proof := proofForTest(a); proof != nil {
+				t.Fatalf("browse proof survived failed capture proof: %+v", proof)
+			}
+			if _, err := a.ReadObject("/export/p/f"); !errors.Is(err, errNoProof) {
+				t.Fatalf("ReadObject error = %v, want errNoProof", err)
+			}
+			if got := fake.reads.Load(); got != 0 {
+				t.Fatalf("fake ACL reads = %d, want 0", got)
+			}
+		})
 	}
 }
 

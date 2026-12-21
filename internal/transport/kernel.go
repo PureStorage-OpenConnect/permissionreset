@@ -202,10 +202,9 @@ func (k *Kernel) Chown(r Ref, uid, gid int) error { return syscall.Lchown(r.Path
 // ProbeTarget creates a temporary file under the given directory and returns it
 // for the caller to apply the spec to, with a cleanup that removes it.
 //
-// The removal is the cleanup's job and its error is discarded there, matching
-// the deferred os.Remove this replaced. Returning an unlink failure as the
-// probe's verdict would report "cannot write here" on a delete-restricted export
-// where writing in fact succeeded.
+// The removal is the cleanup's job. It reports a removal failure with the
+// leftover path so auditproof fails the proof instead of silently leaving a
+// probe behind. An already-absent probe is successfully cleaned up.
 func (k *Kernel) ProbeTarget(r Ref) (Ref, bool, func() error, error) {
 	f, err := os.CreateTemp(r.Path, ".permissionreset-probe-")
 	if err != nil {
@@ -218,7 +217,9 @@ func (k *Kernel) ProbeTarget(r Ref) (Ref, bool, func() error, error) {
 	// isDir false: this is a regular file, so the caller applies the spec's file
 	// rules to it. The userspace transport returns a directory and says so.
 	return Ref{Path: name}, false, func() error {
-		os.Remove(name)
+		if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove probe file %s: %w", name, err)
+		}
 		return nil
 	}, nil
 }

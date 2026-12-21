@@ -78,6 +78,10 @@ var ErrSessionLost = errors.New("session: connection to the server was lost")
 // already closed, before this call was made.
 var ErrExpired = errors.New("session: expired after idle timeout")
 
+// Kernel paths cannot pin the object a path-based ACL read later opens, so the
+// safe object browser is available only through the userspace transport.
+var errBrowseNeedsUserspace = errors.New("browse reads need the userspace transport")
+
 // backend is the narrow surface Session needs from either transport. It
 // embeds speccapture.Reader so Session.Capture can pass it straight through.
 type backend interface {
@@ -349,7 +353,13 @@ func classifyLost(err error) error {
 		errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, context.DeadlineExceeded) {
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, nfs41.ErrConnClosed) {
+		return fmt.Errorf("%w: %v", ErrSessionLost, err)
+	}
+	var statusErr *nfs41.StatusError
+	if errors.As(err, &statusErr) &&
+		(statusErr.Status == nfs41.NFS4ERR_DEADSESSION || statusErr.Status == nfs41.NFS4ERR_BADSESSION) {
 		return fmt.Errorf("%w: %v", ErrSessionLost, err)
 	}
 	var netErr *net.OpError
@@ -465,37 +475,51 @@ func (s *Session) Capture(dir, file string, opts speccapture.Options) (*speccapt
 // ProveReads proves the audit bypass with a disposable probe under probeDir,
 // which must be strictly inside s.Root(). A successful proof permits later
 // ReadObject calls on this live connection.
-func (s *Session) ProveReads(probeDir string) (auditproof.Proof, error) {
+func (s *Session) ProveReads(probeDir string) (auditproof.Proof, speccapture.ProofDomain, error) {
 	unlock, err := s.enter()
 	defer unlock()
 	if err != nil {
-		return auditproof.Proof{}, err
+		return auditproof.Proof{}, speccapture.ProofDomain{}, err
+	}
+	if s.transport == Kernel {
+		return auditproof.Proof{}, speccapture.ProofDomain{}, errBrowseNeedsUserspace
 	}
 	clean, err := s.browsePath(probeDir, true)
 	if err != nil {
-		return auditproof.Proof{}, err
+		return auditproof.Proof{}, speccapture.ProofDomain{}, err
 	}
-	proof, err := speccapture.ProveReads(s.backend, clean)
+	proof, domain, err := speccapture.ProveReads(s.backend, clean)
 	if err != nil {
-		return auditproof.Proof{}, classifyLost(err)
+		return auditproof.Proof{}, speccapture.ProofDomain{}, classifyLost(err)
 	}
-	return proof, nil
+	return proof, domain, nil
 }
 
 // ReadObject reads one object's attributes, ACL and owner ids. p may name the
 // session root or a path inside it. The caller must hold a successful proof
-// from ProveReads; symbolic links are refused and no object is written.
-func (s *Session) ReadObject(p string) (speccapture.ObjectView, error) {
+// from ProveReads in domain; symbolic links are refused and no object is written.
+func (s *Session) ReadObject(p string, domain speccapture.ProofDomain, admit func() error) (speccapture.ObjectView, error) {
 	unlock, err := s.enter()
 	defer unlock()
 	if err != nil {
 		return speccapture.ObjectView{}, err
+	}
+	if s.transport == Kernel {
+		return speccapture.ObjectView{}, errBrowseNeedsUserspace
 	}
 	clean, err := s.browsePath(p, false)
 	if err != nil {
 		return speccapture.ObjectView{}, err
 	}
-	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean})
+	// The session lock may have queued this call behind earlier traffic. Re-vet
+	// the caller's proof now, while that lock is still held and immediately
+	// before the first backend operation, so revocation cannot slip in here.
+	if admit != nil {
+		if err := admit(); err != nil {
+			return speccapture.ObjectView{}, err
+		}
+	}
+	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean}, domain)
 	if err != nil {
 		return speccapture.ObjectView{}, classifyLost(err)
 	}

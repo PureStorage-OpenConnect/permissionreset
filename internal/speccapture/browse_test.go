@@ -29,7 +29,7 @@ func newReadObjectReader(t *testing.T) (*readObjectReader, transport.Ref, transp
 
 func TestProveReadsNeedsProbeDir(t *testing.T) {
 	p, _, _ := newProber(t)
-	_, err := speccapture.ProveReads(p, "")
+	_, _, err := speccapture.ProveReads(p, "")
 	if !errors.Is(err, speccapture.ErrUnprovenRead) {
 		t.Fatalf("err = %v, want ErrUnprovenRead", err)
 	}
@@ -41,7 +41,7 @@ func TestProveReadsNeedsProbeDir(t *testing.T) {
 func TestProveReadsRefusesMissingDir(t *testing.T) {
 	p, _, _ := newProber(t)
 	p.statErr["/vol/scratch"] = fs.ErrNotExist
-	_, err := speccapture.ProveReads(p, "/vol/scratch")
+	_, _, err := speccapture.ProveReads(p, "/vol/scratch")
 	if !errors.Is(err, speccapture.ErrDirMissing) {
 		t.Fatalf("err = %v, want ErrDirMissing", err)
 	}
@@ -54,12 +54,15 @@ func TestProveReadsRefusesMissingDir(t *testing.T) {
 
 func TestProveReadsRunsProof(t *testing.T) {
 	p, _, _ := newProber(t)
-	proof, err := speccapture.ProveReads(p, "/vol/scratch")
+	proof, domain, err := speccapture.ProveReads(p, "/vol/scratch")
 	if err != nil {
 		t.Fatalf("err = %v; calls = %v", err, p.calls)
 	}
 	if proof.Probe != "/vol/scratch/.probe" {
 		t.Errorf("proof.Probe = %q, want /vol/scratch/.probe", proof.Probe)
+	}
+	if domain.FSID != 41 {
+		t.Errorf("proof domain FSID = %d, want 41", domain.FSID)
 	}
 	want := []string{
 		"ProbeTarget:/vol/scratch",
@@ -73,10 +76,62 @@ func TestProveReadsRunsProof(t *testing.T) {
 	}
 }
 
+func TestProveReadsRefusesZeroFilesystem(t *testing.T) {
+	p, _, _ := newProber(t)
+	p.attrs["/vol/scratch"] = transport.Attr{Kind: transport.KindDirectory, IsDir: true}
+	_, _, err := speccapture.ProveReads(p, "/vol/scratch")
+	if err == nil {
+		t.Fatal("ProveReads error = nil, want unknown probe filesystem refusal")
+	}
+	for _, call := range p.calls {
+		if strings.HasPrefix(call, "ProbeTarget:") {
+			t.Fatalf("probe Create ran with an unknown filesystem: calls = %v", p.calls)
+		}
+	}
+}
+
+func TestReadObjectProofDomain(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		objectFSID uint64
+		wantErr    bool
+	}{
+		{name: "same filesystem", objectFSID: 41},
+		{name: "different filesystem", objectFSID: 42, wantErr: true},
+		{name: "unknown object filesystem", objectFSID: 0, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, file := newReadObjectReader(t)
+			attr := p.attrs[file.Path]
+			attr.FSID = tc.objectFSID
+			p.attrs[file.Path] = attr
+			_, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41})
+			if tc.wantErr && !errors.Is(err, speccapture.ErrDifferentFilesystem) {
+				t.Fatalf("ReadObject error = %v, want ErrDifferentFilesystem", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("ReadObject same-filesystem error = %v", err)
+			}
+			aclReads := 0
+			for _, call := range p.calls {
+				if strings.HasPrefix(call, "GetACL:") {
+					aclReads++
+				}
+			}
+			if tc.wantErr && aclReads != 0 {
+				t.Fatalf("GetACL calls = %d, want 0; calls = %v", aclReads, p.calls)
+			}
+			if !tc.wantErr && aclReads == 0 {
+				t.Fatal("same-filesystem read made no GetACL call")
+			}
+		})
+	}
+}
+
 func TestReadObjectRefusesSymlink(t *testing.T) {
 	p, _, file := newReadObjectReader(t)
 	p.attrs[file.Path] = transport.Attr{Kind: transport.KindSymlink, IsSymlink: true}
-	_, err := speccapture.ReadObject(p, file)
+	_, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41})
 	if !errors.Is(err, speccapture.ErrSymlinkObject) {
 		t.Fatalf("err = %v, want ErrSymlinkObject", err)
 	}
@@ -94,7 +149,7 @@ func TestReadObjectSplitsAuditLines(t *testing.T) {
 		"A:g:GROUP@:rncy",
 		"U:SF:EVERYONE@:rwadxTNcCoy",
 	})
-	view, err := speccapture.ReadObject(p, file)
+	view, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +160,7 @@ func TestReadObjectSplitsAuditLines(t *testing.T) {
 
 func TestReadObjectOwnerAfterACL(t *testing.T) {
 	p, _, file := newReadObjectReader(t)
-	if _, err := speccapture.ReadObject(p, file); err != nil {
+	if _, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -125,7 +180,7 @@ func TestReadObjectOwnerDroppedOnChange(t *testing.T) {
 	p.secondACL = map[string][]byte{
 		file.Path: mustEncode(t, append(goldenFileACEs, "A::EVERYONE@:r")),
 	}
-	view, err := speccapture.ReadObject(p, file)
+	view, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +201,7 @@ func TestReadObjectOwnerDroppedOnChange(t *testing.T) {
 
 func TestReadObjectNoWrites(t *testing.T) {
 	p, _, file := newReadObjectReader(t)
-	if _, err := speccapture.ReadObject(p, file); err != nil {
+	if _, err := speccapture.ReadObject(p, file, speccapture.ProofDomain{FSID: 41}); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range p.calls {

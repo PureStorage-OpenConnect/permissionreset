@@ -2,20 +2,31 @@ package main
 
 import (
 	"errors"
+	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
+const proofMaxAge = 15 * time.Minute
+
 // proofRecord records a successful audit-bypass proof for one installed
-// session. The proof covers objects under that session's root; probeDir is the
-// operator-chosen folder the proof ran in, not a restriction on read paths.
+// session. The proof covers objects on domain under that session's root;
+// probeDir is the operator-chosen folder the proof ran in, not a read-path
+// restriction.
 type proofRecord struct {
 	gen      uint64
 	s        sess
 	probeDir string
+	domain   speccapture.ProofDomain
+	provedAt time.Time
 }
 
 var errNoProof = errors.New("no safe-read proof for this connection: choose a test folder")
+
+// proveClaimedHook runs between a ProveReads claim and its session call. Nil in
+// production; tests use it to complete a connection replacement in that window.
+var proveClaimedHook func()
 
 // ProofResult reports the test folder whose proof now authorizes browse reads.
 type ProofResult struct {
@@ -42,36 +53,48 @@ func (a *App) dropProof() {
 	a.proofMu.Unlock()
 }
 
+// proofExpired applies the proof's absolute age limit. Neither reads nor
+// listings update provedAt, so activity cannot extend the proof's authority.
+func (a *App) proofExpired(proof *proofRecord) bool {
+	return a.now().Sub(proof.provedAt) >= proofMaxAge
+}
+
 // ProveReads proves the audit bypass in probeDir and replaces the browse proof
 // only after the session call passes. Starting any proof, including one for a
 // padded path, immediately removes the previous record and supersedes every
 // older probe. The returned proof is discarded: only its binding to this proof
 // epoch, session and generation is retained.
 func (a *App) ProveReads(probeDir string) (ProofResult, error) {
-	a.proofMu.Lock()
-	a.proofSeq++
-	ticket := a.proofSeq
-	a.proof = nil
-	a.proofMu.Unlock()
-
-	if probeDir != "" && hasPaddedPathSegment(probeDir) {
-		return ProofResult{}, errors.New(paddedPathMessage)
-	}
-
+	// Claim the epoch, bind the connection snapshot and end the old proof in one
+	// critical section. A Connect can replace the session only before or after
+	// this snapshot, never between the ticket and the session the probe will use.
 	a.mu.Lock()
 	gen := a.connGen.Load()
 	s := a.sess
 	a.scanMu.Lock()
 	closing := a.closing
 	a.scanMu.Unlock()
+	a.proofMu.Lock()
+	a.proofSeq++
+	ticket := a.proofSeq
+	a.proof = nil
+	a.proofMu.Unlock()
 	a.mu.Unlock()
+	if proveClaimedHook != nil {
+		proveClaimedHook()
+	}
+
+	if probeDir != "" && hasPaddedPathSegment(probeDir) {
+		return ProofResult{}, errors.New(paddedPathMessage)
+	}
 	if closing {
 		return ProofResult{}, errAppClosing
 	}
 	if s == nil {
 		return ProofResult{}, errNoSession
 	}
-	if _, err := s.ProveReads(probeDir); err != nil {
+	_, domain, err := s.ProveReads(probeDir)
+	if err != nil {
 		a.dropProofForTicket(ticket, gen, s)
 		return ProofResult{}, a.handleSessionErr(s, err)
 	}
@@ -86,7 +109,7 @@ func (a *App) ProveReads(probeDir string) (ProofResult, error) {
 	if current {
 		a.proofMu.Lock()
 		if a.proofSeq == ticket {
-			a.proof = &proofRecord{gen: gen, s: s, probeDir: probeDir}
+			a.proof = &proofRecord{gen: gen, s: s, probeDir: probeDir, domain: domain, provedAt: a.now()}
 		} else {
 			current = false
 		}
@@ -115,6 +138,20 @@ func (a *App) dropProofForTicket(ticket, gen uint64, s sess) {
 	a.proofMu.Unlock()
 }
 
+// dropProofForSession clears a proof only while the connection that failed
+// still owns the app. A delayed capture failure cannot erase a replacement
+// connection's proof.
+func (a *App) dropProofForSession(gen uint64, s sess) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.connGen.Load() != gen || a.sess != s {
+		return
+	}
+	a.proofMu.Lock()
+	a.proof = nil
+	a.proofMu.Unlock()
+}
+
 // ReadObject reads one object only under the record validated immediately
 // before the session call. The same record, session and generation are checked
 // again before any bytes are returned: a successful old-session read that
@@ -128,14 +165,32 @@ func (a *App) ReadObject(path string) (ObjectResult, error) {
 	a.scanMu.Unlock()
 	a.proofMu.Lock()
 	proof := a.proof
-	valid := !closing && s != nil && proof != nil && proof.gen == gen && proof.s == s
+	expired := proof != nil && a.proofExpired(proof)
+	if expired {
+		a.proof = nil
+	}
+	valid := !closing && !expired && s != nil && proof != nil && proof.gen == gen && proof.s == s
 	a.proofMu.Unlock()
 	a.mu.Unlock()
 	if !valid {
 		return ObjectResult{}, errNoProof
 	}
 
-	view, err := s.ReadObject(path)
+	view, err := s.ReadObject(path, proof.domain, func() error {
+		// Session dispatch holds only the session lock. Re-vet the exact record
+		// under proofMu alone: taking a.mu or scanMu here would invert the app's
+		// established lock order and could deadlock a connection change.
+		a.proofMu.Lock()
+		defer a.proofMu.Unlock()
+		if a.proof != proof || a.connGen.Load() != proof.gen {
+			return errNoProof
+		}
+		if a.proofExpired(proof) {
+			a.proof = nil
+			return errNoProof
+		}
+		return nil
+	})
 	if err != nil {
 		// Preserve session-loss handling even when a replacement proof has
 		// invalidated the returned bytes: the losing session must still detach
@@ -148,7 +203,11 @@ func (a *App) ReadObject(path string) (ObjectResult, error) {
 	closing = a.closing
 	a.scanMu.Unlock()
 	a.proofMu.Lock()
-	valid = !closing && a.proof == proof && a.sess == proof.s && a.connGen.Load() == proof.gen
+	expired = a.proofExpired(proof)
+	valid = !closing && !expired && a.proof == proof && a.sess == proof.s && a.connGen.Load() == proof.gen
+	if expired && a.proof == proof {
+		a.proof = nil
+	}
 	a.proofMu.Unlock()
 	a.mu.Unlock()
 	if !valid {

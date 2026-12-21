@@ -76,8 +76,8 @@ func simpleReader(dirACEs, fileACEs []string, t *testing.T) (*fakeReader, transp
 	file := mkRef("/vol/file.txt")
 	return &fakeReader{
 		attrs: map[string]transport.Attr{
-			"/vol/dir":      {Kind: transport.KindDirectory, IsDir: true},
-			"/vol/file.txt": {Kind: transport.KindRegular},
+			"/vol/dir":      {Kind: transport.KindDirectory, IsDir: true, FSID: 41},
+			"/vol/file.txt": {Kind: transport.KindRegular, FSID: 41},
 		},
 		acls: map[string][]byte{
 			"/vol/dir":      mustEncode(t, dirACEs),

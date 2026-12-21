@@ -9,21 +9,49 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
-// ProveReads proves the audit bypass with a disposable probe under probeDir.
-// An empty probeDir returns ErrUnprovenRead, and a Reader that cannot probe is
-// refused; no live object's ACL is read by the proof.
-func ProveReads(r Reader, probeDir string) (auditproof.Proof, error) {
+// ProofDomain identifies the filesystem covered by a successful browse proof.
+// FSID zero is unknown and never authorizes a read.
+type ProofDomain struct {
+	FSID uint64
+}
+
+// ProveReads proves the audit bypass with a disposable probe under probeDir and
+// returns the probe folder's filesystem domain. An empty probeDir returns
+// ErrUnprovenRead, and a Reader that cannot probe is refused; no live object's
+// ACL is read by the proof. An unavailable filesystem id fails before a probe is
+// created because no later object could be checked against that domain.
+func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error) {
+	if probeDir == "" {
+		return auditproof.Proof{}, ProofDomain{}, ErrUnprovenRead
+	}
+	attr, err := r.Stat(transport.Ref{Path: probeDir})
+	if err != nil {
+		if isNotExist(err) {
+			return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q %w", probeDir, ErrDirMissing)
+		}
+		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q: %w", probeDir, err)
+	}
+	if attr.IsSymlink {
+		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q %w (it is a symlink, which is never followed)", probeDir, ErrNotDir)
+	}
+	if !attr.IsDir {
+		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q %w", probeDir, ErrNotDir)
+	}
+	if attr.FSID == 0 {
+		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q: filesystem id is unavailable", probeDir)
+	}
+
 	var proof auditproof.Proof
-	_, _, err := proveReadSafe(r, Options{
+	_, _, err = proveReadSafe(r, Options{
 		ProbeDir: probeDir,
 		OnProof: func(p auditproof.Proof) {
 			proof = p
 		},
 	})
 	if err != nil {
-		return auditproof.Proof{}, err
+		return auditproof.Proof{}, ProofDomain{}, err
 	}
-	return proof, nil
+	return proof, ProofDomain{FSID: attr.FSID}, nil
 }
 
 // ObjectView is one object's permission data for display.
@@ -39,18 +67,25 @@ type ObjectView struct {
 // ErrSymlinkObject reports an attempt to read through a symbolic link.
 var ErrSymlinkObject = errors.New("is a symlink, which is never read")
 
+// ErrDifferentFilesystem reports an object outside the successful proof's
+// filesystem domain, including an object whose filesystem id is unavailable.
+var ErrDifferentFilesystem = errors.New("object is outside the proof's filesystem or has an unknown filesystem id")
+
 // ReadObject reads one object's attributes, ACL and owner ids. The caller must
 // hold a successful audit-bypass proof before calling it. It follows no
 // symbolic link and never writes: it sets no ACL and creates or removes no
 // object. If the ACL changes during the post-owner re-read, only the owner ids
 // become unavailable; the formatted ACL remains from the first read.
-func ReadObject(r Reader, ref transport.Ref) (ObjectView, error) {
+func ReadObject(r Reader, ref transport.Ref, domain ProofDomain) (ObjectView, error) {
 	attr, err := r.Stat(ref)
 	if err != nil {
 		return ObjectView{}, fmt.Errorf("stat object %q: %w", ref.Path, err)
 	}
 	if attr.Kind == transport.KindSymlink {
 		return ObjectView{}, fmt.Errorf("object %q %w", ref.Path, ErrSymlinkObject)
+	}
+	if domain.FSID == 0 || attr.FSID != domain.FSID {
+		return ObjectView{}, fmt.Errorf("object %q (filesystem %d, proof filesystem %d): %w", ref.Path, attr.FSID, domain.FSID, ErrDifferentFilesystem)
 	}
 
 	raw, err := r.GetACL(ref)

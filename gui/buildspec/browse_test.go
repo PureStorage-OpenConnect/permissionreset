@@ -107,6 +107,77 @@ func TestProveReadsThenRead(t *testing.T) {
 	}
 }
 
+func TestProofMaxAge(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		age     time.Duration
+		expired bool
+	}{
+		{name: "just under limit", age: 14*time.Minute + 59*time.Second},
+		{name: "at limit", age: 15 * time.Minute, expired: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeSess{
+				root:     "/export",
+				readView: speccapture.ObjectView{Kind: transport.KindRegular},
+			}
+			a := browseTestApp(t, fake)
+			provedAt := time.Unix(1700000000, 0)
+			now := provedAt
+			a.now = func() time.Time { return now }
+			proveForTest(t, a, "/export/p")
+			now = provedAt.Add(tc.age)
+
+			_, err := a.ReadObject("/export/p/f")
+			if tc.expired {
+				if !errors.Is(err, errNoProof) {
+					t.Fatalf("ReadObject error = %v, want errNoProof", err)
+				}
+				if got := fake.reads.Load(); got != 0 {
+					t.Fatalf("fake ACL reads = %d, want 0", got)
+				}
+				if proof := proofForTest(a); proof != nil {
+					t.Fatalf("expired proof record survived: %+v", proof)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ReadObject at %v: %v", tc.age, err)
+			}
+			if got := fake.reads.Load(); got != 1 {
+				t.Fatalf("fake ACL reads = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestReadDoesNotExtendProofMaxAge(t *testing.T) {
+	fake := &fakeSess{
+		root:     "/export",
+		readView: speccapture.ObjectView{Kind: transport.KindRegular},
+	}
+	a := browseTestApp(t, fake)
+	provedAt := time.Unix(1700000000, 0)
+	now := provedAt
+	a.now = func() time.Time { return now }
+	proveForTest(t, a, "/export/p")
+
+	now = provedAt.Add(10 * time.Minute)
+	if _, err := a.ReadObject("/export/p/f"); err != nil {
+		t.Fatalf("ReadObject at minute 10: %v", err)
+	}
+	now = provedAt.Add(15 * time.Minute)
+	if _, err := a.ReadObject("/export/p/f"); !errors.Is(err, errNoProof) {
+		t.Fatalf("ReadObject at minute 15 = %v, want errNoProof", err)
+	}
+	if got := fake.reads.Load(); got != 1 {
+		t.Fatalf("fake ACL reads = %d, want only the minute-10 read", got)
+	}
+	if proof := proofForTest(a); proof != nil {
+		t.Fatalf("expired proof record survived: %+v", proof)
+	}
+}
+
 func TestProofEndsOnReconnect(t *testing.T) {
 	fake := &fakeSess{root: "/export"}
 	a := browseTestApp(t, fake)
@@ -156,6 +227,48 @@ func TestProofEndsOnIdleTimeout(t *testing.T) {
 	}
 	if got := fake.reads.Load(); got != 0 {
 		t.Fatalf("session reads after idle timeout = %d, want 0", got)
+	}
+}
+
+func TestQueuedReadRevalidatesProofAtDispatch(t *testing.T) {
+	fake := &fakeSess{
+		root:        "/export",
+		readView:    speccapture.ObjectView{Kind: transport.KindRegular},
+		readStarted: make(chan struct{}),
+		readGate:    make(chan struct{}),
+	}
+	a := browseTestApp(t, fake)
+	proveForTest(t, a, "/export/p")
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := a.ReadObject("/export/p/first")
+		firstDone <- err
+	}()
+	waitBrowseSignal(t, fake.readStarted, "first ReadObject did not park")
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := a.ReadObject("/export/p/second")
+		secondDone <- err
+	}()
+
+	fake.proveErr = errors.New("replacement proof failed")
+	if _, err := a.ProveReads("/export/replacement"); !errors.Is(err, fake.proveErr) {
+		t.Fatalf("replacement ProveReads error = %v, want proof failure", err)
+	}
+	close(fake.readGate)
+	for i, done := range []chan error{firstDone, secondDone} {
+		select {
+		case err := <-done:
+			if !errors.Is(err, errNoProof) {
+				t.Errorf("ReadObject %d error = %v, want errNoProof", i+1, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("ReadObject %d did not return", i+1)
+		}
+	}
+	if got := fake.aclReads.Load(); got != 1 {
+		t.Fatalf("fake ACL reads = %d, want zero for the queued read", got)
 	}
 }
 
@@ -217,6 +330,45 @@ func TestProveReadsPaddedPath(t *testing.T) {
 	}
 	if got := fake.proves.Load(); got != 0 {
 		t.Fatalf("session ProveReads calls = %d, want 0", got)
+	}
+}
+
+func TestProofClaimSnapshotPrecedesConnectionReplacement(t *testing.T) {
+	old := &fakeSess{root: "/export"}
+	a := browseTestApp(t, old)
+	replacement := &fakeSess{root: "/export"}
+	connect = func(context.Context, session.ConnectRequest, time.Duration, func() time.Time) (sess, error) {
+		return replacement, nil
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	originalHook := proveClaimedHook
+	proveClaimedHook = func() {
+		close(started)
+		<-release
+	}
+	t.Cleanup(func() { proveClaimedHook = originalHook })
+	proveDone := make(chan error, 1)
+	go func() {
+		_, err := a.ProveReads("/export/p")
+		proveDone <- err
+	}()
+	waitBrowseSignal(t, started, "ProveReads did not reach its claim hook")
+	if _, err := a.Connect(ConnectRequest{
+		Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1,
+	}); err != nil {
+		close(release)
+		t.Fatalf("replacement Connect: %v", err)
+	}
+	close(release)
+	select {
+	case <-proveDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old ProveReads did not return")
+	}
+	if got := replacement.proves.Load(); got != 0 {
+		t.Fatalf("new session ProveReads calls = %d, want 0", got)
 	}
 }
 

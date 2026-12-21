@@ -149,15 +149,18 @@ type fakeSess struct {
 	proveStarted  chan struct{}
 	proveGate     chan struct{}
 	probeMu       sync.Mutex
+	readCallMu    sync.Mutex
 	readView      speccapture.ObjectView
 	readErr       error
 	gotProbeDir   string
 	expired       bool
 	proves        atomic.Int32
 	reads         atomic.Int32
+	aclReads      atomic.Int32
 	closeCalls    atomic.Int32  // counted atomically: Close can land from any goroutine
 	listGate      chan struct{} // when non-nil, ListDir blocks until it is closed
 	readStarted   chan struct{} // when non-nil, closed as ReadObject parks
+	readStartOnce sync.Once
 	readGate      chan struct{} // when non-nil, ReadObject blocks until it is closed
 }
 
@@ -177,7 +180,7 @@ func (f *fakeSess) Capture(dir, file string, opts speccapture.Options) (*speccap
 	f.gotDir, f.gotFile = dir, file
 	return f.captureRes, f.captureErr
 }
-func (f *fakeSess) ProveReads(dir string) (auditproof.Proof, error) {
+func (f *fakeSess) ProveReads(dir string) (auditproof.Proof, speccapture.ProofDomain, error) {
 	f.proves.Add(1)
 	f.probeMu.Lock()
 	f.gotProbeDir = dir
@@ -187,14 +190,25 @@ func (f *fakeSess) ProveReads(dir string) (auditproof.Proof, error) {
 		<-f.proveGate
 	}
 	if err := f.proveErrs[dir]; err != nil {
-		return auditproof.Proof{}, err
+		return auditproof.Proof{}, speccapture.ProofDomain{}, err
 	}
-	return auditproof.Proof{}, f.proveErr
+	if f.proveErr != nil {
+		return auditproof.Proof{}, speccapture.ProofDomain{}, f.proveErr
+	}
+	return auditproof.Proof{}, speccapture.ProofDomain{FSID: 41}, nil
 }
-func (f *fakeSess) ReadObject(p string) (speccapture.ObjectView, error) {
+func (f *fakeSess) ReadObject(p string, domain speccapture.ProofDomain, admit func() error) (speccapture.ObjectView, error) {
+	f.readCallMu.Lock()
+	defer f.readCallMu.Unlock()
 	f.reads.Add(1)
+	if admit != nil {
+		if err := admit(); err != nil {
+			return speccapture.ObjectView{}, err
+		}
+	}
+	f.aclReads.Add(1)
 	if f.readStarted != nil {
-		close(f.readStarted)
+		f.readStartOnce.Do(func() { close(f.readStarted) })
 	}
 	if f.readGate != nil {
 		<-f.readGate
@@ -205,7 +219,7 @@ func (f *fakeSess) Expired() bool { return f.expired }
 func (f *fakeSess) Close() error  { f.closeCalls.Add(1); return nil }
 
 func newTestApp(rt *fakeRuntime) *App {
-	return &App{rt: rt, ctx: context.Background(), emitCtx: context.Background()}
+	return &App{rt: rt, ctx: context.Background(), emitCtx: context.Background(), now: time.Now}
 }
 
 func TestCapabilities(t *testing.T) {

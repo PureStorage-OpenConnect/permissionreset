@@ -122,6 +122,23 @@ func (f *fakeBackend) Close() error {
 
 var _ backend = (*fakeBackend)(nil)
 
+type gatedReadBackend struct {
+	*fakeBackend
+	started     chan struct{}
+	gate        chan struct{}
+	startOnce   sync.Once
+	getACLCalls atomic.Int32
+}
+
+func (b *gatedReadBackend) GetACL(ref transport.Ref) ([]byte, error) {
+	b.getACLCalls.Add(1)
+	b.startOnce.Do(func() { close(b.started) })
+	<-b.gate
+	return b.fakeBackend.GetACL(ref)
+}
+
+var testProofDomain = speccapture.ProofDomain{FSID: 41}
+
 func mustEncodeACL(aces []string) []byte {
 	raw, err := nfs4acl.ParseACLSpec(aces)
 	if err != nil {
@@ -135,8 +152,8 @@ func newFakeSessionBackend(root string) *fakeBackend {
 	file := root + "/file.txt"
 	return &fakeBackend{
 		attrs: map[string]transport.Attr{
-			dir:  {Kind: transport.KindDirectory, IsDir: true},
-			file: {Kind: transport.KindRegular},
+			dir:  {Kind: transport.KindDirectory, IsDir: true, FSID: testProofDomain.FSID},
+			file: {Kind: transport.KindRegular, FSID: testProofDomain.FSID},
 		},
 		acls: map[string][]byte{
 			dir:  mustEncodeACL([]string{"A:fd:OWNER@:rwaDxtTcCoy"}),
@@ -145,7 +162,7 @@ func newFakeSessionBackend(root string) *fakeBackend {
 	}
 }
 
-func withFakeBackend(t *testing.T, b *fakeBackend, root string, transportKind Transport) {
+func withFakeBackend(t *testing.T, b backend, root string, transportKind Transport) {
 	t.Helper()
 	saved := newBackend
 	newBackend = func(ctx context.Context, req ConnectRequest) (backend, string, error) {
@@ -155,7 +172,7 @@ func withFakeBackend(t *testing.T, b *fakeBackend, root string, transportKind Tr
 	_ = transportKind
 }
 
-func connectFake(t *testing.T, b *fakeBackend, root string, transportKind Transport, idle time.Duration, now func() time.Time) *Session {
+func connectFake(t *testing.T, b backend, root string, transportKind Transport, idle time.Duration, now func() time.Time) *Session {
 	t.Helper()
 	withFakeBackend(t, b, root, transportKind)
 	req := ConnectRequest{Transport: transportKind}
@@ -301,6 +318,29 @@ func TestCaptureOutsideRootRejected(t *testing.T) {
 	}
 }
 
+func TestSessionKernelBrowseMethodsFailClosed(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := newFakeSessionBackend(root)
+	s := connectFake(t, b, root, Kernel, 0, nil)
+
+	_, _, proveErr := s.ProveReads(filepath.Join(root, "dir"))
+	_, readErr := s.ReadObject(filepath.Join(root, "file.txt"), testProofDomain, nil)
+	for name, err := range map[string]error{"ProveReads": proveErr, "ReadObject": readErr} {
+		if err == nil || !strings.Contains(err.Error(), "browse reads need the userspace transport") {
+			t.Errorf("%s error = %v, want userspace-transport refusal", name, err)
+		}
+	}
+	b.mu.Lock()
+	calls := append([]string(nil), b.calls...)
+	b.mu.Unlock()
+	if len(calls) != 0 {
+		t.Fatalf("kernel browse backend calls = %v, want none", calls)
+	}
+}
+
 func TestSessionProveReadsRefusesRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -318,7 +358,7 @@ func TestSessionProveReadsRefusesRoot(t *testing.T) {
 			}
 			b := newFakeSessionBackend(root)
 			s := connectFake(t, b, root, tc.transportKind, 0, nil)
-			if _, err := s.ProveReads(s.Root()); err == nil {
+			if _, err := s.browsePath(s.Root(), true); err == nil {
 				t.Fatal("expected session root to be rejected")
 			}
 			if len(b.calls) != 0 {
@@ -345,7 +385,7 @@ func TestSessionProveReadsOutsideRoot(t *testing.T) {
 			}
 			b := newFakeSessionBackend(root)
 			s := connectFake(t, b, root, tc.transportKind, 0, nil)
-			if _, err := s.ProveReads("/elsewhere"); err == nil {
+			if _, err := s.browsePath("/elsewhere", true); err == nil {
 				t.Fatal("expected path outside the session root to be rejected")
 			}
 			if len(b.calls) != 0 {
@@ -372,7 +412,7 @@ func TestSessionReadObjectOutsideRoot(t *testing.T) {
 			}
 			b := newFakeSessionBackend(root)
 			s := connectFake(t, b, root, tc.transportKind, 0, nil)
-			if _, err := s.ReadObject("/elsewhere"); err == nil {
+			if _, err := s.browsePath("/elsewhere", false); err == nil {
 				t.Fatal("expected path outside the session root to be rejected")
 			}
 			if len(b.calls) != 0 {
@@ -392,7 +432,7 @@ func TestSessionProveReadsRefusesSymlinkToRoot(t *testing.T) {
 	}
 	b.attrs[link] = transport.Attr{Kind: transport.KindDirectory, IsDir: true}
 
-	if _, err := s.ProveReads(link); err == nil {
+	if _, err := s.browsePath(link, true); err == nil {
 		t.Fatal("expected proof through a symlink to the session root to be rejected")
 	}
 	if len(b.calls) != 0 {
@@ -413,7 +453,7 @@ func TestSessionReadObjectRefusesParentSymlinkOutsideRoot(t *testing.T) {
 	b.attrs[aliased] = transport.Attr{Kind: transport.KindRegular}
 	b.acls[aliased] = mustEncodeACL([]string{"A::OWNER@:r"})
 
-	if _, err := s.ReadObject(aliased); err == nil {
+	if _, err := s.browsePath(aliased, false); err == nil {
 		t.Fatal("expected read through a parent symlink outside the session root to be rejected")
 	}
 	if len(b.calls) != 0 {
@@ -431,16 +471,15 @@ func TestSessionProveReadsSendsCleanPath(t *testing.T) {
 	s := connectFake(t, b, root, Kernel, 0, nil)
 	unclean := dir + "/unused/../."
 
-	if _, err := s.ProveReads(unclean); err != nil {
-		t.Fatalf("ProveReads: %v", err)
+	clean, err := s.browsePath(unclean, true)
+	if err != nil {
+		t.Fatalf("browsePath: %v", err)
 	}
-	if len(b.calls) == 0 || b.calls[0] != "Stat:"+dir {
-		t.Fatalf("backend calls = %v, want Stat of cleaned path %q", b.calls, dir)
+	if clean != dir {
+		t.Fatalf("browsePath = %q, want cleaned path %q", clean, dir)
 	}
-	for _, call := range b.calls {
-		if strings.Contains(call, "unused") {
-			t.Fatalf("backend received unclean path; calls = %v", b.calls)
-		}
+	if len(b.calls) != 0 {
+		t.Fatalf("browsePath backend calls = %v, want none", b.calls)
 	}
 }
 
@@ -454,16 +493,15 @@ func TestSessionReadObjectSendsCleanPath(t *testing.T) {
 	}
 	file := filepath.Join(root, "file.txt")
 
-	if _, err := s.ReadObject(root + "/jump/../file.txt"); err != nil {
-		t.Fatalf("ReadObject: %v", err)
+	clean, err := s.browsePath(root+"/jump/../file.txt", false)
+	if err != nil {
+		t.Fatalf("browsePath: %v", err)
 	}
-	if len(b.calls) == 0 || b.calls[0] != "Stat:"+file {
-		t.Fatalf("backend calls = %v, want Stat of cleaned path %q", b.calls, file)
+	if clean != file {
+		t.Fatalf("browsePath = %q, want cleaned path %q", clean, file)
 	}
-	for _, call := range b.calls {
-		if strings.Contains(call, "jump") {
-			t.Fatalf("backend received unclean path; calls = %v", b.calls)
-		}
+	if len(b.calls) != 0 {
+		t.Fatalf("browsePath backend calls = %v, want none", b.calls)
 	}
 }
 
@@ -475,28 +513,30 @@ func TestSessionKernelResolvedNestedPathsAccepted(t *testing.T) {
 	}
 	file := filepath.Join(nested, "file.txt")
 	b := newFakeSessionBackend(root)
-	b.attrs[nested] = transport.Attr{Kind: transport.KindDirectory, IsDir: true}
-	b.attrs[file] = transport.Attr{Kind: transport.KindRegular}
+	b.attrs[nested] = transport.Attr{Kind: transport.KindDirectory, IsDir: true, FSID: testProofDomain.FSID}
+	b.attrs[file] = transport.Attr{Kind: transport.KindRegular, FSID: testProofDomain.FSID}
 	b.acls[file] = mustEncodeACL([]string{"A::OWNER@:r"})
 	s := connectFake(t, b, root, Kernel, 0, nil)
 
-	if _, err := s.ProveReads(nested); err != nil {
-		t.Fatalf("ProveReads: %v", err)
+	if clean, err := s.browsePath(nested, true); err != nil || clean != nested {
+		t.Fatalf("probe browsePath = %q, %v; want %q", clean, err, nested)
 	}
-	if _, err := s.ReadObject(file); err != nil {
-		t.Fatalf("ReadObject: %v", err)
+	if clean, err := s.browsePath(file, false); err != nil || clean != file {
+		t.Fatalf("object browsePath = %q, %v; want %q", clean, err, file)
 	}
 }
 
 func TestSessionReadObjectRootAllowed(t *testing.T) {
 	root := t.TempDir()
 	b := newFakeSessionBackend(root)
-	b.attrs[root] = transport.Attr{Kind: transport.KindDirectory, IsDir: true}
-	b.acls[root] = mustEncodeACL([]string{"A:fd:OWNER@:rwaDxtTcCoy"})
 	s := connectFake(t, b, root, Kernel, 0, nil)
 
-	if _, err := s.ReadObject(root); err != nil {
-		t.Fatalf("ReadObject at root: %v", err)
+	clean, err := s.browsePath(root, false)
+	if err != nil || clean != root {
+		t.Fatalf("root browsePath = %q, %v; want %q", clean, err, root)
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("browsePath backend calls = %v, want none", b.calls)
 	}
 }
 
@@ -505,14 +545,59 @@ func TestSessionReadObjectRefreshesIdle(t *testing.T) {
 	b := newFakeSessionBackend(root)
 	cur := time.Unix(0, 0)
 	clock := func() time.Time { return cur }
-	s := connectFake(t, b, root, Kernel, 10*time.Second, clock)
+	s := connectFake(t, b, root, Userspace, 10*time.Second, clock)
 	cur = cur.Add(8 * time.Second)
-	if _, err := s.ReadObject(filepath.Join(root, "file.txt")); err != nil {
+	if _, err := s.ReadObject(filepath.Join(root, "file.txt"), testProofDomain, nil); err != nil {
 		t.Fatalf("ReadObject: %v", err)
 	}
 	cur = cur.Add(4 * time.Second)
 	if s.Expired() {
 		t.Fatal("expected a recent ReadObject to keep the session active")
+	}
+}
+
+func TestSessionReadObjectRevalidatesAdmissionAtDispatch(t *testing.T) {
+	base := newFakeSessionBackend("/vol")
+	backend := &gatedReadBackend{
+		fakeBackend: base,
+		started:     make(chan struct{}),
+		gate:        make(chan struct{}),
+	}
+	s := connectFake(t, backend, "/vol", Userspace, 0, nil)
+	revoked := errors.New("proof revoked")
+	var invalid atomic.Bool
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+		firstDone <- err
+	}()
+	select {
+	case <-backend.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first read did not reach the backend")
+	}
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := s.ReadObject("/vol/file.txt", testProofDomain, func() error {
+			if invalid.Load() {
+				return revoked
+			}
+			return nil
+		})
+		secondDone <- err
+	}()
+	invalid.Store(true)
+	close(backend.gate)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first ReadObject: %v", err)
+	}
+	if err := <-secondDone; !errors.Is(err, revoked) {
+		t.Fatalf("queued ReadObject error = %v, want admission revocation", err)
+	}
+	if got := backend.getACLCalls.Load(); got != 1 {
+		t.Fatalf("backend GetACL calls = %d, want only the first read", got)
 	}
 }
 
@@ -522,7 +607,7 @@ func TestSessionReadObjectAfterClose(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := s.ReadObject("/vol/file.txt"); !errors.Is(err, ErrExpired) {
+	if _, err := s.ReadObject("/vol/file.txt", testProofDomain, nil); !errors.Is(err, ErrExpired) {
 		t.Fatalf("ReadObject err = %v, want ErrExpired", err)
 	}
 }
@@ -542,6 +627,24 @@ func TestReadDirEOFClassifiedAsSessionLost(t *testing.T) {
 	_, _, err := s.ListDir("/vol", 0)
 	if !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want ErrSessionLost", err)
+	}
+}
+
+func TestClassifyLostTerminalNFSSessionErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "dead session", err: &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}},
+		{name: "bad session", err: &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_BADSESSION}},
+		{name: "closed connection", err: nfs41.ErrConnClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := classifyLost(fmt.Errorf("read object: %w", tc.err))
+			if !errors.Is(err, ErrSessionLost) {
+				t.Fatalf("classifyLost(%v) = %v, want ErrSessionLost", tc.err, err)
+			}
+		})
 	}
 }
 

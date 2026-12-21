@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -228,10 +229,10 @@ func TestProbeTargetYieldsAnApplyableTarget(t *testing.T) {
 	}
 }
 
-// TestProbeTargetCleanupToleratesAnUndeletableFile pins finding 5: the unlink
-// result must not become the probe's verdict. On a delete-restricted export a run
-// that works today would otherwise abort at preflight.
-func TestProbeTargetCleanupToleratesAnUndeletableFile(t *testing.T) {
+// TestProbeTargetCleanupIgnoresAlreadyRemovedFile treats an already-absent
+// probe as cleaned up. A probe that still exists but cannot be removed is an
+// error, covered by TestKernelProbeCleanupReportsLeftover.
+func TestProbeTargetCleanupIgnoresAlreadyRemovedFile(t *testing.T) {
 	root := t.TempDir()
 	k, _ := NewKernel(root)
 	defer k.Close()
@@ -246,6 +247,34 @@ func TestProbeTargetCleanupToleratesAnUndeletableFile(t *testing.T) {
 	}
 	if err := cleanup(); err != nil {
 		t.Fatalf("cleanup surfaced an unlink failure as an error: %v", err)
+	}
+}
+
+func TestKernelProbeCleanupReportsLeftover(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("read-only directories do not forbid deletion for root")
+	}
+	root := t.TempDir()
+	k, _ := NewKernel(root)
+	defer k.Close()
+	target, _, cleanup, err := k.ProbeTarget(Ref{Path: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(root, 0o700)
+
+	err = cleanup()
+	if err == nil {
+		t.Fatal("cleanup error = nil, want leftover probe removal failure")
+	}
+	if !strings.Contains(err.Error(), target.Path) {
+		t.Fatalf("cleanup error = %q, want leftover path %q", err, target.Path)
+	}
+	if _, statErr := os.Stat(target.Path); statErr != nil {
+		t.Fatalf("probe should remain after the refused removal: %v", statErr)
 	}
 }
 

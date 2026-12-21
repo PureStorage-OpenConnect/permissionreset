@@ -50,8 +50,8 @@ type sess interface {
 	// ProveReads and ReadObject are the revision-4 object browser's proof and
 	// subsequent single-object read. App binds the proof to the connection;
 	// neither method offers an unproven-read option.
-	ProveReads(string) (auditproof.Proof, error)
-	ReadObject(string) (speccapture.ObjectView, error)
+	ProveReads(string) (auditproof.Proof, speccapture.ProofDomain, error)
+	ReadObject(string, speccapture.ProofDomain, func() error) (speccapture.ObjectView, error)
 	// Capture is the read BuildSpec (build.go) runs its exemplar pair
 	// through -- always with ProbeDir set and WithDACL/AcceptUnprovenRead
 	// forced off. The old App.Capture/App.Verify bindings that forwarded
@@ -138,6 +138,10 @@ type App struct {
 	proofMu  sync.Mutex
 	proof    *proofRecord
 	proofSeq uint64
+
+	// now supplies the clock used to bind a browse proof's absolute maximum age.
+	// Tests replace it; production leaves it as time.Now.
+	now func() time.Time
 
 	// Connection identity from the last Connect, kept because a Scan builds its
 	// own transport from Server/Export/Auth rather than borrowing the session's.
@@ -230,7 +234,7 @@ func (a *App) claimCurrent(claim uint64) bool {
 
 // NewApp constructs an App bound to the real Wails runtime.
 func NewApp() *App {
-	return &App{rt: wailsSeam{}}
+	return &App{rt: wailsSeam{}, now: time.Now}
 }
 
 func (a *App) startup(ctx context.Context) {
