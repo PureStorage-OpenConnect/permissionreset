@@ -21,8 +21,8 @@ import (
 //   - the full tree browser dialog: breadcrumb, filter box, expandable rows,
 //     Choose gating per field kind, the truncated hint, and escaping of a
 //     hostile entry name in rows, data-path attributes and crumbs alike;
-//   - the "Browse the full tree" button appears on Build spec and the Scan
-//     pre-scan screen only;
+//   - the "Browse the full tree" modal remains on Scan only, while Build's
+//     permanent tree coexists with the disabled DACL switch;
 //   - the CLI-equivalent line stays behind Details on every screen that had
 //     it (nothing here moved it onto the main path).
 //
@@ -144,7 +144,7 @@ function primaries(html) { return (String(html).match(/btn--primary/g) || []).le
 	contains('tree: hostile name escaped in the row', out, '&lt;img onerror=1&gt;');
 	contains('tree: hostile name escaped in data-path', out, 'data-path="/data/templates/&lt;img onerror=1&gt;"');
 	contains('tree: expandable rows carry the toggle', out, 'data-action="tree-toggle" data-path="/data/templates"');
-	contains('tree: selectable rows carry tree-select', out, 'data-action="tree-select" data-isdir="1" data-path="/data/templates"');
+	contains('tree: selectable rows carry tree-select', out, 'data-action="tree-select" data-kind="dir" data-isdir="1" data-path="/data/templates"');
 	contains('tree: breadcrumb has the root crumb', out, 'data-action="tree-crumb" data-path="/data"');
 	contains('tree: breadcrumb has the deep crumb', out, 'data-action="tree-crumb" data-path="/data/templates"');
 	contains('tree: filter box present', out, 'id="tree-filter"');
@@ -160,7 +160,7 @@ function primaries(html) { return (String(html).match(/btn--primary/g) || []).le
 	// Filter: only the selected folder's entries are filtered (case-insensitive).
 	const filt = renderTreeDialog(Object.assign({}, folderVm, { filter: 'READ' }));
 	contains('filter keeps the case-insensitive match', filt, 'readme.md');
-	notContains('filter drops the non-matching entry row', filt, 'data-action="tree-select" data-isdir="1" data-path="/data/templates/&lt;img onerror=1&gt;"');
+	notContains('filter drops the non-matching entry row', filt, 'data-action="tree-select" data-kind="dir" data-isdir="1" data-path="/data/templates/&lt;img onerror=1&gt;"');
 	notContains('filter drops the non-matching entry name', filt, '&lt;img onerror=1&gt;</button>');
 	contains('filter leaves the root listing alone', filt, 'notes.txt');
 	const filtNone = renderTreeDialog(Object.assign({}, folderVm, { filter: 'zzz-none' }));
@@ -172,7 +172,7 @@ function primaries(html) { return (String(html).match(/btn--primary/g) || []).le
 	ok('tree: file Choose enabled with a file selected', /data-action="browse-choose"[^>]*>/.test(fo) && !/data-action="browse-choose" disabled/.test(fo));
 	const fileNone = Object.assign({}, fileVm, { path: '/data', pathIsDir: true });
 	contains('tree: file Choose disabled while the pick is a folder', renderTreeDialog(fileNone), 'data-action="browse-choose" disabled');
-	ok('tree: folder rows selectable (navigable) in a file dialog', !/data-action="tree-select" data-isdir="1" data-path="\/data\/templates"[^>]*disabled/.test(fo));
+	ok('tree: folder rows selectable (navigable) in a file dialog', !/data-action="tree-select" data-kind="dir" data-isdir="1" data-path="\/data\/templates"[^>]*disabled/.test(fo));
 	contains('tree: file dialog Choose names the file', fo, '>Choose this file');
 
 	// Item 19 carries over: a selected folder still loading cannot be chosen.
@@ -203,8 +203,8 @@ function primaries(html) { return (String(html).match(/btn--primary/g) || []).le
 {
 	const target = { server: 'fb.example', export: '/data', folder: '/data/p', wholeExport: false, excludes: [] };
 	const rep = { verdict: 'mismatches', complete: true, counts: { mismatched: 3, matched: 4 }, warnings: [], problems: [] };
-	contains('build phase 1 offers the tree', renderBuild({ dir: '', file: '', canBuild: false }), 'data-action="browse-tree"');
-	contains('build phase 2 offers the tree', renderBuild({ dir: '/x', file: '/x/y', read: { dir: '/x', file: '/x/y', dirAces: [], fileAces: [], dirMode: 0, fileMode: 0, yaml: 'x' } }), 'data-action="browse-tree"');
+	notContains('Build has its own tree, not the modal button', renderBuild({ browse: { proof: { state: 'none' }, examples: {} }, tree: null }), 'data-action="browse-tree"');
+	notContains('Build with an example still has no modal tree button', renderBuild({ browse: { proof: { state: 'proven' }, examples: { dir: { path: '/x', view: { dacl: [] } } } }, tree: null }), 'data-action="browse-tree"');
 	contains('scan pre-scan offers the tree', renderScan({ phase: 'ready', target, folder: '', folderCheck: { ok: false, message: 'choose the folder to repair' }, canRun: false }), 'data-action="browse-tree"');
 	for (const [name, html] of Object.entries({
 		scanResult: renderScan({ phase: 'result', target, report: rep }),

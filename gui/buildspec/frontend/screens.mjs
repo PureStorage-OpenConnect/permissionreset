@@ -22,7 +22,9 @@ import { STEPS, stepStatus } from './flow.mjs';
 import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './verdicts.mjs';
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
-import { parseAce, modeText, rulesSummary, inheritText, ownerText } from './aclview.mjs';
+import { parseAce, modeText, inheritText, ownerText, objectSummary, groupEntries } from './aclview.mjs';
+import { treeChip, changedSinceViewed } from './browse.mjs';
+import { plainError } from './errors.mjs';
 
 // esc is the ONE escaping helper; every interpolation in this file uses it.
 export function esc(v) {
@@ -170,11 +172,8 @@ export function logsBlock(logs) {
   );
 }
 
-// treeBlock is the Details row that opens the full tree browser (design 13.3)
-// from the Build spec and Scan pre-scan screens. Choose fills the last path
-// field the operator focused; the hint says so on the row itself. While a
-// read is in flight the button is frozen with the rest of the pickers (a
-// result must not be typed over mid-flight).
+// treeBlock opens Scan's optional full-folder browser (design 13.3).
+// Build has a permanent tree and never uses this modal.
 function treeBlock(busy) {
   return (
     '<div class="field"><button type="button" class="btn btn--sm" id="browse-tree" data-action="browse-tree"' + (busy ? ' disabled' : '') + '>Browse the full tree</button>' +
@@ -353,20 +352,10 @@ export function renderConnect(vm) {
 // 2 Build spec
 // ---------------------------------------------------------------------
 
-// The Build step has two phases (design sections 5 and 13.2). Phase 1 marks
-// the examples and reads them ("Read examples"); a successful read lands on
-// phase 2, which shows both examples' ACLs in plain words — and the resulting
-// rules — BEFORE anything continues. "Use this spec" then freezes the bytes
-// and moves to Scan (the old Build-success transition); the read itself never
-// advances the step.
+// The Build step uses design section 14's one-screen layout: a permanent
+// tree, selected-object ACL view and three sections with a fixed footer.
 
 const ACE_TYPE_WORD = { allow: 'Allow', deny: 'Deny', audit: 'Audit', alarm: 'Alarm' };
-
-// CONTINUE_STALE_NOTE is the static (never interpolated) reason line shown
-// when the accepted spec no longer matches the exemplar fields. screens.mjs
-// and app.js's keystroke handling share this one wording.
-const CONTINUE_STALE_NOTE =
-  'The examples changed since this spec was accepted: Read examples again and use that result to continue.';
 
 // aceItem is one numbered entry in plain words. An unparseable line shows its
 // raw text (esc'd) — never a guess. objectWord names the panel's exemplar
@@ -395,217 +384,204 @@ function aceItem(parsed, objectWord) {
   );
 }
 
-// acePanel is one example: its path, the mode as the server reported it, the
-// owner and group ids as the server reported them, and the numbered entries.
-// The ids come from the capture's per-exemplar owner read, which the engine
-// runs only on a proven capture (decimal strings — see aclview.ownerText);
-// ownerText words each field's three states (numeric id / "a name, not a
-// numeric id" / "not available"), so a field the server did not answer
-// numerically is stated, never guessed.
-function acePanel(kind, path, mode, aces, owner) {
-  const list = Array.isArray(aces) ? aces : [];
-  // modeText distinguishes the two states: a REAL mode — including 0000,
-  // which means "no permissions at all" — renders in full; only MISSING data
-  // (undefined/null) falls to the "not available" line. An absent mode is
-  // never shown as a permission statement.
+// buildObjectPanel draws exactly the selected ObjectResult. A staged capture
+// can supply the selected example's replacement view after the changed banner;
+// it never supplies a panel for a different current selection.
+function buildObjectPanel(browse) {
+  const b = browse || {};
+  const selected = b.selected || null;
+  let panel = b.panel && !b.panel.error ? b.panel : null;
+  const build = b.staged;
+  if (build && selected) {
+    if (build.dir === selected.path) {
+      panel = {
+        path: build.dir, kind: 'dir', mode: build.dirMode, dacl: build.dirAces,
+        sacl: build.dirSacl, owner: build.dirOwner,
+      };
+    } else if (build.file === selected.path) {
+      panel = {
+        path: build.file, kind: 'file', mode: build.fileMode, dacl: build.fileAces,
+        sacl: build.fileSacl, owner: build.fileOwner,
+      };
+    }
+  }
+  if (panel && selected && panel.path === selected.path) return panel;
+  return b.panel || null;
+}
+
+function buildModeLine(mode) {
   const mt = modeText(mode);
-  const modeLine = mt
+  return mt
     ? '<p class="aclpanel__mode">Mode ' + esc(mt) + ' (read from the server)</p>'
     : '<p class="aclpanel__mode">Mode not available</p>';
-  // One line for both ids, per the design's panel shape. ownerText's words
-  // are fixed strings around a validated digit string; esc() still covers
-  // them like every other interpolated value.
-  const ot = ownerText(owner);
-  const ownerLine =
-    '<p class="aclpanel__owner">' + esc(ot.owner) + '   ' + esc(ot.group) + '</p>';
-  const objectWord = String(kind).toUpperCase() === 'FILE' ? 'file' : 'folder';
-  const items = list.length
+}
+
+function buildAceGroup(label, lines, objectWord) {
+  const list = Array.isArray(lines) ? lines : [];
+  const body = list.length
     ? '<ol class="aclpanel__aces">' + list.map((line) => aceItem(parseAce(line), objectWord)).join('') + '</ol>'
     : '<p class="aclpanel__empty">No entries.</p>';
-  return (
-    '<div class="aclpanel">' +
-    '<p class="aclpanel__head"><span class="aclpanel__kind">' + esc(kind) + '</span> <code>' + esc(path || '') + '</code></p>' +
-    modeLine + ownerLine + items +
-    '</div>'
-  );
+  return '<section class="acl-group"><h3>' + esc(label + ' (' + list.length + ')') + '</h3>' + body + '</section>';
 }
 
-function aclGridBlock(read) {
-  const r = read || {};
-  return (
-    '<div class="aclgrid">' +
-    acePanel('FOLDER', r.dir, r.dirMode, r.dirAces, r.dirOwner) +
-    acePanel('FILE', r.file, r.fileMode, r.fileAces, r.fileOwner) +
-    '</div>' +
-    '<p class="aclgrid__note">(inherited entries are marked)</p>'
-  );
+function buildObjectHtml(browse) {
+  const b = browse || {};
+  const panel = buildObjectPanel(b);
+  const isDir = !!(panel && panel.kind === 'dir' && !panel.error);
+  const isFile = !!(panel && panel.kind === 'file' && !panel.error);
+  const dirMarked = !!(b.examples && b.examples.dir && b.selected && b.examples.dir.path === b.selected.path);
+  const fileMarked = !!(b.examples && b.examples.file && b.selected && b.examples.file.path === b.selected.path);
+  const buttons =
+    '<div class="object-panel__actions">' +
+    '<button type="button" class="btn btn--sm" data-action="use-folders"' + (isDir ? '' : ' disabled') + '>' + (dirMarked ? '✓ ' : '') + 'Use for Folders</button>' +
+    '<button type="button" class="btn btn--sm" data-action="use-files"' + (isFile ? '' : ' disabled') + '>' + (fileMarked ? '✓ ' : '') + 'Use for Files</button>' +
+    '</div>';
+  let body;
+  if (!panel) {
+    body =
+      '<h2>Choose a test folder to show permissions</h2>';
+  } else if (panel.error) {
+    body = '<h2>Selected object</h2><p class="object-panel__path"><code>' + esc(panel.path || '') + '</code></p>' +
+      '<p class="field__msg is-bad">' + esc(panel.error) + '</p>';
+  } else {
+    const objectWord = panel.kind === 'file' ? 'file' : 'folder';
+    const owners = ownerText(panel.owner);
+    const groups = groupEntries(panel.dacl);
+    const audit = Array.isArray(panel.sacl) ? panel.sacl : [];
+    const raw = ([]).concat(groups.own, groups.inherited, audit).join('\n');
+    const basename = String(panel.path || '').split('/').filter(Boolean).pop() || panel.path || '';
+    const auditTag = audit.length ? '<span class="badge">Audit entries (' + audit.length + ')</span>' : '';
+    const auditLine = audit.length
+      ? '<p class="warn-sentence">This object carries audit entries, which this version cannot apply.</p>'
+      : '';
+    const auditGroup = audit.length ? buildAceGroup('Audit entries', audit, objectWord) : '';
+    body =
+      '<div class="object-panel__head"><div><h2>' + esc(basename) + '</h2>' +
+      '<p class="field__hint">' + esc(objectWord) + '</p></div>' + auditTag + '</div>' +
+      '<p class="object-panel__path"><code>' + esc(panel.path || '') + '</code></p>' +
+      '<p class="object-panel__summary">' + esc(objectSummary(panel)) + '</p>' +
+      '<p class="aclpanel__owner">' + esc(owners.owner) + '   ' + esc(owners.group) + '</p>' +
+      buildModeLine(panel.mode) + auditLine +
+      buildAceGroup('Own entries', groups.own, objectWord) +
+      buildAceGroup('Marked inherited', groups.inherited, objectWord) + auditGroup +
+      '<details class="object-panel__raw"><summary>Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
+  }
+  return '<div class="object-panel"><div class="pane__scroll">' + buttons + body + '</div></div>';
 }
 
-function specApplyBlock(dirAces, fileAces) {
-  const rs = rulesSummary(dirAces, fileAces);
-  return (
-    '<section class="specapply"><h2 class="specapply__title">The spec will apply:</h2>' +
-    '<ul class="specapply__lines">' + rs.lines.map((l) => '<li>' + esc(l) + '</li>').join('') + '</ul>' +
-    '<ul class="specapply__notes">' + rs.notes.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul>' +
-    '</section>'
-  );
+function capturedChangesHtml(browse) {
+  const b = browse || {};
+  const build = b.staged;
+  if (!build) return '';
+  const examples = b.examples || {};
+  const blocks = [];
+  for (const which of ['dir', 'file']) {
+    if (!changedSinceViewed(examples[which], build, which)) continue;
+    const path = which === 'dir' ? build.dir : build.file;
+    const mode = which === 'dir' ? build.dirMode : build.fileMode;
+    const aces = (which === 'dir' ? build.dirAces : build.fileAces) || [];
+    blocks.push('<section class="captured-change"><h3>' + (which === 'dir' ? 'Folders copy from' : 'Files copy from') + '</h3>' +
+      '<code>' + esc(path || '') + '</code>' + buildModeLine(mode) +
+      '<pre class="pre--raw">' + esc(aces.join('\n')) + '</pre></section>');
+  }
+  return blocks.join('');
 }
 
+function buildSectionBadge(number, done, next) {
+  return '<span class="build-section__number' + (done ? ' is-done' : next ? ' is-next' : '') + '">' + (done ? '✓' : number) + '</span>';
+}
+
+function buildExampleSlot(which, example, build) {
+  const label = which === 'dir' ? 'Folders copy from' : 'Files copy from';
+  const changed = !!(build && changedSinceViewed(example, build, which));
+  let detail = '<p class="field__hint">Not set.</p>';
+  if (example) {
+    const view = example.view || {};
+    const mt = modeText(view.mode);
+    const count = Array.isArray(view.dacl) ? view.dacl.length : 0;
+    detail = '<code>' + esc(example.path || '') + '</code>' +
+      (example.view ? '<p class="field__hint">' + esc(count + ' entries' + (mt ? '; mode ' + mt : '')) + '</p>' : '<p class="field__hint">Changed view needed.</p>');
+  }
+  return '<div class="example-slot"><span class="field__label">' + esc(label) + (changed ? ' <span class="badge">changed</span>' : '') + '</span>' + detail +
+    '<button type="button" class="btn btn--sm" data-action="clear-example" data-which="' + esc(which) + '"' + (example ? '' : ' disabled') + '>Clear</button></div>';
+}
+
+function buildTreeHtml(tree, browse) {
+  const t = tree || {};
+  const nodes = t.nodes || {};
+  const root = t.root || '/';
+  const rn = nodes[root];
+  const listing = rn && rn.error
+    ? '<p class="field__msg is-bad">' + esc(rn.error) + '</p>'
+    : !rn || rn.loading || rn.entries === null || rn.entries === undefined
+    ? '<p class="field__hint">Loading…</p>'
+    : !rn.entries.length
+    ? '<p class="field__hint">Empty folder.</p>'
+    : '<ul class="browlist browlist--tree">' + treeRows(t, root, browse) + '</ul>' + (rn.truncated ? TREE_TRUNCATED_HINT : '');
+  return '<div class="build-tree"><div class="pane__scroll">' +
+    '<h2>Tree</h2>' +
+    '<label class="field__label" for="build-tree-path">Go to path</label>' +
+    '<div class="field__with-btn"><input class="field__input" id="build-tree-path" data-field="build-tree-path" type="text" value="' + esc(t.goToPath || root) + '" />' +
+    '<button type="button" class="btn btn--sm" data-action="tree-open">Open</button></div>' +
+    '<label class="field__label" for="build-tree-filter">Filter names</label>' +
+    '<input class="field__input" id="build-tree-filter" data-field="build-tree-filter" type="text" value="' + esc(t.filter || '') + '" />' +
+    '<nav class="crumbs" aria-label="Path">' + treeCrumbs(t) + '</nav>' + listing + '</div></div>';
+}
+
+// renderBuild is the revision 4 one-phase screen. All panes read the Task 4
+// reducer state; there is no example browse dialog and no second capture page.
 export function renderBuild(vm) {
   const v = vm || {};
-  // Review item 3: while a read runs, the exemplar fields are frozen — the
-  // result on screen must not be typed over mid-flight.
-  const busy = !!v.busy;
-  const dis = busy ? ' disabled' : '';
-  const pathField = (id, label, value, hint) =>
-    '<div class="field">' +
-    '<label class="field__label" for="' + esc(id) + '">' + esc(label) + '</label>' +
-    '<div class="field__with-btn">' +
-    '<input class="field__input" id="' + esc(id) + '" data-field="' + esc(id) + '" type="text" value="' + esc(value || '') + '"' + dis + ' />' +
-    '<button type="button" class="btn btn--sm" id="browse-' + esc(id) + '" data-action="browse" data-field-target="' + esc(id) + '"' + dis + '>Browse</button>' +
-    '</div>' + (hint ? '<p class="field__hint">' + esc(hint) + '</p>' : '') +
-    '</div>';
-
-  // Item 16: the saved-path receipt follows the save action wherever it ran
-  // (phase 1's committed spec, the success view, and the refusal view).
-  const savedLine = v.savedPath
-    ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code> (never overwrites an existing file).</p>'
+  const b = v.browse || {};
+  const examples = b.examples || { dir: null, file: null };
+  const proof = b.proof || { state: 'none', dir: '', error: '' };
+  const build = b.staged;
+  const marked = !!(examples.dir && examples.file);
+  const busy = !!v.busy || !!b.building;
+  const nextSection = proof.state !== 'proven' ? 1 : !marked ? 2 : 3;
+  const banner = build
+    ? '<div class="notice notice--warn" role="status">These permissions changed since you viewed them.</div>'
     : '';
-
-  // Design section 13.1: with the folder to repair gone from Connect, the
-  // probe defaults to the FOLDER EXAMPLE's own path — the same place a human
-  // would test — and stays editable under Details (design 13.3). Review item
-  // 15: the real capture refuses a probe at the export root
-  // (session.checkPath), so when the effective probe (the typed value, or the
-  // default) sits at the export root the screen says so instead of dialing a
-  // guaranteed refusal.
-  const probeHint = v.probeBlocked
-    ? 'The export root itself cannot hold the probe. Pick another folder inside the export.'
-    : 'Where the app creates and removes one temporary test folder to prove safe reads. Defaults to the folder example; edit to choose another.';
-  const probe =
-    '<div class="field">' +
-    '<label class="field__label" for="f-probe">Probe folder</label>' +
-    '<div class="field__with-btn">' +
-    '<input class="field__input" id="f-probe" data-field="f-probe" type="text" value="' + esc(v.probeDir || '') + '"' + dis + ' />' +
-    '<button type="button" class="btn btn--sm" id="browse-f-probe" data-action="browse" data-field-target="f-probe"' + dis + '>Browse</button>' +
-    '</div>' +
-    '<p class="field__hint">' + esc(probeHint) + '</p>' +
-    (v.probeBlocked ? '<p class="field__msg is-bad" id="probe-feedback">' + (String(v.probeDir || '').trim() ? 'The export root cannot hold the probe; choose a different folder here.' : 'Choose a probe folder: the export root is refused by the capture.') + '</p>' : '') +
-    '</div>';
-
-  // Design 13.3: the DACL switch is restored as optional behind Details,
-  // disabled, with the reason. It is never rendered checked and never sent
-  // true: build.go forces WithDACL off in the Go request regardless.
-  const daclOff =
-    '<div class="check"><input type="checkbox" id="f-dacl" disabled />' +
-    '<label for="f-dacl">Also write the DACL</label></div>' +
-    '<p class="field__hint">Audit entries are not supported in this version, so this switch is off.</p>';
-
-  const errBlock = v.error ? '<pre class="pre--raw">' + esc(v.error.details || v.error.sentence) + '</pre>' : '';
-
-  // ----- Phase 2: a read result is on screen (success or refusal) -----
-  if (v.read) {
-    const read = v.read;
-    const rawLines = []
-      .concat((read.dirAces || []).map((l) => 'folder ' + l))
-      .concat((read.fileAces || []).map((l) => 'file ' + l))
-      .join('\n');
-    // The example fields stay live under Details here: editing either one
-    // discards this read (app.js), which is how "Choose different examples"
-    // lands back on the marked pair.
-    const readFields =
-      pathField('f-dir', 'Folder', v.dir) +
-      pathField('f-file', 'File', v.file);
-    const readDetails =
-      '<div class="field"><span class="field__label">Folder example</span><code>' + esc(read.dir || '') + '</code></div>' +
-      '<div class="field"><span class="field__label">File example</span><code>' + esc(read.file || '') + '</code></div>';
-    const specPre = read.yaml
-      ? '<div class="spec"><p class="spec__label">Spec text</p><pre class="spec__pre">' + esc(read.yaml) + '</pre>' +
-        '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec</button></div>'
-      : '';
-    const rawPre = rawLines ? '<p class="spec__label">ACE lines as stored</p><pre class="pre--raw">' + esc(rawLines) + '</pre>' : '';
-    const refuseRaw = v.refusal && v.refusal.details ? '<pre class="pre--raw">' + esc(v.refusal.details) + '</pre>' : '';
-    const phase2Details = readFields + readDetails + probe + treeBlock(v.busy) + specPre + rawPre + (v.cli ? cliBlock(v.cli) : '') + refuseRaw + errBlock + logsBlock(v.logs);
-    const panels = aclGridBlock(read);
-
-    if (v.refusal) {
-      // Audit (SACL) examples: the same ACL view plus the refusal, which
-      // stays exactly the decision it was (design section 8, example 7):
-      // saving for the command line or choosing other examples — there is no
-      // "Use this spec" here.
-      const refusalBlock =
-        '<div class="verdict verdict--bad">' +
-        '<p class="verdict__head">' + icon('i-alert') + '<span class="verdict__tone">Attention</span></p>' +
-        '<h2 class="verdict__title">' + esc(v.refusal.sentence) + '</h2>' +
-        '<p class="verdict__line" aria-live="polite">' + esc(v.refusal.action) + '</p>' +
-        '</div>';
-      return screen(
-        heading('These are the permissions you marked') +
-        '<p class="screen__line">Read with a safe-read proof. Nothing was written to either example.</p>' +
-        panels +
-        refusalBlock +
-        savedLine +
-        details(phase2Details, 'Details — examples, probe folder, tree browser, spec text, ACE lines, CLI equivalent, logs') +
-        actionRow([
-          '<button type="button" class="btn btn--primary" data-action="reset-examples">Choose different examples</button>',
-          '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button>',
-        ])
-      );
-    }
-
-    return screen(
-      heading('These are the permissions you marked') +
-      '<p class="screen__line">Read with a safe-read proof. Nothing was written to either example.</p>' +
-      panels +
-      specApplyBlock(read.dirAces, read.fileAces) +
-      savedLine +
-      details(phase2Details, 'Details — examples, probe folder, tree browser, spec text, ACE lines, CLI equivalent, logs') +
-      actionRow([
-        '<button type="button" class="btn btn--primary" data-action="use-spec">Use this spec</button>',
-        ghost('Choose different examples', 'reset-examples'),
-      ])
-    );
-  }
-
-  // ----- Phase 1: mark the examples; this step only reads -----
-  const primaryBtn =
-    '<button type="button" class="btn btn--primary" data-action="build"' + (busy || !v.canBuild ? ' disabled' : '') + '>' +
-    (busy ? 'Reading…' : 'Read examples') + '</button>';
-  const actions = [primaryBtn];
-  if (v.specReady) {
-    // A spec already stands accepted (an earlier "Use this spec", or a
-    // refused rebuild of one): the read on this screen never touched it, and
-    // Continue still works from here. The stale note renders hidden so
-    // app.js's live keystroke handling can reveal it the moment an exemplar
-    // edit contradicts the accepted spec (review round 2, item 1).
-    actions.push(ghost('Continue to Scan', 'continue-scan'));
-    actions.push('<p class="field__hint" data-note="continue-stale" hidden>' + CONTINUE_STALE_NOTE + '</p>');
-  } else if (v.specStale) {
-    // The fields now name a different exemplar pair than the accepted spec
-    // was built from: Continue cannot proceed on the old bytes. It stays on
-    // the row, DISABLED, with the reason — a fresh read + "Use this spec" is
-    // what re-arms it.
-    actions.push('<button type="button" class="btn btn--ghost" data-action="continue-scan" disabled>Continue to Scan</button>');
-    actions.push('<p class="field__hint" data-note="continue-stale">' + CONTINUE_STALE_NOTE + '</p>');
-    actions.push(backBtn('connect'));
-  } else {
-    actions.push(backBtn('connect'));
-  }
-
-  const committedSpec =
-    v.specReady && v.specText
-      ? '<div class="spec"><p class="spec__label">Spec text (accepted)</p><pre class="spec__pre">' + esc(v.specText) + '</pre>' +
-        '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec</button></div>'
-      : '';
-
+  const proofText = proof.state === 'proving'
+    ? 'Proving safe reads…'
+    : proof.state === 'proven'
+    ? 'Safe reads proven.'
+    : proof.state === 'failed'
+    ? plainError(proof.error).sentence
+    : 'No safe-read proof.';
+  const rightDetails =
+    '<div class="check"><input type="checkbox" id="f-dacl" disabled /><label for="f-dacl">Also write the DACL</label></div>' +
+    '<p class="field__hint">Audit entries are not supported in this version, so this switch is off.</p>' +
+    (build && build.yaml ? '<pre class="spec__pre">' + esc(build.yaml) + '</pre><button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button>' : '') +
+    (!build && v.specText ? '<pre class="spec__pre">' + esc(v.specText) + '</pre><button type="button" class="btn btn--sm" data-action="save-spec">Save spec</button>' : '') +
+    (v.cli ? cliBlock(v.cli) : '') + logsBlock(v.logs);
+  const right =
+    '<div class="build-sections"><div class="pane__scroll">' +
+    '<section class="build-section"><h2>' + buildSectionBadge(1, proof.state === 'proven', nextSection === 1) + ' Test folder</h2>' +
+    '<label class="field__label" for="test-folder">Test folder</label>' +
+    '<div class="field__with-btn"><input class="field__input" id="test-folder" data-field="test-folder" type="text" value="' + esc(v.testFolderInput || b.lastDir || '') + '" />' +
+    '<button type="button" class="btn btn--sm" data-action="set-test-folder">Set Test Folder</button></div>' +
+    '<code>' + esc(proof.dir || b.lastDir || '') + '</code><p class="field__hint">' + esc(proofText) + '</p>' +
+    (proof.state === 'failed' && proof.error ? '<pre class="pre--raw">' + esc(proof.error) + '</pre>' : '') + '</section>' +
+    '<section class="build-section"><h2>' + buildSectionBadge(2, marked, nextSection === 2) + ' Examples</h2>' +
+    buildExampleSlot('dir', examples.dir, build) + buildExampleSlot('file', examples.file, build) + '</section>' +
+    '<section class="build-section"><h2>' + buildSectionBadge(3, false, nextSection === 3) + ' Spec</h2>' +
+    '<p>Read the two examples and build the spec.</p>' +
+    (v.savedPath ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code></p>' : '') +
+    details(rightDetails, 'Details — DACL switch, spec text, CLI equivalent, logs') + '</section></div></div>';
+  const status = marked ? 'This step only reads. Nothing is written to the tree.' : 'Needs a folder example and a file example.';
+  const footer =
+    '<footer class="build-footer"><div><button type="button" class="btn btn--primary" data-action="use-spec"' +
+    (!marked || busy || (build && build.error) ? ' disabled' : '') + '>Use This Spec</button>' +
+    (v.specReady ? ' <button type="button" class="btn btn--sm" data-action="continue-scan">Continue to Scan</button>' : '') +
+    backBtn('connect') + '</div><p>' + esc(status) + '</p>' +
+    (marked ? '<p>This step only reads. Nothing is written to the tree.</p>' : '') + '</footer>';
   return screen(
-    heading('Build the spec') +
-    '<p class="screen__line">Mark one folder and one file whose permissions are right. This step only reads.</p>' +
-    pathField('f-dir', 'Folder', v.dir) +
-    pathField('f-file', 'File', v.file) +
-    savedLine +
-    details(probe + daclOff + treeBlock(v.busy) + committedSpec + (v.cli ? cliBlock(v.cli) : '') + errBlock + logsBlock(v.logs), 'Details — probe folder, DACL switch, tree browser, CLI equivalent, logs') +
-    actionRow(actions)
+    '<div class="build-one-screen">' + heading('Build the spec') +
+    '<p class="screen__line">This step only reads. Nothing is written to the tree.</p>' +
+    '<div class="build-grid">' + buildTreeHtml(v.tree, b) +
+    '<div class="build-object"><div class="pane__scroll">' + banner + capturedChangesHtml(b) + buildObjectHtml(b) + '</div></div>' + right + '</div>' +
+    footer + '</div>'
   );
 }
 
@@ -1126,7 +1102,7 @@ function treeStatus(nodes, path) {
 // filter applies ONLY to the selected folder's entries (design 13.3: "the
 // currently expanded/selected folder"), so the rest of the tree stays put
 // while the operator narrows one listing.
-function treeRows(v, path) {
+function treeRows(v, path, browse) {
   const n = (v.nodes || {})[path];
   if (!n || !Array.isArray(n.entries)) return '';
   let entries = n.entries;
@@ -1139,25 +1115,32 @@ function treeRows(v, path) {
     .map(function (e) {
       const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
       const child = (v.nodes || {})[e.path];
-      const expanded = !!(child && child.expanded);
+      const expanded = kind === 'dir' && e.path !== path && !!(child && child.expanded);
       const twist = kind === 'dir'
         ? '<button type="button" id="twist-' + esc(treeKey(e.path)) + '" class="browerow__twist" data-action="tree-toggle" data-path="' + esc(e.path) +
           '" aria-label="' + esc((expanded ? 'Collapse ' : 'Expand ') + e.name) + '">' + (expanded ? '▾' : '▸') + '</button>'
         : '<span class="browerow__twist browerow__twist--leaf" aria-hidden="true"></span>';
-      const selectable = kind === 'dir' || (kind === 'file' && v.kind === 'file');
-      const isSel = e.path === v.path;
-      const nameBtn =
-        '<button type="button" id="row-' + esc(treeKey(e.path)) + '" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
-        '" data-action="tree-select" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + esc(e.path) + '"' +
-        (selectable ? '' : ' disabled') + '>' +
-        icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +
-        (e.isSymlink ? ' <span class="browerow__tag">symlink</span>' : '') +
-        '</button>';
+      const readTree = !!browse;
+      const selectable = kind !== 'symlink' && (readTree || kind === 'dir' || (kind === 'file' && v.kind === 'file'));
+      const selectedPath = readTree && browse.selected ? browse.selected.path : v.path;
+      const isSel = e.path === selectedPath;
+      const chip = readTree ? treeChip(browse, e.path) : '';
+      const rowText = icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +
+        (e.isSymlink ? ' <span class="browerow__tag">link, not followed</span>' : '') +
+        (chip ? ' <span class="browerow__tag">' + esc(chip) + '</span>' : '');
+      const nameBtn = e.isSymlink && readTree
+        ? '<span id="row-' + esc(treeKey(e.path)) + '" class="browerow__name is-disabled">' + rowText + '</span>'
+        : '<button type="button" id="row-' + esc(treeKey(e.path)) + '" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
+          '" data-action="tree-select" data-kind="' + esc(kind) + '" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + esc(e.path) + '"' +
+          (selectable ? '' : ' disabled') + '>' + rowText + '</button>';
+      const setFolder = readTree && kind === 'dir'
+        ? '<button type="button" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + esc(e.path) + '">Set Folder</button>'
+        : '';
       const kids = expanded
-        ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) + treeRows(v, e.path) +
+        ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) + treeRows(v, e.path, browse) +
           (child.truncated ? TREE_TRUNCATED_HINT : '') + '</div>'
         : '';
-      return '<li class="browerow browerow--tree"><div class="browerow__line">' + twist + nameBtn + '</div>' + kids + '</li>';
+      return '<li class="browerow browerow--tree"><div class="browerow__line">' + twist + nameBtn + setFolder + '</div>' + kids + '</li>';
     })
     .join('');
 }

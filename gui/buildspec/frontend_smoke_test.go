@@ -14,7 +14,8 @@ import (
 // catch. The journey walked here is the full linear flow of
 // docs/design-gui-linear-flow.md section 4:
 //
-//	connect -> build (SACL refusal -> reset -> browse dialog -> success)
+//	connect -> build (proof -> per-selection reads -> examples -> audited
+//	refusal -> restore accepted marks)
 //	-> scan -> preview -> confirm (boxes gate Apply) -> apply (no Stop,
 //	close-blocked notice) -> verify -> drift -> fresh preview -> Back from
 //	confirm (the issued id is invalidated at the backend) -> scan cancelled
@@ -150,6 +151,7 @@ function findButton(action, extra) {
       if (ex.path !== undefined && !tag.includes('data-path="' + ex.path + '"')) match = false;
       if (ex.fieldTarget !== undefined && !tag.includes('data-field-target="' + ex.fieldTarget + '"')) match = false;
       if (ex.isdir !== undefined && !tag.includes('data-isdir="' + ex.isdir + '"')) match = false;
+      if (ex.which !== undefined && !tag.includes('data-which="' + ex.which + '"')) match = false;
       if (match) return { tag, target: {
         dataset: Object.assign({ action }, ex),
         closest(sel) { return sel === '[data-action]' ? this : null; },
@@ -198,9 +200,7 @@ if (controlState('connect') !== 'enabled') fail('server/export/uid/gid did not e
 click('connect');
 has('Connect disabled while working', 'data-action="connect" disabled');
 await waitForHtml('Build the spec', 'connect lands on Build spec');
-// The probe no longer defaults to the folder to repair — it starts empty
-// and follows the FOLDER EXAMPLE once one is set (13.1).
-has('probe starts empty after Connect', 'id="f-probe" data-field="f-probe" type="text" value=""');
+has('test folder starts empty after Connect', 'id="test-folder" data-field="test-folder" type="text" value=""');
 // The Connect result line (identity + warnings, review item 25) lives on the
 // Connect screen: step back to it, assert, and reconnect the same target.
 click('back', { step: 'connect' });
@@ -210,92 +210,74 @@ has('connect result names the committed target', 'Connected to <code>fb.example<
 click('connect');
 await waitForHtml('Build the spec', 'reconnect keeps Build (no spec yet)');
 
-// ---- 2 Build: refusal path first (audit-carrying exemplars, design 13.2) ----
-input('f-dir', '/data/ediscovery/case-001');
-input('f-file', '/data/ediscovery/case-001/exhibit.pdf');
-click('build');
-await waitForHtml('These are the permissions you marked', 'the read lands on phase 2 even when refused');
-has('refusal shows the ACL view too', 'aclpanel');
-has('refusal: Save spec for CLI', 'Save spec for CLI');
-has('refusal: Choose different examples', 'Choose different examples');
-has('refusal names SACL', 'audit (SACL)');
-lacks('refusal has no Use this spec', 'Use this spec');
-click('reset-examples');
-await waitForHtml('value=""', 'reset clears the exemplar fields');
-
-// ---- 2 Build: browse dialog (one-level list, not a tree) ----
-input('f-dir', '/data/templates');
-click('browse', { fieldTarget: 'f-dir' });
-has('browse shows loading at once', 'Loading');
-has('Choose disabled while loading', 'data-action="browse-choose" disabled');
-ok('background inert while the dialog is open', els.main.attrs.inert === '');
-await waitForHtml('index.json', 'dialog lists the export folder');
-click('browse-enter', { path: '/data/templates' });
-await waitForHtml('legacy-smb.dat', 'dialog lists one level');
-click('browse-choose');
-await waitForHtml('value="/data/templates"', 'dialog writes the field');
-ok('background live again after the dialog closes', els.main.attrs.inert === undefined);
-// Design 13.1: the example set the probe by default (field stays editable).
-has('probe defaults to the folder example', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
-
-// ---- 2 Build: success = a READ on phase 2; only "Use this spec" continues ----
-input('f-file', '/data/templates/file.txt');
-if (controlState('build') !== 'enabled') fail('typing both exemplars did not enable Read examples'); else ok('Read examples enables on the dependent input event');
-click('build');
-await waitForHtml('These are the permissions you marked', 'read succeeds into phase 2');
-has('both example panels shown', 'aclpanel');
+// ---- 2 Build: permanent tree, per-selection reads, examples on one screen ----
+await waitForHtml('data-path="/data/templates"', 'Build lists the tree without a proof');
+has('no-proof copy', 'Choose a test folder to show permissions');
+lacks('old exemplar fields removed', 'id="f-dir"');
+lacks('Build example Browse dialog opener removed', 'data-action="browse-tree"');
+input('test-folder', '/data/scratch');
+click('set-test-folder');
+await waitForHtml('Safe reads proven', 'one proof for selections');
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await waitForHtml('Owner id: 1000', 'clicked folder read at once');
 has('folder mode as read', 'Mode 0770 (rwxrwx---) (read from the server)');
 has('principal labels in plain words', 'Owner (owner@)');
-has('resulting rules shown', 'Every folder under the folder to repair gets the folder permissions (5 entries).');
-lacks('the ids-not-read note is gone now that ids are read', 'Owner and group ids are not read');
-has('the folder owner ids are shown', 'Owner id: 1000   Group id: 100');
-has('the file owner name state is shown', 'Owner: a name, not a numeric id');
-has('the file group id is shown beside it', 'Group id: 101');
-has('the SMB note is stated', 'SMB-only state (protected, auto-inherit) is not visible over NFS');
-lacks('the read does not advance the step', 'Folder to repair');
-has('Use this spec is the primary', 'data-action="use-spec">Use this spec');
-// Editing an example after the read discards it: the screen is back on
-// phase 1 with the same typed values (design 13.2's read belongs to the pair
-// it names).
-input('f-file', '/data/templates/file.txt');
-has('editing an example discards the read', 'Read examples');
-lacks('the discarded read is gone', 'Use this spec');
-click('build');
-await waitForHtml('Use this spec', 'a re-read reaches phase 2 again');
+click('use-folders');
+has('folder example marked', 'folder example');
+await waitForHtml('data-path="/data/templates/file.txt"', 'selected folder expanded');
+click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+await waitForHtml('Group id: 101', 'clicked file read at once');
+has('file owner name state shown', 'Owner: a name, not a numeric id');
+click('use-files');
+has('file example marked', 'file example');
+has('both example slots', 'Folders copy from');
+lacks('selection and marking do not advance', 'Folder to repair');
 has('CLI equivalent behind Details', 'build-spec');
 has('CLI line labelled POSIX sh', 'CLI equivalent — POSIX sh');
 has('CLI line labelled PowerShell', 'CLI equivalent — PowerShell');
-
-// ---- "Use this spec" is the only thing that freezes the bytes and moves on ----
 click('use-spec');
-await waitForHtml('Folder to repair', 'Use this spec lands on Scan');
+await waitForHtml('Folder to repair', 'Use This Spec lands on Scan');
 
-// ---- Item 16: after a RE-READ refusal, "Save spec for CLI" must write the
-// refused bytes now on screen, not the accepted DACL spec in the flow. ----
+// A changed, audited capture stages and saves its OWN bytes, never accepted
+// DACL bytes from the earlier successful capture.
 {
   click('back', { step: 'build' });
-  await waitForHtml('Continue to Scan', 'phase 1 offers the accepted spec again');
+  await waitForHtml('Continue to Scan', 'accepted spec offers Continue');
+  click('tree-toggle', { path: '/data/ediscovery' });
+  await waitForHtml('data-path="/data/ediscovery/case-001"', 'audited folder listed');
+  click('tree-select', { path: '/data/ediscovery/case-001', isdir: '1' });
+  await waitForHtml('Audit entries (1)', 'audited folder flagged');
+  click('use-folders');
+  await waitForHtml('data-path="/data/ediscovery/case-001/exhibit.pdf"', 'audited file listed');
+  click('tree-select', { path: '/data/ediscovery/case-001/exhibit.pdf', isdir: '0' });
+  await waitForHtml('Audit entries (1)', 'audited file flagged');
+  click('use-files');
   const origSave = m.api.saveSpec;
   let savedYaml = null;
   m.api.saveSpec = (yaml, name) => { savedYaml = String(yaml); return origSave(yaml, name); };
-  input('f-dir', '/data/ediscovery/case-001');
-  input('f-file', '/data/ediscovery/case-001/exhibit.pdf');
-  click('build');
-  await waitForHtml('Choose different examples', 're-read reaches the SACL refusal');
+  click('use-spec');
+  await waitForHtml('These permissions changed since you viewed them.', 'audited capture staged');
+  has('refusal: Save spec for CLI', 'Save spec for CLI');
+  has('refusal disables acceptance', 'data-action="use-spec" disabled');
   click('save-spec');
   await waitForHtml('Saved to', 'save reports a path');
-  if (savedYaml !== null && savedYaml.indexOf('U:fdS') >= 0 && savedYaml.indexOf('A:fd:OWNER@') < 0) {
-    ok('saved the refused bytes, not the old DACL spec');
-  } else {
-    fail('Save spec after refusal wrote: ' + JSON.stringify(String(savedYaml).slice(0, 80)));
-  }
+  ok('saved refused bytes, not accepted DACL bytes', savedYaml !== null && savedYaml.indexOf('U:fdS') >= 0 && savedYaml.indexOf('A:fd:OWNER@') < 0);
   m.api.saveSpec = origSave;
-  click('reset-examples'); // back to the accepted spec on screen
-  await waitForHtml('Continue to Scan', 'journey resumes after the refusal detour');
+  click('clear-example', { which: 'dir' });
+  click('clear-example', { which: 'file' });
+  click('tree-toggle', { path: '/data/templates' });
+  click('tree-select', { path: '/data/templates', isdir: '1' });
+  await waitForHtml('Owner id: 1000', 'original folder re-read');
+  click('use-folders');
+  await waitForHtml('data-path="/data/templates/file.txt"', 'original file visible');
+  click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+  await waitForHtml('Group id: 101', 'original file re-read');
+  click('use-files');
+  await waitForHtml('Continue to Scan', 'restoring accepted marks restores Continue');
+  click('continue-scan');
 }
 
 // ---- 3 Scan (design 13.1: the folder to repair is chosen HERE) ----
-click('continue-scan');
 has('scan ready screen asks for the folder', 'Folder to repair');
 has('the ordinary pre-scan screen still backs to Build', 'data-action="back" data-step="build">Back');
 has('scan offers Browse for the folder', 'data-field-target="f-folder"');
@@ -514,43 +496,21 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
 	click('back', { step: 'scan' });
 	await waitForHtml('Some objects differ', 'back on the scan result');
 	click('back', { step: 'build' });
-	await waitForHtml('Continue to Scan', 'back on Build phase 1');
-	lacks('the tree dialog is not open yet', 'tree-filter');
-	has('Build Details offers Browse the full tree', 'data-action="browse-tree"');
-	// Focus the Folder field so Choose has a named target (13.3).
-	for (const fn of (main.handlers.focusin || [])) fn({ target: { id: 'f-dir', dataset: {} } });
-	click('browse-tree');
-	has('tree dialog is modal', 'aria-modal="true"');
-	has('tree dialog has the filter box', 'id="tree-filter"');
-	ok('background inert while the tree dialog is open', els.main.attrs.inert === '');
-	has('tree root starts loading', 'data-action="browse-choose" disabled');
-	await waitForHtml('data-action="tree-select" data-isdir="1" data-path="/data/templates"', 'tree lazily lists the export root');
-	has('breadcrumb carries the root crumb', 'data-action="tree-crumb" data-path="/data"');
-	has('expandable rows carry the twist', 'data-action="tree-toggle" data-path="/data/templates"');
-	await waitForHtml('data-action="browse-choose">Choose this folder', 'Choose arms once the listing lands');
+	await waitForHtml('Build the spec', 'back on the one-screen Build step');
+	lacks('Build example tree dialog is gone', 'aria-modal="true"');
+	has('permanent Build tree filter', 'id="build-tree-filter"');
+	has('breadcrumb on the permanent tree', 'data-action="tree-crumb" data-path="/data"');
+	await waitForHtml('data-path="/data/templates"', 'Build tree reloaded');
+has('expandable rows on the permanent tree', 'data-action="tree-toggle" data-path="/data/templates"');
 	click('tree-select', { path: '/data/templates', isdir: '1' });
-	await waitForHtml('data-path="/data/templates/readme.md"', 'selecting a folder expands and lazily lists it');
-	has('breadcrumb grew to the selection', 'data-action="tree-crumb" data-path="/data/templates"');
-	// Filter: case-insensitive substring over the SELECTED folder's entries;
-	// the rest of the tree stays visible.
-	for (const fn of (dialog.handlers.input || [])) fn({ target: { id: 'tree-filter', dataset: { field: 'tree-filter' }, value: 'READ' } });
-	const dhas = (name, needle) => (dialog._html.includes(needle) ? ok(name) : fail(name + ': missing ' + JSON.stringify(needle)));
-	const dlacks = (name, needle) => (dialog._html.includes(needle) ? fail(name + ': present ' + JSON.stringify(needle)) : ok(name));
-	dhas('filter keeps the case-insensitive match', 'readme.md');
-	dlacks('filter drops the non-matching entry', 'legacy-smb.dat');
-	dhas('filter leaves the root listing alone', 'projects');
-	for (const fn of (dialog.handlers.input || [])) fn({ target: { id: 'tree-filter', dataset: { field: 'tree-filter' }, value: '' } });
-	dhas('clearing the filter restores the entries', 'legacy-smb.dat');
-	click('browse-choose');
-	await waitForHtml('id="f-dir" data-field="f-dir" type="text" value="/data/templates"', 'Choose fills the last-focused field with the listing EXACT characters');
-	ok('tree dialog closed after Choose', !dialog._html.includes('tree-filter'));
-	ok('background live again after the tree dialog', els.main.attrs.inert === undefined);
-	// Escape/focus trap share the one-level dialog's wiring: Cancel exits.
-	click('browse-tree');
-	await waitForHtml('id="tree-filter"', 'tree reopened');
-	click('browse-close');
-	await waitForHtml('Continue to Scan', 'Cancel closes the tree dialog back on Build');
-	ok('tree dialog closed by Cancel', !dialog._html.includes('tree-filter'));
+	await waitForHtml('data-path="/data/templates/readme.md"', 'selecting expands and lists');
+	input('build-tree-filter', 'READ');
+	has('Build filter keeps the case-insensitive match', 'readme.md');
+	lacks('Build filter drops non-matches', 'legacy-smb.dat');
+	has('Build filter leaves the root listing', 'projects');
+	input('build-tree-filter', '');
+	has('clearing Build filter restores entries', 'legacy-smb.dat');
+	has('fixed Build footer read-only line', 'This step only reads. Nothing is written to the tree.');
 }
 
 if (failed) process.exit(1);

@@ -187,6 +187,9 @@ function ok(name, cond) {
   if (arguments.length < 2 || cond) console.log('ok   ' + name);
   else fail(name);
 }
+function eq(name, actual, expected) {
+  ok(name + ': expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(actual), JSON.stringify(actual) === JSON.stringify(expected));
+}
 const hay = () => main._html + (dialog ? dialog._html : '');
 const has = (name, needle) => (hay().includes(needle) ? ok(name) : fail(name + ': missing ' + JSON.stringify(needle)));
 const lacks = (name, needle) => (hay().includes(needle) ? fail(name + ': present ' + JSON.stringify(needle)) : ok(name));
@@ -255,6 +258,22 @@ async function connectJourney() {
   input('f-gid', '1000');
   click('connect');
   await waitForHtml('Build the spec', 'connected -> Build spec');
+  await waitForHtml('data-path="/data/templates"', 'Build tree lists the export');
+}
+async function proveJourney(dir) {
+  input('test-folder', dir || '/data/scratch');
+  click('set-test-folder');
+  await waitForHtml('Safe reads proven', 'safe-read proof passed');
+}
+async function markExamplesJourney() {
+  await proveJourney('/data/scratch');
+  click('tree-select', { path: '/data/templates', isdir: '1' });
+  await waitForHtml('Owner id: 1000', 'folder example read');
+  click('use-folders');
+  await waitForHtml('data-path="/data/templates/file.txt"', 'folder expanded');
+  click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+  await waitForHtml('Group id: 101', 'file example read');
+  click('use-files');
 }
 
 /*BODY*/
@@ -286,60 +305,42 @@ func runReviewDriver(t *testing.T, name, body string) {
 func TestFrontendStaleCapture(t *testing.T) {
 	runReviewDriver(t, "stale_capture.mjs", `
 await connectJourney();
-
-const success = { yaml: 'protocol: nfsv4\\n', dirAces: ['A:fd:OWNER@:rwaDxtTcCoy'], fileAces: ['A::OWNER@:r'], dirMode: 0o770, fileMode: 0o660, daclOnly: true, refusal: '' };
+await markExamplesJourney();
+const success = { yaml: 'protocol: nfsv4\\n', dirAces: ['A:fd:OWNER@:rwaDxtTcCoy'], fileAces: ['A::OWNER@:r'], dirMode: 0o770, fileMode: 0o660, dirSacl: [], fileSacl: [], daclOnly: true, refusal: '' };
 const orig = m.api.buildSpec;
 
-// (a) session lost mid-read: the reply of the read that dialed the dead
-// session must not open phase 2 after a reconnect.
+// A reconnect retires the pending capture and its comparison baseline.
 let resolveA;
 m.api.buildSpec = () => new Promise((r) => { resolveA = r; });
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/file.txt');
-click('build');
-has('read in flight: Read examples shows its busy label', 'Reading');
-ok('Browse frozen while a read runs', /id="browse-f-dir"[^>]*disabled/.test(main._html));
-ok('full-tree frozen while a read runs', /id="browse-tree"[^>]*disabled/.test(main._html));
+click('use-spec');
+has('Use This Spec disabled while capture runs', 'data-action="use-spec" disabled');
 await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() });
 await waitForHtml('reconnect on the Connect screen', 'session loss banner');
 click('connect');
-await waitForHtml('Build the spec', 'back on Build after the reconnect');
+await waitForHtml('Build the spec', 'back on Build after reconnect');
 resolveA({ ...success });
 await sleep(80);
-lacks('the lost-session reply opens no phase 2', 'These are the permissions you marked');
-lacks('no Use this spec from the discarded read', 'Use this spec');
-ok('fields unlocked after the discard', !/id="f-dir"[^>]*disabled/.test(main._html));
+lacks('lost-session capture does not move to Scan', 'Folder to repair');
+lacks('lost-session capture is not staged', 'These permissions changed since you viewed them.');
 
-// (b) Back mid-read: leaving the screen discards the pending read.
+// Back during a capture discards that launch; a later reply cannot land.
+await markExamplesJourney();
 let resolveB;
 m.api.buildSpec = () => new Promise((r) => { resolveB = r; });
-click('build');
+click('use-spec');
 click('back', { step: 'connect' });
-await waitForHtml('Connect to your FlashBlade', 'Back mid-read lands on Connect');
+await waitForHtml('Connect to your FlashBlade', 'Back mid-capture lands on Connect');
 click('connect');
-await waitForHtml('Build the spec', 'reconnected again');
+await waitForHtml('Build the spec', 'back on Build again');
 resolveB({ ...success });
 await sleep(80);
-lacks('the back-discarded reply opens no phase 2', 'These are the permissions you marked');
-lacks('no Use this spec after Back-during-read', 'Use this spec');
+lacks('Back-discarded capture not staged', 'These permissions changed since you viewed them.');
 
-// (c) the input revision moved mid-read: the reply describes a scope the
-// screen no longer names. (The export field's input handler is id-keyed; a
-// scope edit is exactly the scopeChanged the Connect screen would dispatch.)
-let resolveC;
-m.api.buildSpec = () => new Promise((r) => { resolveC = r; });
-click('build');
-input('f-export', '/other');
-resolveC({ ...success });
-await sleep(80);
-lacks('the scope-moved reply is discarded', 'Use this spec');
-input('f-export', '/data');
-
-// (d) a fresh read still lands (the guards must not wedge the flow).
+// A newer valid capture still accepts normally.
+await markExamplesJourney();
 m.api.buildSpec = orig;
-click('build');
-await waitForHtml('Use this spec', 'a live read reaches phase 2');
-has('phase 2 names the FROZEN exemplar pair', '/data/templates/file.txt');
+click('use-spec');
+await waitForHtml('Folder to repair', 'fresh capture accepted');
 m.api.buildSpec = orig;
 `)
 }
@@ -352,7 +353,6 @@ m.api.buildSpec = orig;
 func TestFrontendProbeDefault(t *testing.T) {
 	runReviewDriver(t, "probe_default.mjs", `
 await connectJourney();
-
 const orig = m.api.buildSpec;
 const reqs = [];
 m.api.buildSpec = (req) => { reqs.push(JSON.parse(JSON.stringify(req))); return orig(req); };
@@ -360,43 +360,27 @@ m.api.buildSpec = (req) => { reqs.push(JSON.parse(JSON.stringify(req))); return 
 // Type the folder example ONE CHARACTER AT A TIME. The old controller stored
 // the first keystroke into the probe field and never followed it; the
 // effective probe must only ever be the whole example (or an override).
-const full = '/data/templates';
-for (let i = 1; i <= full.length; i++) input('f-dir', full.slice(0, i));
-input('f-file', '/data/templates/file.txt');
-click('build');
-await waitForHtml('These are the permissions you marked', 'first read lands');
-if (reqs.length === 1 && reqs[0].folder === full && reqs[0].file === '/data/templates/file.txt' && reqs[0].probeDir === full) {
-  ok('capture used the folder example in full as the probe');
+const full = '/data/scratch';
+for (let i = 1; i <= full.length; i++) input('test-folder', full.slice(0, i));
+click('set-test-folder');
+await waitForHtml('Safe reads proven', 'typed proof lands');
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await waitForHtml('Owner id: 1000', 'folder read');
+click('use-folders');
+await waitForHtml('data-path="/data/templates/file.txt"', 'file listed');
+click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+await waitForHtml('Group id: 101', 'file read');
+click('use-files');
+click('use-spec');
+await waitForHtml('Folder to repair', 'capture accepted');
+if (reqs.length === 1 && reqs[0].folder === '/data/templates' && reqs[0].file === '/data/templates/file.txt' && reqs[0].probeDir === full) {
+  ok('capture carries the proven test folder and marked paths');
 } else {
-  fail('partial probe captured: ' + JSON.stringify(reqs.map((r) => r.probeDir)));
+  fail('wrong one-screen capture: ' + JSON.stringify(reqs));
 }
-has('the probe field DISPLAYS the derived default', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
-lacks('no partial probe ever rendered', 'value="/d"');
-lacks('no bare-slash probe rendered', 'id="f-probe" data-field="f-probe" type="text" value="/"');
-
-// A typed override survives changing the folder example.
-click('reset-examples');
-await waitForHtml('Read examples', 'phase 1 after choosing different examples');
-input('f-probe', '/data/scratch');
-input('f-dir', '/data/templatesX');
-input('f-file', '/data/templates/file.txt');
-click('build');
-await waitForHtml('These are the permissions you marked', 'override read lands');
-const r2 = reqs[reqs.length - 1];
-if (r2 && r2.folder === '/data/templatesX' && r2.probeDir === '/data/scratch') ok('the typed override stands through an example change');
-else fail('override lost: ' + JSON.stringify(r2));
-has('the override is what the field shows', 'id="f-probe" data-field="f-probe" type="text" value="/data/scratch"');
-
-// Clearing the override puts the default back on the CURRENT example.
-click('reset-examples');
-await waitForHtml('Read examples', 'phase 1 again');
-input('f-probe', '');
-input('f-dir', '/data/projects');
-click('build');
-await waitForHtml('These are the permissions you marked', 're-derived read lands');
-const r3 = reqs[reqs.length - 1];
-if (r3 && r3.folder === '/data/projects' && r3.probeDir === '/data/projects') ok('a cleared override re-derives from the folder example');
-else fail('re-derivation failed: ' + JSON.stringify(r3));
+click('back', { step: 'build' });
+await waitForHtml('Use This Spec', 'marks survive');
+has('last successful test folder remains the field default', 'value="/data/scratch"');
 `)
 }
 
@@ -412,10 +396,7 @@ else fail('re-derivation failed: ' + JSON.stringify(r3));
 func TestFrontendExemplarEditInvalidates(t *testing.T) {
 	runReviewDriver(t, "exemplar_edit_invalidates.mjs", `
 await connectJourney();
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/file.txt');
-click('build');
-await waitForHtml('Use this spec', 'read landed');
+await markExamplesJourney();
 click('use-spec');
 await waitForHtml('Folder to repair', 'Use this spec lands on Scan');
 input('f-folder', '/data/projects');
@@ -426,17 +407,15 @@ await waitForHtml('Some objects differ', 'mismatch verdict');
 has('the fresh scan offers Preview apply', '>Preview apply');
 
 click('back', { step: 'build' });
-await waitForHtml('Continue to Scan', 'Build phase 1 after the scan');
-has('Continue is live while the fields still match the accepted pair', 'data-action="continue-scan">');
+await waitForHtml('Continue to Scan', 'Build after the scan');
+has('Continue is live while marks match the accepted pair', 'data-action="continue-scan">');
 
-// Edit an EXAMPLE after the scan result: the fields now name a pair the
-// accepted bytes were NOT read from. Continue must be disabled BY THAT
-// KEYSTROKE (no repaint happens on a plain phase-1 edit — the live gate has
-// to do it), with the reason on screen.
-input('f-dir', '/data/templates2');
-has('the keystroke disabled Continue', 'data-action="continue-scan" disabled');
-lacks('no live Continue survives the edit', 'data-action="continue-scan">');
-has('the disabled Continue says why', 'The examples changed since this spec was accepted');
+// Re-marking an example invalidates downstream immediately and removes
+// Continue. Scan stays locked until a fresh capture is accepted.
+click('tree-select', { path: '/data/projects', isdir: '1' });
+await waitForHtml('Owner id: 1000', 'replacement folder read');
+click('use-folders');
+lacks('no Continue survives a changed mark', 'data-action="continue-scan"');
 
 // The same rule must hold on the Scan side: reconnect to the SAME target
 // (the flow lands there whenever a spec stands) — Scan starts with the
@@ -449,16 +428,19 @@ await waitForHtml('Folder to repair', 'reconnect lands on Scan (a spec stands)')
 has('Scan is locked for the contradicted spec', 'data-action="start-scan" disabled');
 has('the Scan screen says why', 'The examples changed since this spec was accepted');
 
-// Back on Build the contradiction is still what blocks Continue.
+// Restore the original folder example; the fresh capture then unlocks Scan.
 click('back', { step: 'build' });
 await waitForHtml('Build the spec', 'Build again');
-has('Continue stays disabled on Build', 'data-action="continue-scan" disabled');
-
-// A fresh read + Use this spec + a new scan re-arms the gate honestly.
-click('build');
-await waitForHtml('Use this spec', 're-read reached phase 2');
+await waitForHtml('data-path="/data/templates"', 'Build tree reloaded after reconnect');
+await proveJourney('/data/scratch');
+click('tree-toggle', { path: '/data/templates' });
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await waitForHtml('Own entries', 'original folder read');
+click('use-folders');
 click('use-spec');
-await waitForHtml('Folder to repair', 'back on Scan after Use this spec');
+await waitForHtml('These permissions changed since you viewed them.', 'proof-ended baselines require staged capture');
+click('use-spec');
+await waitForHtml('Folder to repair', 'back on Scan after staged acceptance');
 has('the fresh spec unlocks Scan again', 'data-action="start-scan">Scan</button>');
 const scanDone2 = new Promise((res) => m.onScanDone(res));
 click('start-scan');
@@ -476,49 +458,23 @@ has('the fresh scan re-arms Preview apply', '>Preview apply');
 func TestFrontendTreeChooseTarget(t *testing.T) {
 	runReviewDriver(t, "tree_choose_target.mjs", `
 await connectJourney();
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/readme.md');
-
-// Last focus was the FILE field: the tree targets it and lists its parent.
-focusIn(main, 'f-file');
-click('browse-tree');
-has('the tree opens on the focused File field value', '<code>/data/templates/readme.md</code>');
-await waitForHtml('data-action="tree-select" data-isdir="0" data-path="/data/templates/file.txt"', 'the file rows list');
-click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
-await waitForHtml('>Choose this file', 'a file pick arms Choose');
-click('browse-choose');
-await waitForHtml('id="f-file" data-field="f-file" type="text" value="/data/templates/file.txt"', 'Choose fills the FILE field with a different path');
-has('the Folder field kept its own value', 'id="f-dir" data-field="f-dir" type="text" value="/data/templates"');
-
-// A remembered focus on the SCAN screen's folder field is a hidden field on
-// Build: the tree must default to Folder (never fill the hidden field).
-focusIn(main, 'f-folder');
-click('browse-tree');
-await waitForHtml('data-action="tree-select" data-isdir="1" data-path="/data/projects"', 'the tree defaults to the visible Folder field and lists the export');
-click('tree-select', { path: '/data/projects', isdir: '1' });
-// A selected folder must have LISTED before Choose arms (item 19): wait for
-// its own child row, not just the button label.
-await waitForHtml('data-path="/data/projects/alpha"', 'the picked folder listed its children');
-click('browse-choose');
-await waitForHtml('id="f-dir" data-field="f-dir" type="text" value="/data/projects"', 'Choose fills the visible Folder field, not the hidden one');
-
-// Across the Build -> Scan transition the targets swap: on Scan the remembered
-// File focus is hidden, so Choose must fill Folder to repair.
-input('f-file', '/data/projects/notes.txt');
-click('build');
-await waitForHtml('Use this spec', 'spec read lands');
+lacks('Build no longer opens the example tree dialog', 'data-action="browse-tree"');
+lacks('Build no longer has example path fields', 'id="f-dir"');
+await markExamplesJourney();
 click('use-spec');
 await waitForHtml('Folder to repair', 'on the Scan screen');
 focusIn(main, 'f-file'); // stale: the file field is not on this screen
 click('browse-tree');
 await waitForHtml('data-action="tree-crumb" data-path="/data"', 'the Scan tree roots at the export for its own field');
-await waitForHtml('data-action="tree-select" data-isdir="1" data-path="/data/ediscovery"', 'the Scan tree lists the export');
+await waitForHtml('data-path="/data/ediscovery"', 'the Scan tree lists the export');
 click('tree-select', { path: '/data/ediscovery', isdir: '1' });
 await waitForHtml('data-path="/data/ediscovery/case-001"', 'the picked scan folder listed its children');
 click('browse-choose');
 await waitForHtml('id="f-folder" data-field="f-folder" type="text" value="/data/ediscovery"', 'on Scan, Choose fills Folder to repair');
 click('back', { step: 'build' });
-has('the Build folder still holds its own pick', 'id="f-dir" data-field="f-dir" type="text" value="/data/projects"');
+has('the marked Build folder still holds its own path', 'Folders copy from');
+has('marked folder path', '/data/templates');
+lacks('Build did not grow a hidden input', 'id="f-dir"');
 `)
 }
 
@@ -531,9 +487,9 @@ has('the Build folder still holds its own pick', 'id="f-dir" data-field="f-dir" 
 func TestFrontendTreeFocusAndTrap(t *testing.T) {
 	runReviewDriver(t, "tree_focus_trap.mjs", `
 await connectJourney();
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/file.txt');
-focusIn(main, 'f-dir');
+await markExamplesJourney();
+click('use-spec');
+await waitForHtml('Folder to repair', 'Scan screen for folder Browse');
 click('browse-tree');
 has('a listing is pending', 'data-action="browse-choose" disabled');
 
@@ -560,11 +516,11 @@ ok('Shift+Tab from the first stop wraps to the last', ev.__pd && document.active
 // Focus the filter, position the caret, then let the pending listing LAND.
 // Its re-render must hand focus and the caret straight back.
 first.focus();
-dialogInput('rea');
+dialogInput('pro');
 const fe = els['tree-filter'];
-fe.value = 'READ';
+fe.value = 'PRO';
 fe.selectionStart = 2;
-await waitForHtml('data-action="tree-select"', 'the pending listing landed');
+await waitForHtml('data-action="tree-select" data-kind=', 'the pending listing landed');
 await sleep(30);
 ok('the listing response kept focus in the filter box', document.activeElement && document.activeElement.id === 'tree-filter');
 if (fe.sel && fe.sel[0] === 2 && fe.sel[1] === 2) ok('the caret survived the listing response', true);
@@ -573,104 +529,58 @@ ok('the listing response did NOT grab focus for the heading', document.activeEle
 `)
 }
 
-// TestFrontendReconnectDiscardsRead pins review round 2, item 2: a read
-// result that was never accepted is a claim about the connection it ran on.
-// A session loss drops it immediately, and the reconnect that follows must
-// find phase 1 — "Use this spec" can never freeze bytes whose safe-read
-// proof ran on the dead connection. (Phase 2 has no Back button of its own,
-// so the session-loss route is the one that puts an unaccepted read on
-// screen next to a live Connect — exactly the "session lost then connect"
-// the review names; doConnect clears the pending read for every reconnect,
-// including a server/export change made without a loss.)
+// TestFrontendReconnectDiscardsRead proves a reconnect ends the frontend
+// proof, clears every cached panel baseline, and forces even an identical
+// capture through the changed-values staging decision before acceptance.
 func TestFrontendReconnectDiscardsRead(t *testing.T) {
 	runReviewDriver(t, "reconnect_discards_read.mjs", `
 await connectJourney();
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/file.txt');
-click('build');
-await waitForHtml('Use this spec', 'a read landed (never accepted)');
-
+await markExamplesJourney();
 await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() });
-await waitForHtml('reconnect on the Connect screen', 'the loss lands on Connect');
-
+await waitForHtml('reconnect on the Connect screen', 'loss lands on Connect');
 click('connect');
-await waitForHtml('Build the spec', 'reconnected to Build (no spec was accepted)');
-lacks('the previous connection read is gone', 'Use this spec');
-lacks('no refusal view survives the reconnect either', 'Choose different examples');
-has('phase 1 stands with the typed fields', 'Read examples');
-has('the folder example survived', 'id="f-dir" data-field="f-dir" type="text" value="/data/templates"');
-has('the probe default is still derived from it', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
+await waitForHtml('Build the spec', 'reconnected to Build');
+await waitForHtml('data-path="/data/templates"', 'tree reloaded after reconnect');
+has('old proof ended', 'Choose a test folder to show permissions');
+has('marks survived reconnect', 'folder example');
+lacks('no old read chip survived', '>read<');
 
-// A read on the NEW connection still works (the guard must not wedge the flow).
-click('build');
-await waitForHtml('Use this spec', 'fresh read on the new session');
-has('the fresh read is acceptable', 'data-action="use-spec">Use this spec');
+// The old baselines are null, so even an identical fresh capture stages for
+// a deliberate second press instead of accepting old connection bytes.
+click('use-spec');
+await waitForHtml('These permissions changed since you viewed them.', 'identical capture after reconnect staged');
+click('use-spec');
+await waitForHtml('Folder to repair', 'second press accepted fresh capture');
 `)
 }
 
-// TestFrontendProbeDisplayLiveAndPaddedProbe walks review round 2's items 3
-// and 4 on the frontend: the Probe field's DISPLAYED value is the derived
-// default after EVERY folder keystroke (before any repaint — the assertion
-// runs before Read examples is even clicked, and the sent request must
-// match), an explicit override is never overwritten, and a padded probe is
-// refused in the plain padded-path words BEFORE any request leaves the app.
+// TestFrontendProbeDisplayLiveAndPaddedProbe preserves typed test-folder
+// characters and refuses a padded segment before any proof request.
 func TestFrontendProbeDisplayLiveAndPaddedProbe(t *testing.T) {
 	runReviewDriver(t, "probe_live_padded.mjs", `
 await connectJourney();
-const orig = m.api.buildSpec;
-const reqs = [];
-m.api.buildSpec = (req) => { reqs.push(JSON.parse(JSON.stringify(req))); return orig(req); };
+let proofs = 0;
+const realProve = m.api.proveReads;
+m.api.proveReads = (dir) => { proofs++; return realProve(dir); };
+input('test-folder', '/data/scratch');
+has('typed test folder stays exact before proof', 'value="/data/scratch"');
+click('set-test-folder');
+await waitForHtml('Safe reads proven', 'proof used complete value');
+eq('one proof per Set Test Folder press', proofs, 1);
+lacks('no obsolete probe field', 'id="f-probe"');
 
-const full = '/data/scratch';
-for (let i = 1; i <= full.length; i++) {
-  input('f-dir', full.slice(0, i));
-  const shown = 'id="f-probe" data-field="f-probe" type="text" value="' + full.slice(0, i) + '"';
-  if (!main._html.includes(shown)) {
-    fail('the Probe field lagged the folder at keystroke ' + i + ' (no repaint has happened): ' + shown);
-    break;
-  }
-}
-ok('the Probe field tracked the folder example keystroke by keystroke');
-input('f-file', '/data/scratch/x.txt');
-has('what is displayed equals what Read examples will send', 'id="f-probe" data-field="f-probe" type="text" value="/data/scratch"');
-
-click('build');
-await waitForHtml('Use this spec', 'the first read lands');
-if (reqs[0] && reqs[0].folder === full && reqs[0].probeDir === full) ok('the display was honest: the sent probe matched it');
-else fail('first request: ' + JSON.stringify(reqs[0]));
-
-// An explicit override is the operator's value: folder typing must not
-// overwrite it, live or rendered.
-click('reset-examples');
-input('f-probe', '/data/templates');
-click('build');
-await waitForHtml('Use this spec', 'the override read lands');
-click('reset-examples');
-has('the override is what the field shows', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
-input('f-dir', '/data/scratchY');
-has('folder typing does not overwrite the override', 'id="f-probe" data-field="f-probe" type="text" value="/data/templates"');
-
-// Clearing the override puts the live derivation back on the NEW folder.
-input('f-probe', '');
-input('f-dir', '/data/scratchY');
-has('a cleared override re-derives live', 'id="f-probe" data-field="f-probe" type="text" value="/data/scratchY"');
-
-// Review round 2, item 4: a padded PROBE gets the same refusal as a padded
-// exemplar, before any request leaves the app.
-input('f-probe', '/data/scratchY ');
-click('build');
-has('the padded probe is refused in the plain padded words', 'A folder name has a space at its start or end. Remove it so the right folder is scanned.');
-if (reqs.length === 2) ok('no request was dialed for a padded probe');
-else fail('the padded probe dialed a request: ' + JSON.stringify(reqs.map((r) => r.probeDir)));
+// Padded names are refused before a request; the backend is never asked to
+// prove a sibling cleaned path.
+input('test-folder', '/data/scratch /');
+click('set-test-folder');
+await waitForHtml('A folder name has a space at its start or end.', 'padded test folder refused');
+eq('padded folder made no proof request', proofs, 1);
 click('dismiss-error');
-has('back on Build after the refusal', 'Read examples');
-input('f-probe', '/data/scratch');
-click('build');
-await waitForHtml('Use this spec', 'the corrected probe read proceeds');
-const last = reqs[reqs.length - 1];
-if (reqs.length === 3 && last.folder === '/data/scratchY' && last.probeDir === '/data/scratch') ok('Read examples sends exactly what the field shows');
-else fail('final request: ' + JSON.stringify(last));
-m.api.buildSpec = orig;
+input('test-folder', '/data/scratch');
+click('set-test-folder');
+await waitForHtml('Safe reads proven', 'corrected folder proves');
+eq('corrected folder makes one new proof', proofs, 2);
+m.api.proveReads = realProve;
 `)
 }
 
@@ -682,44 +592,19 @@ m.api.buildSpec = orig;
 func TestFrontendTreeProbeTarget(t *testing.T) {
 	runReviewDriver(t, "tree_probe_target.mjs", `
 await connectJourney();
-const orig = m.api.buildSpec;
-const reqs = [];
-m.api.buildSpec = (req) => { reqs.push(JSON.parse(JSON.stringify(req))); return orig(req); };
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/file.txt');
+lacks('Build has no probe field in the one-screen layout', 'id="f-probe"');
+lacks('Build opens no example tree dialog', 'data-action="browse-tree"');
 
-// The File field focused last: the dialog names it.
-focusIn(main, 'f-file');
-click('browse-tree');
-has('the dialog names its file target', 'Choosing a file for: File example');
-click('browse-close');
-
-// The Probe field (behind Details) is a valid target on Build.
-focusIn(main, 'f-probe');
-click('browse-tree');
-has('the dialog names the probe as its destination', 'Choosing a folder for: Probe folder');
-await waitForHtml('data-action="tree-select" data-isdir="1" data-path="/data/projects"', 'the probe tree lists the export');
-click('tree-select', { path: '/data/scratch', isdir: '1' });
-await waitForHtml('data-action="browse-choose">Choose this folder', 'Choose arms once the picked folder listed (empty counts as listed)');
-click('browse-choose');
-await waitForHtml('id="f-probe" data-field="f-probe" type="text" value="/data/scratch"', 'Choose fills the PROBE field');
-has('the folder example is untouched by the probe pick', 'id="f-dir" data-field="f-dir" type="text" value="/data/templates"');
-
-// And what it filled is what Read examples sends.
-click('build');
-await waitForHtml('Use this spec', 'the read with the browsed probe lands');
-const last = reqs[reqs.length - 1];
-if (last && last.probeDir === '/data/scratch' && last.folder === '/data/templates') ok('the request carries the browsed probe');
-else fail('probe request: ' + JSON.stringify(last));
-
-// The probe field is not on the Scan screen: its remembered focus must not
-// be a Choose target there.
+// Set Folder on a directory proves there without marking that example.
+click('set-folder', { path: '/data/projects' });
+await waitForHtml('Safe reads proven', 'tree Set Folder proof passed');
+lacks('Set Test Folder does not mark the folder example', '>folder example<');
+await markExamplesJourney();
 click('use-spec');
-await waitForHtml('Folder to repair', 'on the Scan screen');
+await waitForHtml('Folder to repair', 'on Scan');
 focusIn(main, 'f-probe');
 click('browse-tree');
-has('Scan names its own field, never the hidden probe', 'Choosing a folder for: Folder to repair');
-m.api.buildSpec = orig;
+has('Scan names only its visible folder target', 'Choosing a folder for: Folder to repair');
 `)
 }
 
@@ -734,10 +619,7 @@ m.api.buildSpec = orig;
 func TestFrontendApplyScopeAfterEditFolder(t *testing.T) {
 	runReviewDriver(t, "apply_scope_edit_folder.mjs", `
 await connectJourney();
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/file.txt');
-click('build');
-await waitForHtml('Use this spec', 'read landed');
+await markExamplesJourney();
 click('use-spec');
 await waitForHtml('Folder to repair', 'on Scan');
 input('f-folder', '/data/projects');
@@ -793,10 +675,7 @@ lacks('the Preview screen never names the previous run folder', '<dt class="targ
 func TestFrontendEditFolderBackRetarget(t *testing.T) {
 	runReviewDriver(t, "edit_folder_back_retarget.mjs", `
 await connectJourney();
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/file.txt');
-click('build');
-await waitForHtml('Use this spec', 'read landed');
+await markExamplesJourney();
 click('use-spec');
 await waitForHtml('Folder to repair', 'on Scan');
 input('f-folder', '/data/projects');
@@ -835,11 +714,11 @@ await waitForHtml('Build the spec', 'the FIRST Back click after the edit lands o
 func TestFrontendTreeFocusKeys(t *testing.T) {
 	runReviewDriver(t, "tree_focus_keys.mjs", `
 await connectJourney();
-input('f-dir', '/data/templates');
-input('f-file', '/data/templates/file.txt');
-focusIn(main, 'f-dir');
+await markExamplesJourney();
+click('use-spec');
+await waitForHtml('Folder to repair', 'Scan folder Browse opener');
 click('browse-tree');
-await waitForHtml('data-action="tree-select" data-isdir="1" data-path="/data/projects"', 'the export root listed');
+await waitForHtml('data-path="/data/projects"', 'the export root listed');
 
 // Stable focus keys on every interactive tree control.
 has('breadcrumb focus key', 'id="crumb-%2Fdata"');

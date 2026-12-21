@@ -889,3 +889,155 @@ report();
 `, url, url, url, url)
 	runNodeDriver(t, "api_bindings.mjs", driver)
 }
+
+// TestFrontendFlowOneScreenReads drives proof attempts, latest-selection-wins,
+// symlinks and the 250 ms arrow-key settle against the real app controller.
+func TestFrontendFlowOneScreenReads(t *testing.T) {
+	runReviewDriver(t, "one_screen_reads.mjs", `
+await connectJourney();
+await waitForHtml('data-path="/data/templates"', 'Build tree lists immediately');
+has('no-proof middle-pane copy', 'Choose a test folder to show permissions');
+ok('both Use-for buttons start disabled', (main._html.match(/data-action="use-(?:folders|files)"[^>]*disabled/g) || []).length === 2);
+ok('symlink row is not readable', !/<button[^>]*data-action="tree-select"[^>]*data-path="\/data\/shortcut-to-projects"/.test(main._html));
+has('symlink says not followed', 'link, not followed');
+
+// A row's Set Folder starts the proof. Wrapping the binding records attempts:
+// only the NEWEST proof may settle the state.
+const realProve = m.api.proveReads;
+const pendingProofs = [];
+m.api.proveReads = (dir) => new Promise((resolve, reject) => { pendingProofs.push({ dir, resolve, reject }); });
+click('set-folder', { path: '/data/templates' });
+input('test-folder', '/data/scratch');
+click('set-test-folder');
+ok('two proof calls made', pendingProofs.length === 2 && pendingProofs[0].dir === '/data/templates' && pendingProofs[1].dir === '/data/scratch');
+pendingProofs[1].resolve({ probeDir: '/data/scratch' });
+await waitForHtml('Safe reads proven', 'new proof passes');
+pendingProofs[0].reject(new Error('old proof failed'));
+await sleep(30);
+has('old proofFailed cannot replace new attempt', 'Safe reads proven');
+
+// Fast reselect: the earlier read resolves last and must not draw.
+const realRead = m.api.readObject;
+const readReplies = [];
+m.api.readObject = (path) => new Promise((resolve, reject) => { readReplies.push({ path, resolve, reject }); });
+function result(path, kind) {
+  return { path, kind: kind || (path === '/data/templates' ? 'dir' : 'file'), mode: kind === 'dir' ? 0o770 : 0o660,
+    dacl: [kind === 'dir' ? 'A:fd:OWNER@:r' : 'A::OWNER@:r'], sacl: [],
+    owner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' } };
+}
+click('tree-select', { path: '/data/index.json', isdir: '0' });
+click('tree-toggle', { path: '/data/templates' });
+await waitForHtml('data-path="/data/templates/file.txt"', 'second folder listed');
+click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+ok('one read per clicked selection', readReplies.length === 2 && readReplies[0].path === '/data/index.json' && readReplies[1].path === '/data/templates/file.txt');
+readReplies[1].resolve(result('/data/templates/file.txt', 'file'));
+await waitForHtml('/data/templates/file.txt', 'newest selection drawn');
+readReplies[0].resolve(result('/data/index.json', 'file'));
+await sleep(30);
+ok('stale read reply after fast reselect does not draw', main._html.includes('class="object-panel__path"><code>/data/templates/file.txt</code>') && !main._html.includes('class="object-panel__path"><code>/data/index.json</code>'));
+
+// Arrow keys move immediately, but only the last still selection is read.
+let arrowReads = 0;
+m.api.readObject = (path) => { arrowReads++; return realRead(path); };
+fire(docRoot, { type: 'keydown', key: 'ArrowDown' });
+fire(docRoot, { type: 'keydown', key: 'ArrowDown' });
+fire(docRoot, { type: 'keydown', key: 'ArrowUp' });
+eq('no read per arrow key', arrowReads, 0);
+await sleep(300);
+eq('read fires once after 250ms of stillness', arrowReads, 1);
+m.api.readObject = realRead;
+m.api.proveReads = realProve;
+`)
+}
+
+// TestFrontendFlowOneScreenSpec covers unchanged acceptance, changed staging,
+// the no-second-capture press, and proof-end baselines becoming changed.
+func TestFrontendFlowOneScreenSpec(t *testing.T) {
+	runReviewDriver(t, "one_screen_spec.mjs", `
+await connectJourney();
+await waitForHtml('data-path="/data/templates"', 'Build tree listed');
+input('test-folder', '/data/scratch');
+click('set-test-folder');
+await waitForHtml('Safe reads proven', 'proof passed');
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await waitForHtml('Owner id: 1000', 'folder read');
+click('use-folders');
+has('folder example chip', 'folder example');
+await waitForHtml('data-path="/data/templates/file.txt"', 'file listed after folder select');
+click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+await waitForHtml('Group id: 101', 'file read');
+click('use-files');
+has('file example chip', 'file example');
+has('both slots filled', 'Folders copy from');
+has('file slot filled', 'Files copy from');
+
+let calls = 0;
+const realBuild = m.api.buildSpec;
+m.api.buildSpec = (req) => { calls++; return realBuild(req); };
+click('use-spec');
+await waitForHtml('Folder to repair', 'identical capture accepts directly');
+eq('one buildSpec for unchanged examples', calls, 1);
+click('back', { step: 'build' });
+await waitForHtml('Use This Spec', 'marks survive Back');
+
+// A changed capture stays on Build; the second press accepts that staged
+// result and makes no new capture.
+m.api.buildSpec = (req) => { calls++; return realBuild(req).then((b) => ({ ...b, dirMode: 0o700 })); };
+click('use-spec');
+await waitForHtml('These permissions changed since you viewed them.', 'changed values staged with exact banner');
+eq('changed banner copy visible', main._html.includes('These permissions changed since you viewed them.'), true);
+has('captured changed mode visible', 'Mode 0700');
+click('use-spec');
+await waitForHtml('Folder to repair', 'second press accepts staged build');
+eq('second staged press makes no new buildSpec call', calls, 2);
+`)
+}
+
+// TestFrontendFlowOneScreenProofEnd proves null baselines stage after proof
+// end, and a no-proof read reply returns the middle pane to proof selection.
+func TestFrontendFlowOneScreenProofEnd(t *testing.T) {
+	runReviewDriver(t, "one_screen_proof_end.mjs", `
+await connectJourney();
+await waitForHtml('data-path="/data/templates"', 'Build tree listed');
+input('test-folder', '/data/scratch');
+click('set-test-folder');
+await waitForHtml('Safe reads proven', 'proof passed');
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await waitForHtml('Owner id: 1000', 'folder read');
+click('use-folders');
+await waitForHtml('data-path="/data/templates/file.txt"', 'file listed');
+click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+await waitForHtml('Group id: 101', 'file read');
+click('use-files');
+
+// End proof at the backend, then force a selection read. App maps the exact
+// no-proof sentence to proofEnded and drops both comparison baselines.
+await m.api.proveReads('/data/projects');
+await m.api.readObject('/data/templates/file.txt').catch(() => {});
+const realRead = m.api.readObject;
+m.api.readObject = (path) => realRead(path);
+click('tree-select', { path: '/data/templates/readme.md', isdir: '0' });
+await waitForHtml('Owner: a name, not a numeric id', 'new proof read is visible');
+await m.api.proveReads('/data/scratch');
+const oldRead = m.api.readObject;
+m.api.readObject = () => Promise.reject(new Error('no safe-read proof for this connection: choose a test folder'));
+click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+await waitForHtml('Choose a test folder to show permissions', 'no-proof read ends proof in UI');
+m.api.readObject = oldRead;
+
+let calls = 0;
+m.api.buildSpec = (req) => { calls++; return Promise.resolve({
+  yaml: 'protocol: nfsv4\\n', dirAces: ['A:fd:OWNER@:rwaDxtTcCoy'], fileAces: ['A::OWNER@:r'],
+  dirMode: 0o770, fileMode: 0o660, dirSacl: [], fileSacl: [],
+  dirOwner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' },
+  fileOwner: { uid: '', gid: '101', uidState: 'name', gidState: 'ok' }, daclOnly: true, refusal: '',
+}); };
+click('use-spec');
+await waitForHtml('These permissions changed since you viewed them.', 'proof-ended examples stage rather than accept');
+eq('stage after proof end still calls capture once', calls, 1);
+ok('does not accept directly into Scan', !main._html.includes('Folder to repair'));
+click('use-spec');
+await waitForHtml('Folder to repair', 'second press accepts staged capture after proof end');
+eq('second press still one buildSpec call', calls, 1);
+`)
+}

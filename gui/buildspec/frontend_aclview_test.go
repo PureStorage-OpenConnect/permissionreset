@@ -41,7 +41,7 @@ import (
 func TestFrontendAclView(t *testing.T) {
 	url := frontendModuleURL(t, "aclview.mjs")
 	driver := fmt.Sprintf(nodeHarness+`
-import { parseAce, modeText, rulesSummary, inheritText, ownerText } from %q;
+import { parseAce, modeText, rulesSummary, inheritText, ownerText, objectSummary, groupEntries } from %q;
 
 // ---------- types and principals ----------
 {
@@ -287,6 +287,23 @@ import { parseAce, modeText, rulesSummary, inheritText, ownerText } from %q;
   // A server-shaped string can never echo: the value is only ever shown when
   // it is pure digits.
   ok('no raw server string can appear', !JSON.stringify(ownerText({ uid: 'alice@x', uidState: 'ok', gidState: 'x' })).includes('alice@x'));
+}
+
+// ---------- one-screen ObjectResult summary and DACL groups ----------
+{
+  eq('object summary uses kind, modeText and ownerText', objectSummary({
+    kind: 'file', mode: 0o660,
+    owner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' },
+  }), 'File: mode 0660 (rw-rw----); Owner id: 1000; Group id: 100.');
+  eq('object summary names a directory', objectSummary({ kind: 'dir' }), 'Folder: mode not available; Owner id: not available; Group id: not available.');
+  eq('unknown kind is an object', objectSummary({ kind: 'other', mode: 0 }).startsWith('Object: mode 0000 (---------);'), true);
+  eq('DACL split by the I flag', groupEntries([
+    'A::OWNER@:r', 'A:I:10010:r', 'garbage', 'D:fdInI:EVERYONE@:w',
+  ]), {
+    own: ['A::OWNER@:r', 'garbage'],
+    inherited: ['A:I:10010:r', 'D:fdInI:EVERYONE@:w'],
+  });
+  eq('empty or missing DACL groups are empty', groupEntries(null), { own: [], inherited: [] });
 }
 
 ok('every string check passed', true);

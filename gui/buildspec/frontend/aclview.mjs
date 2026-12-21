@@ -232,3 +232,27 @@ export function ownerText(owner) {
     group: field(o.gid, o.gidState, 'Group'),
   };
 }
+
+// objectSummary is the selected object's one-line identity: its kind, the
+// exact mode words already used by the ACL panels, and both ownership fields.
+// It makes no access claim beyond the values ReadObject returned.
+export function objectSummary(view) {
+  const v = view && typeof view === 'object' ? view : {};
+  const kind = v.kind === 'dir' ? 'Folder' : v.kind === 'file' ? 'File' : 'Object';
+  const mode = modeText(v.mode);
+  const owner = ownerText(v.owner);
+  return kind + ': mode ' + (mode || 'not available') + '; ' + owner.owner + '; ' + owner.group + '.';
+}
+
+// groupEntries keeps stored ACE order within own and inherited groups. Unknown
+// lines stay with the object's own entries: without a parseable flags field
+// there is no basis to call them inherited.
+export function groupEntries(dacl) {
+  const groups = { own: [], inherited: [] };
+  if (!Array.isArray(dacl)) return groups;
+  for (const line of dacl) {
+    const parsed = parseAce(line);
+    groups[parsed.inherited ? 'inherited' : 'own'].push(line);
+  }
+  return groups;
+}

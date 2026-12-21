@@ -253,17 +253,7 @@ code, pre { font-family: var(--font-mono); }
 
 .icon { display: inline-block; vertical-align: middle; }
 
-/* ---------- Build spec phase 2: the examples' ACLs side by side ---------- */
-.aclgrid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  margin: 0 0 16px;
-}
-.aclgrid__note { margin: -8px 0 14px; font-size: 11.5px; color: var(--ep-text-soft); }
-/* stack on narrow screens so the two examples never crowd each other */
-@media (max-width: 620px) { .aclgrid { grid-template-columns: 1fr; } }
-
+/* ---------- Shared ACL entry formatting ---------- */
 .aclpanel {
   display: flex; flex-direction: column; gap: 8px;
   background: var(--ep-surface); border: 1px solid var(--ep-line); border-radius: 12px;
@@ -293,16 +283,57 @@ code, pre { font-family: var(--font-mono); }
 .ace__inherit { margin: 0; font-size: 11.5px; color: var(--ep-text-soft); overflow-wrap: anywhere; }
 .ace--unknown code { font-size: 11.5px; color: var(--ep-clay); overflow-wrap: anywhere; }
 
-/* ---------- Build spec phase 2: "The spec will apply" ---------- */
-.specapply {
-  margin: 0 0 16px; padding: 12px 15px;
-  background: var(--ep-parchment); border: 1.5px solid var(--ep-line); border-radius: 12px;
+/* ---------- Build spec: one screen, three independently scrolling panes ---------- */
+body { overflow-x: hidden; }
+.shell__main--build { max-width: none; padding-bottom: 0; }
+.build-one-screen {
+  display: flex; flex-direction: column; min-height: 460px;
+  height: calc(100vh - 180px);
 }
-.specapply__title { margin: 0 0 6px; font-size: 13px; font-weight: 800; color: var(--ep-text); }
-.specapply__lines { margin: 0 0 8px; padding-left: 20px; }
-.specapply__lines li { font-size: 13.5px; margin-bottom: 3px; }
-.specapply__notes { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
-.specapply__notes li { font-size: 11.5px; color: var(--ep-text-soft); }
+.build-grid {
+  display: grid; grid-template-columns: 300px minmax(0,1fr) 360px;
+  flex: 1; min-height: 0; border: 1px solid var(--ep-line); border-radius: 12px;
+  overflow: hidden;
+}
+.build-grid > * { min-width: 0; min-height: 0; border-right: 1px solid var(--ep-line); }
+.build-grid > *:last-child { border-right: 0; }
+.pane__scroll {
+  height: 100%; min-width: 0; min-height: 0; overflow-y: auto;
+  padding: 12px; overflow-wrap: anywhere;
+}
+.build-object > .pane__scroll > .object-panel > .pane__scroll { height: auto; padding: 0; overflow: visible; }
+.object-panel__head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.object-panel__head h2 { margin: 0; overflow-wrap: anywhere; }
+.object-panel__path { overflow-wrap: anywhere; }
+.object-panel__summary { font-weight: 600; }
+.object-panel__actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.object-panel__raw { margin-top: 14px; }
+.acl-group h3 { margin: 15px 0 7px; font-size: 12px; }
+.example-slot { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-bottom: 14px; }
+.example-slot code { overflow-wrap: anywhere; }
+.build-section { margin-bottom: 22px; }
+.build-section__number {
+  display: inline-grid; place-items: center; width: 22px; height: 22px;
+  background: var(--ep-stone); color: var(--ep-text-soft); border-radius: 50%; margin-right: 5px;
+}
+.build-section__number.is-next { background: var(--ep-orange); color: #fff; }
+.build-section__number.is-done { background: var(--ep-moss); color: #fff; }
+.build-footer {
+  flex: none; display: flex; justify-content: space-between; align-items: center;
+  gap: 8px 16px; flex-wrap: wrap; padding: 12px 0;
+  background: var(--ep-bg); border-top: 1px solid var(--ep-line);
+}
+.build-footer p { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--ep-text-soft); }
+.browerow__set-folder { flex: none; height: 24px; padding: 0 7px; font-size: 10px; }
+.browerow__name { min-width: 0; flex: 1; }
+.browerow__name > span { pointer-events: none; }
+@media (max-width: 1100px) {
+  .build-one-screen { height: auto; }
+  .build-grid { display: grid; grid-template-columns: minmax(0,1fr); overflow: visible; }
+  .build-grid > * { border-right: 0; border-bottom: 1px solid var(--ep-line); }
+  .build-grid > *:last-child { border-bottom: 0; }
+  .build-grid .pane__scroll { height: auto; max-height: 440px; }
+}
 
 /* ---------- browse dialog ---------- */
 .dialog-backdrop {

@@ -741,6 +741,8 @@ function mockApi() {
           ...res,
           daclOnly: !res.hasSacl,
           refusal: res.hasSacl ? REFUSAL_SACL_UNSUPPORTED : '',
+          dirSacl: res.dirSacl || [],
+          fileSacl: res.fileSacl || [],
           // The exemplars' mode bits as the server reported them (app.go
           // CaptureResult DirMode/FileMode): 0770 folders, 0660 files — the
           // Build spec phase-2 panels show these in plain form.

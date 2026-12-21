@@ -24,8 +24,8 @@ import (
 //   - verdicts show the design wording and the next action for each verdict;
 //   - the error screen shows sentence + action with the raw text ONLY inside
 //     the Details disclosure;
-//   - a Build refusal offers both "Choose different examples" and
-//     "Save spec for CLI";
+//   - an audited Build result stages its changed values and offers
+//     "Save spec for CLI" without enabling acceptance;
 //   - no screen says "Remaining", "Read without proof" or "SACL plan";
 //   - cli.mjs quotes POSIX and Windows variants and uses the real flags,
 //     marked as an approximation.
@@ -35,10 +35,12 @@ func TestFrontendScreens(t *testing.T) {
 	screensURL := frontendModuleURL(t, "screens.mjs")
 	cliURL := frontendModuleURL(t, "cli.mjs")
 	flowURL := frontendModuleURL(t, "flow.mjs")
+	browseURL := frontendModuleURL(t, "browse.mjs")
 	driver := fmt.Sprintf(nodeHarness+`
 import { esc, renderStepBar, renderNotice, renderConnect, renderBuild, renderScan, renderApply, renderVerify, renderError, renderBrowseDialog, renderFatalBackend } from %q;
 import { cliLine, cliBlock, quotePosix, quotePowerShell, APPROXIMATION_NOTE } from %q;
 import { initialFlow, reduce } from %q;
+import { initialBrowse, browseReduce } from %q;
 
 const H = '<img src=x onerror=alert(1)>';
 let failed = 0;
@@ -78,13 +80,9 @@ const repMismatch = { verdict: 'mismatches', complete: true, counts: countsMisma
 const screens = {
   'connect': renderConnect({ server: 'fb.example', export: '/data', uid: '1000', gid: '1000', canConnect: true }),
   'connect-busy': renderConnect({ server: '', export: '', uid: '', gid: '', canConnect: false }),
-  'build-idle': renderBuild({ dir: '', file: '', probeDir: '', canBuild: false, specReady: false }),
-  'build-refusal': renderBuild({
-    dir: '/x', file: '/x/y', probeDir: '/x',
-    read: { dir: '/x', file: '/x/y', dirAces: ['A:fd:OWNER@:rwaDxtTcCoy'], fileAces: ['A::OWNER@:rwaTcCoy'], dirMode: 0o770, fileMode: 0o660, yaml: 'protocol: nfsv4' },
-    refusal: { sentence: 'nope', action: 'choose other', details: 'raw' },
-  }),
-  'build-ready': renderBuild({ dir: '/x', file: '/x/y', probeDir: '/x', specReady: true, specText: 'protocol: nfsv4', cli: cliObj }),
+  'build-idle': renderBuild(oneScreenVm()),
+  'build-file': renderBuild(oneScreenVm(withPanel(objectView()))),
+  'build-ready': renderBuild(Object.assign(oneScreenVm(), { specReady: true, specText: 'protocol: nfsv4', cli: cliObj })),
   'scan-ready': renderScan({ phase: 'ready', target, folder: '/data/projects', wholeExport: false, folderCheck: { ok: true }, canRun: true, cli: cliObj }),
   'scan-running': renderScan({ phase: 'running', target, progress: { enumerated: 12480 } }),
   'scan-result': renderScan({ phase: 'result', target, report: repMismatch, cli: cliObj }),
@@ -111,8 +109,8 @@ const hostileTarget = { server: H, export: H, folder: H, wholeExport: false, exc
 const hostileRep = { verdict: 'mismatches', complete: true, counts: countsMismatch, warnings: [H], problems: [H], incomplete: [H] };
 escapedSomewhere('connect server/export', renderConnect({ server: H, export: H, uid: '1', gid: '1', canConnect: false }));
 escapedSomewhere('scan ready folder field + feedback', renderScan({ phase: 'ready', target: hostileTarget, folder: H, wholeExport: false, folderCheck: { ok: false, message: H }, canRun: false, excludesText: H, cli: { command: H, note: H } }));
-escapedSomewhere('build paths + spec text', renderBuild({ dir: H, file: H, probeDir: H, specReady: true, specText: H, savedPath: H, cli: cliObj }));
-escapedSomewhere('build refusal text', renderBuild({ dir: H, file: H, probeDir: H, read: { dir: H, file: H, dirAces: ['A:fd:OWNER@:rwaDxtTcCoy'], fileAces: ['A::OWNER@:rwaTcCoy'], dirMode: 0o770, fileMode: 0o660, yaml: H }, refusal: { sentence: H, action: H, details: H } }));
+escapedSomewhere('build paths + object ACL', renderBuild(oneScreenVm(withPanel(objectView({ path: H, dacl: ['A::OWNER@:' + H], owner: { uid: H, gid: H, uidState: 'ok', gidState: 'ok' } })))));
+escapedSomewhere('build tree listing', renderBuild(Object.assign(oneScreenVm(), { savedPath: H, specText: H, tree: { root: H, path: H, nodes: { [H]: { entries: [{ name: H, path: H, isDir: false, isSymlink: false }], expanded: true } } } })));
 escapedSomewhere('scan result paths/warnings/errors', renderScan({ phase: 'result', target: hostileTarget, report: hostileRep, errorText: H, saveError: H, excludesText: H, cli: { command: H, note: H } }));
 escapedSomewhere('scan running headline', renderScan({ phase: 'running', target: hostileTarget, progress: { enumerated: 1 } }));
 escapedSomewhere('apply preview sample paths', renderApply({ phase: 'preview', target: hostileTarget, report: { verdict: 'preview', counts: { candidates: 1 }, sample: [H] }, canConfirm: false }));
@@ -193,136 +191,79 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   contains('apply no-verdict is not green', refused, 'verdict--bad');
 }
 
-// ---------- Build phase 1: the read form ----------
+// ---------- Build: one-screen details, ACE formatting and refusal ----------
 {
-  const out = renderBuild({ dir: '/x', file: '/x/y', probeDir: '/x', canBuild: true, specReady: false });
-  contains('phase 1 primary is Read examples', out, '>Read examples</button>');
-  notContains('phase 1 has no Use this spec', out, 'Use this spec');
-  notContains('phase 1 shows no ACL panels', out, 'aclpanel');
-  contains('phase 1 marks only, says read-only', out, 'This step only reads.');
-  // Design 13.3: the DACL switch is back behind Details, disabled, with the
-  // reason, and never rendered checked.
-  contains('DACL switch disabled under Details', out, 'id="f-dacl" disabled');
-  contains('DACL switch carries the reason', out, 'Audit entries are not supported in this version, so this switch is off.');
-  contains('DACL switch label is the restored wording', out, '>Also write the DACL</label>');
-  ok('DACL switch never checked', !/id="f-dacl"[^>]*checked/.test(out));
-  // The probe field moved under Details (design 13.2).
-  const probeAt = out.indexOf('Probe folder');
-  const detailsAt = out.indexOf('<details');
-  ok('probe lives inside Details', probeAt > detailsAt && detailsAt >= 0);
-}
-
-// ---------- Build phase 2: the ACLs are shown before anything continues ----------
-{
-  const read = {
-    dir: '/data/projects', file: '/data/projects/plan.xlsx',
-    dirAces: ['A:fd:OWNER@:rwaDxtTcCoy', 'A:fdg:GROUP@:rxtncy', 'A:fdInI:10010:r'],
-    fileAces: ['A::OWNER@:rwaTcCoy', 'D::EVERYONE@:waDdo'],
-    dirMode: 0o770, fileMode: 0o660, yaml: 'protocol: nfsv4\n',
-    dirOwner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' },
-    fileOwner: { uid: '', gid: '101', uidState: 'name', gidState: 'ok' },
-  };
-  const out = renderBuild({ dir: read.dir, file: read.file, probeDir: read.dir, read });
-  contains('phase 2 heading is the marked permissions', out, 'These are the permissions you marked');
-  contains('phase 2 nothing-written line', out, 'Nothing was written to either example.');
-  contains('folder example path', out, '/data/projects</code>');
+  const dirView = objectView({
+    path: '/data/projects', kind: 'dir', mode: 0o770,
+    dacl: ['A:fd:OWNER@:rwaDxtTcCoy', 'A:fdg:GROUP@:rxtncy', 'A:fdInI:10010:r'],
+  });
+  const fileView = objectView({
+    path: '/data/projects/plan.xlsx', mode: 0o660,
+    dacl: ['A::OWNER@:rwaTcCoy', 'D::EVERYONE@:waDdo'],
+    owner: { uid: '', gid: '101', uidState: 'name', gidState: 'ok' },
+  });
+  const dirOut = renderBuild(oneScreenVm(withPanel(dirView)));
+  const out = renderBuild(oneScreenVm(withPanel(fileView)));
+  contains('one-screen heading', dirOut, 'Build the spec');
+  contains('folder example path', dirOut, '/data/projects</code>');
   contains('file example path', out, '/data/projects/plan.xlsx</code>');
-  contains('folder mode read from server', out, 'Mode 0770 (rwxrwx---) (read from the server)');
+  contains('folder mode read from server', dirOut, 'Mode 0770 (rwxrwx---) (read from the server)');
   contains('file mode read from server', out, 'Mode 0660 (rw-rw----) (read from the server)');
-  contains('owner label', out, 'Owner (owner@)');
-  contains('group label', out, 'Group (group@)');
+  contains('owner label', dirOut, 'Owner (owner@)');
+  contains('group label', dirOut, 'Group (group@)');
   contains('everyone label', out, 'Everyone (everyone@)');
-  contains('numeric shown as stored', out, '10010');
-  // An f/d entry applies to the exemplar object itself too, then passes down
-  // (review item 11: two parts, never the inheritance half alone).
-  contains('g-flag entry applies here and down', out, 'applies to: this folder; also inherited by: files, subfolders');
-  contains('g-flag entry names inheritance', out, 'also inherited by: files, subfolders');
-  contains('inherited entry marked', out, '(inherited)');
+  contains('numeric shown as stored', dirOut, '10010');
+  contains('g-flag entry applies here and down', dirOut, 'applies to: this folder; also inherited by: files, subfolders');
+  contains('inherited entry marked', dirOut, '(inherited)');
   contains('deny type shown', out, 'Deny');
   contains('numbered entries list', out, 'aclpanel__aces');
-  // The resulting rules and the remaining "cannot show" note. The ids
-  // disclaimer left when the panels began reading owner ids; pinning its
-  // absence so it cannot come back next to real ids.
-  contains('spec will apply heading', out, 'The spec will apply:');
-  contains('folder rule', out, 'Every folder under the folder to repair gets the folder permissions (3 entries).');
-  contains('file rule', out, 'Every file gets the file permissions (2 entries).');
-  notContains('no owner/group ids-not-read note', out, 'Owner and group ids are not read');
-  contains('SMB-only note', out, 'SMB-only state (protected, auto-inherit) is not visible over NFS');
-  // Owner lines: folder numeric on both fields, file owner is a server-side
-  // name while its group is numeric — the three per-field states, one panel
-  // apart. Ids arrive as decimal strings ('' on a name field), and the old
-  // -1 sentinel never renders as an id.
-  contains('folder owner ids numeric', out, 'Owner id: 1000   Group id: 100');
+  contains('folder owner ids numeric', dirOut, 'Owner id: 1000   Group id: 100');
   contains('file owner stated as a name', out, 'Owner: a name, not a numeric id');
   contains('file group numeric beside name owner', out, 'Group id: 101');
-  // (The sentinel must not surface as an id: the only "id:" words on the
-  // panels are 1000/100/101, asserted above; this pins the two raw forms
-  // a leak would take, in owner-line context.)
   notContains('the -1 sentinel never shows as an id', out, 'id: -1');
-  notContains('no negative id renders on an owner line', out, 'Owner id: -');
-  // Phase 2 actions: Use this spec is the single primary; Choose is the ghost.
-  contains('use this spec primary', out, 'btn--primary" data-action="use-spec">Use this spec');
-  contains('choose different examples ghost', out, 'data-action="reset-examples">Choose different examples');
-  eq('phase 2 has one primary', primaries(out), 1);
-  notContains('phase 2 offers no Continue yet', out, 'Continue to Scan');
-  // Raw ACE lines under Details (design 13.2 "ACE lines as stored").
-  contains('raw ACE lines present', out, 'A:fd:OWNER@:rwaDxtTcCoy');
-  const rawAt = out.indexOf('A:fd:OWNER@:rwaDxtTcCoy');
-  const detAt = out.indexOf('<details');
-  ok('raw ACE lines are inside Details', detAt >= 0 && rawAt > detAt);
-  // Review item 12: 0000 is a real mode ("nobody may do anything") and
-  // renders in full; only MISSING data gets the not-available line.
-  const zeroMode = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::OWNER@:r'], fileAces: [], dirMode: 0, fileMode: 0, yaml: 'x' } });
-  contains('mode 0 renders as 0000', zeroMode, 'Mode 0000 (---------) (read from the server)');
-  notContains('mode 0 is never shown as missing', zeroMode, 'Mode not available');
-  const noMode = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::OWNER@:r'], fileAces: [], dirMode: null, fileMode: undefined, yaml: 'x' } });
-  contains('missing mode says not available', noMode, 'Mode not available');
-  notContains('missing mode invents no 0000', noMode, '0000 (---------)');
-  // An unparseable ACE line shows its raw text, never a fabricated row.
-  const badLine = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['total-garbage'], fileAces: ['A::OWNER@:r'], dirMode: 0o700, fileMode: 0o600, yaml: 'x' } });
+  contains('one primary', out, 'btn--primary" data-action="use-spec"');
+  eq('one primary on object view', primaries(out), 1);
+  contains('raw ACE lines present under closed Details', dirOut, 'A:fd:OWNER@:rwaDxtTcCoy');
+
+  zeroModeCase: {
+    const zero = objectView({ mode: 0 });
+    const zeroMode = renderBuild(oneScreenVm(withPanel(zero)));
+    contains('mode 0 renders as 0000', zeroMode, 'Mode 0000 (---------) (read from the server)');
+    notContains('mode 0 is never shown as missing', zeroMode, 'Mode not available');
+    const noMode = renderBuild(oneScreenVm(withPanel(objectView({ mode: null }))));
+    contains('missing mode says not available', noMode, 'Mode not available');
+    notContains('missing mode invents no 0000', noMode, '0000 (---------)');
+  }
+  const badLine = renderBuild(oneScreenVm(withPanel(objectView({ dacl: ['total-garbage'] }))));
   contains('garbage line shown raw', badLine, '<code>total-garbage</code>');
   contains('garbage line is escaped in unknown class', badLine, 'ace ace--unknown');
-  // A hostile principal never reaches the DOM as markup.
-  const hostileWho = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::' + H + ':r'], fileAces: ['A:g:' + H + ':w'], dirMode: 0o700, fileMode: 0o600, yaml: 'x' } });
+  const hostileWho = renderBuild(oneScreenVm(withPanel(objectView({ dacl: ['A:g:' + H + ':w'] }))));
   notContains('hostile who never raw', hostileWho, H);
-  contains('hostile who escaped in folder panel', hostileWho, '&lt;img src=x onerror=alert(1)&gt;');
   contains('hostile who with g flag still prefixed Group', hostileWho, 'Group &lt;img');
-  eq('hostile-who screen has one primary', primaries(hostileWho), 1);
-  // Owner states with no data at all (an older read result, or a capture
-  // whose reader could not ask): every field says "not available", and no
-  // number is invented.
-  const noOwner = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: ['A::OWNER@:r'], fileAces: [], dirMode: 0o700, fileMode: 0o600, yaml: 'x' } });
+  const noOwner = renderBuild(oneScreenVm(withPanel(objectView({ owner: null }))));
   contains('missing owner data says not available', noOwner, 'Owner id: not available   Group id: not available');
-  // A hostile owner payload: markup in the state words or the id fields can
-  // neither render (states outside ok/name are unavailable words, values
-  // that are not decimal strings are refused) nor escape into the DOM raw.
-  const hostileOwner = renderBuild({ read: { dir: '/d', file: '/d/f', dirAces: [], fileAces: [], yaml: 'x',
-    dirOwner: { uid: H, gid: '5', uidState: 'ok' + H, gidState: 'ok' },
-    fileOwner: { uid: '1000', gid: 2 ** 60, uidState: 'ok', gidState: 'ok' } } });
+  const hostileOwner = renderBuild(oneScreenVm(withPanel(objectView({
+    owner: { uid: H, gid: 2 ** 60, uidState: 'ok' + H, gidState: 'ok' },
+  }))));
   notContains('hostile owner state never raw', hostileOwner, H);
-  contains('hostile uid under a corrupt ok state refused', hostileOwner, 'Owner id: not available   Group id: 5');
-  contains('hostile gid word refused beside numeric uid', hostileOwner, 'Owner id: 1000   Group id: not available');
-  // A JSON NUMBER id is refused outright, never coerced: 2**60 exceeds
-  // 2^53, and by the time JS holds a number the exact server id may already
-  // be gone — the screen prints nothing rather than a possibly-rounded claim.
-  contains('file uid string renders beside refused number', hostileOwner, 'Owner id: 1000');
+  contains('hostile owner fields refused', hostileOwner, 'Owner id: not available   Group id: not available');
   notContains('number-shaped gid never rendered', hostileOwner, '1152921504606846976');
-}
 
-// ---------- Build refusal offers both actions (phase 2, no Use button) ----------
-{
-  const out = renderBuild({
-    dir: '/x', file: '/x/y', probeDir: '/x',
-    read: { dir: '/x', file: '/x/y', dirAces: ['A:fd:OWNER@:rwaDxtTcCoy'], fileAces: ['A::OWNER@:rwaTcCoy'], dirMode: 0o770, fileMode: 0o660, yaml: 'protocol: nfsv4' },
-    refusal: { sentence: 'These examples carry audit (SACL) entries, which this flow cannot scan or apply.', action: 'Save the spec and use the command line, or choose different exemplars.', details: 'raw' },
-  });
-  contains('refusal offers different examples', out, 'Choose different examples');
-  contains('refusal offers save for CLI', out, 'Save spec for CLI');
-  contains('refusal primary is choose-examples', out, 'btn--primary" data-action="reset-examples"');
-  notContains('refusal has no Use this spec', out, 'Use this spec');
-  // Design 13.2: the refusal is shown alongside the same ACL view.
-  contains('refusal still shows the ACL panels', out, 'aclpanel');
-  eq('refusal screen has one primary', primaries(out), 1);
+  let refused = withPanel(fileView);
+  refused = browseReduce(refused, { type: 'useForFiles' });
+  refused = browseReduce(refused, { type: 'selected', path: '/data/projects', kind: 'dir' });
+  refused = browseReduce(refused, { type: 'readDone', seq: refused.seq, result: dirView });
+  refused = browseReduce(refused, { type: 'useForFolders' });
+  refused = browseReduce(refused, { type: 'staged', build: {
+    dir: '/data/projects', file: '/data/projects/plan.xlsx', yaml: 'protocol: nfsv4',
+    dirAces: dirView.dacl, fileAces: fileView.dacl, dirMode: dirView.mode, fileMode: fileView.mode,
+    dirOwner: dirView.owner, fileOwner: fileView.owner, error: 'audit entries refused',
+  } });
+  const refusal = renderBuild(oneScreenVm(refused));
+  contains('refusal offers save for CLI', refusal, 'Save spec for CLI');
+  contains('refusal shows changed values for a deliberate second decision', refusal, 'These permissions changed since you viewed them.');
+  contains('refusal still shows ACL entries', refusal, 'aclpanel');
+  eq('refusal screen has one primary', primaries(refusal), 1);
 }
 
 // ---------- error screen: sentence + action, raw ONLY inside Details ----------
@@ -342,6 +283,88 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
 contains('heading focusable', screens['connect'], 'id="screen-heading" tabindex="-1"');
 contains('verdict live region', screens['scan-result'], 'aria-live="polite"');
 contains('every screen tone carries a word', screens['scan-result'], '<span class="verdict__tone">Attention</span>');
+
+// ---------- Build revision 4: one screen, three panes ----------
+function oneScreenTree() {
+  return {
+    root: '/data', path: '', pathIsDir: true, filter: '', filterAt: '/data',
+    nodes: {
+      '/data': {
+        expanded: true, loading: false, error: '', truncated: false,
+        entries: [
+          { name: 'projects', isDir: true, isSymlink: false, path: '/data/projects' },
+          { name: 'file.txt', isDir: false, isSymlink: false, path: '/data/file.txt' },
+          { name: 'shortcut', isDir: false, isSymlink: true, path: '/data/shortcut' },
+        ],
+      },
+    },
+  };
+}
+function objectView(overrides) {
+  return Object.assign({
+    path: '/data/file.txt', kind: 'file', mode: 0o660,
+    dacl: ['A::OWNER@:rwaTcCoy', 'A:g:GROUP@:r'], sacl: [],
+    owner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' },
+  }, overrides || {});
+}
+function withPanel(view) {
+  let browse = initialBrowse();
+  browse = browseReduce(browse, { type: 'proofStarted', dir: '/data/projects' });
+  browse = browseReduce(browse, { type: 'proofPassed', dir: '/data/projects', attempt: browse.proof.attempt });
+  browse = browseReduce(browse, { type: 'selected', path: view.path, kind: view.kind });
+  return browseReduce(browse, { type: 'readDone', seq: browse.seq, result: view });
+}
+function oneScreenVm(browse) {
+  return { browse: browse || initialBrowse(), tree: oneScreenTree() };
+}
+{
+  const vmNoProof = oneScreenVm();
+  const noProof = renderBuild(vmNoProof);
+  eq('no proof: middle pane copy', noProof.includes('Choose a test folder to show permissions'), true);
+  eq('no proof: primary disabled', /data-action="use-spec"[^>]*disabled/.test(noProof) && noProof.includes('Use This Spec'), true);
+  eq('no proof: footer line', noProof.includes('Needs a folder example and a file example.'), true);
+  eq('no proof: both Use-for buttons disabled', (noProof.match(/data-action="use-(?:folders|files)"[^>]*disabled/g) || []).length, 2);
+  eq('no proof: exact read-only footer copy', noProof.includes('This step only reads. Nothing is written to the tree.'), true);
+  eq('test folder field defaults lastDir', renderBuild(oneScreenVm(Object.assign(initialBrowse(), { lastDir: '/data/projects' }))).includes('value="/data/projects"'), true);
+
+  const vmTree = oneScreenVm();
+  eq('symlink row', renderBuild(vmTree).includes('link, not followed'), true);
+  ok('symlink row cannot select for read', !/<button[^>]*data-action="tree-select"[^>]*data-path="\/data\/shortcut"/.test(renderBuild(vmTree)));
+
+  const vmFile = oneScreenVm(withPanel(objectView()));
+  const file = renderBuild(vmFile);
+  eq('file selected: folders button disabled', /data-action="use-folders"[^>]*disabled/.test(file), true);
+  ok('file selected: files button enabled', /data-action="use-files"[^>]*>/.test(file) && !/data-action="use-files"[^>]*disabled/.test(file));
+  eq('raw ACL closed', /<details[^>]*>\s*<summary[^>]*>Raw ACL \(nfs4_getfacl form\)/.test(file), true);
+  eq('read chip', file.includes('>read<'), true);
+  eq('only the read row carries a read chip', (file.match(/<span class="browerow__tag">read</g) || []).length, 1);
+
+  const vmFileInherited = oneScreenVm(withPanel(objectView({ dacl: ['A::OWNER@:r', 'A:I:10010:r'] })));
+  eq('inherited group', renderBuild(vmFileInherited).includes('Marked inherited (1)'), true);
+  eq('own group', renderBuild(vmFileInherited).includes('Own entries (1)'), true);
+
+  const vmAudit = oneScreenVm(withPanel(objectView({ sacl: ['U::EVERYONE@:r'] })));
+  eq('audit tag', renderBuild(vmAudit).includes('Audit entries (1)'), true);
+  eq('audit chip', renderBuild(vmAudit).includes('>audited<'), true);
+
+  let marked = withPanel(objectView({ path: '/data/projects', kind: 'dir', mode: 0o770, dacl: ['A::OWNER@:r'] }));
+  marked = browseReduce(marked, { type: 'useForFolders' });
+  marked = browseReduce(marked, { type: 'selected', path: '/data/file.txt', kind: 'file' });
+  marked = browseReduce(marked, { type: 'readDone', seq: marked.seq, result: objectView() });
+  marked = browseReduce(marked, { type: 'useForFiles' });
+  const vmMarked = oneScreenVm(marked);
+  const markedHtml = renderBuild(vmMarked);
+  eq('slots', markedHtml.includes('Folders copy from') && markedHtml.includes('Files copy from'), true);
+  eq('marked paths in slots', markedHtml.includes('/data/projects') && markedHtml.includes('/data/file.txt'), true);
+  eq('example chips', markedHtml.includes('folder example') && markedHtml.includes('file example'), true);
+  eq('Use This Spec enabled with both examples', /data-action="use-spec">Use This Spec<\/button>/.test(markedHtml.replace(' disabled', '')), true);
+
+  const vmStaged = oneScreenVm(Object.assign({}, marked, { staged: { yaml: 'protocol: nfsv4', dir: '/data/projects', file: '/data/file.txt', dirAces: ['A::OWNER@:rw'], fileAces: objectView().dacl } }));
+  eq('changed banner', renderBuild(vmStaged).includes('These permissions changed since you viewed them.'), true);
+  eq('no path fields in main view', markedHtml.includes('id="browse-'), false);
+  eq('Set Test Folder present', markedHtml.includes('Set Test Folder'), true);
+  eq('Set Folder present', markedHtml.includes('Set Folder'), true);
+}
 
 // ---------- banned wording ----------
 const allHtml = Object.values(screens).join('') + renderStepBar(flowMismatch);
@@ -522,23 +545,22 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
   ok('subfolder confirm is lit', !/data-action="apply-now" disabled/.test(confirm));
 }
 
-// ---------- Build: frozen while building; probe never defaults to the root (items 3/15) ----------
+// ---------- Build: capture busy and proof states ----------
 {
-  const building = renderBuild({ dir: '/d', file: '/d/f', probeDir: '/d', busy: true, canBuild: false, specReady: false });
-  contains('reading label', building, 'Reading');
-  notContains('old Build spec label gone', building, '>Build spec</button>');
-  contains('build button disabled mid-run', building, 'data-action="build" disabled');
-  ok('inputs frozen mid-run', /id="f-dir"[^>]*disabled/.test(building) && /id="f-probe"[^>]*disabled/.test(building));
-  const blocked = renderBuild({ dir: '', file: '', probeDir: '', canBuild: false, specReady: false, probeBlocked: true });
-  contains('export-root probe refused in the hint', blocked, 'The export root itself cannot hold the probe');
-  contains('export-root probe asks for a folder', blocked, 'Choose a probe folder');
-  // Design section 13.1: the probe defaults to the FOLDER EXAMPLE, not the
-  // folder to repair, and the hint says so.
-  const plain = renderBuild({ dir: '/d', file: '/d/f', probeDir: '/d', canBuild: true, specReady: false });
-  contains('probe hint names the example default', plain, 'Defaults to the folder example');
-  notContains('probe hint no longer points at the repair folder', plain, 'Defaults to the folder to repair');
-  const atRoot = renderBuild({ dir: '/data', file: '/data/f', probeDir: '/data', canBuild: true, specReady: false, probeBlocked: true });
-  contains('export-root probe edit line when the default landed on the root', atRoot, 'The export root cannot hold the probe; choose a different folder here.');
+  let busyBrowse = withPanel(objectView({ path: '/data/projects', kind: 'dir' }));
+  busyBrowse = browseReduce(busyBrowse, { type: 'useForFolders' });
+  busyBrowse = browseReduce(busyBrowse, { type: 'selected', path: '/data/file.txt', kind: 'file' });
+  busyBrowse = browseReduce(busyBrowse, { type: 'readDone', seq: busyBrowse.seq, result: objectView() });
+  busyBrowse = browseReduce(busyBrowse, { type: 'useForFiles' });
+  const building = renderBuild(Object.assign(oneScreenVm(busyBrowse), { busy: true }));
+  contains('Use This Spec disabled while capture runs', building, 'data-action="use-spec" disabled');
+  const proving = renderBuild(oneScreenVm(browseReduce(initialBrowse(), { type: 'proofStarted', dir: '/data/projects' })));
+  contains('proving state', proving, 'Proving safe reads…');
+  let failedBrowse = initialBrowse();
+  failedBrowse = browseReduce(failedBrowse, { type: 'proofStarted', dir: '/data/projects' });
+  failedBrowse = browseReduce(failedBrowse, { type: 'proofFailed', dir: '/data/projects', attempt: failedBrowse.proof.attempt, error: 'probe failed exactly' });
+  const failedProof = renderBuild(oneScreenVm(failedBrowse));
+  contains('proof failure carried verbatim', failedProof, 'probe failed exactly');
 }
 
 // ---------- Preview/Confirm warnings and carried-forward lines (item 27) ----------
@@ -631,6 +653,6 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
 
 ok('every string check passed', failed === 0);
 report();
-`, screensURL, cliURL, flowURL)
+`, screensURL, cliURL, flowURL, browseURL)
 	runNodeDriver(t, "screens.mjs", driver)
 }
