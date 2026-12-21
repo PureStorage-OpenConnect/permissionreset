@@ -401,3 +401,129 @@ const treeArrow = fire(treeRow, { type: 'keydown', key: 'ArrowDown' });
 eq('ArrowDown on a real tree row remains handled', treeArrow.__pd, true);
 `)
 }
+
+// TestFrontendRebuildInvalidatesAcceptedSpec proves that starting another
+// capture retires the old acceptance even when the two example paths are
+// unchanged. A staged, refused or failed result cannot authorize Continue or
+// a direct Scan launch with the previous capture's YAML.
+func TestFrontendRebuildInvalidatesAcceptedSpec(t *testing.T) {
+	cases := []struct {
+		name    string
+		arrange string
+		settled string
+	}{
+		{
+			name:    "changed_acl_staged",
+			arrange: `m.api.buildSpec = (req) => realBuild(req).then((b) => ({ ...b, dirMode: 0o700 }));`,
+			settled: "These permissions changed since you viewed them.",
+		},
+		{
+			name:    "audit_refusal",
+			arrange: `m.api.buildSpec = (req) => realBuild(req).then((b) => ({ ...b, daclOnly: false, refusal: 'These examples carry audit entries (SACL). Applying audit entries is not supported in the app yet: choose different examples, or save the spec and use the command line.' }));`,
+			settled: "These examples carry audit (SACL) entries, which this flow cannot scan or apply.",
+		},
+		{
+			name:    "capture_failure",
+			arrange: `m.api.buildSpec = () => Promise.reject(new Error('capture failed for test'));`,
+			settled: "capture failed for test",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`
+await connectJourney();
+await markExamplesJourney();
+const realBuild = m.api.buildSpec;
+click('use-spec');
+await waitForHtml('Folder to repair', 'original capture accepted');
+click('back', { step: 'build' });
+await waitForHtml('Continue to Scan', 'original acceptance enables Continue');
+%s
+click('use-spec');
+await waitForHtml(%q, 'recapture settled');
+lacks('recapture leaves no Continue from the old acceptance', 'data-action="continue-scan"');
+
+// Drive the delegated action directly so this checks the launch guard, not
+// merely the disabled Scan button rendered after the guard refuses.
+let launches = 0;
+const realStart = m.api.startScan;
+m.api.startScan = (req) => { launches++; return realStart(req); };
+input('f-folder', '/data/projects');
+const scanStep = {
+  dataset: { action: 'to-step', step: 'scan' }, disabled: false, __parent: main,
+  closest(sel) { return sel === '[data-action]' ? this : null; },
+};
+fire(scanStep, { type: 'click' });
+await sleep(80);
+eq('scan launch guard refuses the old accepted YAML', launches, 0);
+has('scan guard explains that the examples must be read again', 'The examples changed since this spec was accepted');
+`, tc.arrange, tc.settled)
+			runReviewDriver(t, tc.name+".mjs", body)
+		})
+	}
+}
+
+func TestFrontendUnchangedRecaptureAccepts(t *testing.T) {
+	runReviewDriver(t, "unchanged_recapture_accepts.mjs", `
+await connectJourney();
+await markExamplesJourney();
+click('use-spec');
+await waitForHtml('Folder to repair', 'original capture accepted');
+click('back', { step: 'build' });
+await waitForHtml('Continue to Scan', 'original acceptance enables Continue');
+click('use-spec');
+await waitForHtml('Folder to repair', 'unchanged recapture accepts');
+click('back', { step: 'build' });
+await waitForHtml('Continue to Scan', 'new acceptance enables Continue');
+click('continue-scan');
+await waitForHtml('Folder to repair', 'Continue enters Scan');
+input('f-folder', '/data/projects');
+let launches = 0;
+const realStart = m.api.startScan;
+m.api.startScan = (req) => { launches++; return realStart(req); };
+click('start-scan');
+eq('new acceptance permits scan launch', launches, 1);
+`)
+}
+
+// TestFrontendRejectedReplacementProofRetiresOldProof covers padded and empty
+// submissions. Both values must reach ProveReads so its backend epoch retires
+// the old proof, and the failed UI proof must block reads before the binding.
+func TestFrontendRejectedReplacementProofRetiresOldProof(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+		err   string
+	}{
+		{name: "padded", value: "/data/scratch /", err: "A folder name has a space at its start or end."},
+		{name: "empty", value: "", err: "empty test folder refused"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`
+await connectJourney();
+await proveJourney('/data/projects');
+const realProve = m.api.proveReads;
+const proofCalls = [];
+m.api.proveReads = (dir) => {
+  proofCalls.push(dir);
+  if (dir === %q) return Promise.reject(new Error(%q));
+  return realProve(dir);
+};
+input('test-folder', %q);
+click('set-test-folder');
+await waitForHtml(%q, 'replacement proof failure is visible');
+eq('rejected replacement reached ProveReads', proofCalls, [%q]);
+lacks('old proof is no longer proven', 'Safe reads proven.');
+const dismiss = findControl(main, 'dismiss-error');
+if (dismiss) fire(dismiss, { type: 'click' });
+let reads = 0;
+m.api.readObject = () => { reads++; return Promise.reject(new Error('read should not reach the mock')); };
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await sleep(80);
+eq('failed replacement blocks readObject client-side', reads, 0);
+`, tc.value, tc.err, tc.value, tc.err, tc.value)
+			runReviewDriver(t, "replacement_proof_"+tc.name+".mjs", body)
+		})
+	}
+}

@@ -280,8 +280,8 @@ await waitForHtml('Folder to repair', 'Use This Spec lands on Scan');
   click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
   await waitForHtml('Group id: 101', 'original file re-read');
   click('use-files');
-  await waitForHtml('Continue to Scan', 'restoring accepted marks restores Continue');
-  click('continue-scan');
+  click('use-spec');
+  await waitForHtml('Folder to repair', 'restored marks need and accept a fresh capture');
 }
 
 // ---- 3 Scan (design 13.1: the folder to repair is chosen HERE) ----
@@ -328,8 +328,16 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
   await waitForHtml('reconnect on the Connect screen', 'the new session:current generation is honored too');
   click('connect');
   await waitForHtml('Some objects differ', 'reconnected again');
+  // Reconnect ended the proof and retired acceptance. The marks survive, but
+  // their views do not, so the identical capture stages for a second press.
+  click('back', { step: 'build' });
+  await waitForHtml('Use This Spec', 'Build after reconnect');
+  click('use-spec');
+  await waitForHtml('These permissions changed since you viewed them.', 'post-reconnect capture stages');
+  click('use-spec');
+  await waitForHtml('Folder to repair', 'fresh post-reconnect capture accepted');
   const scanDone = nextScanDone();
-  click('to-step', { step: 'scan' }); // Scan again (the result screen's only re-run button)
+  click('start-scan');
   await must(await scanDone, 'fresh scan after reconnect');
   await waitForHtml('Some objects differ', 'a fresh scan restores the apply authorization');
   has('fresh scan unlocks apply', 'Preview apply');

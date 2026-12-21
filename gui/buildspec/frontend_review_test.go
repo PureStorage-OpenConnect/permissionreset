@@ -567,7 +567,8 @@ await waitForHtml('Folder to repair', 'second press accepted fresh capture');
 }
 
 // TestFrontendProbeDisplayLiveAndPaddedProbe preserves typed test-folder
-// characters and refuses a padded segment before any proof request.
+// characters and sends a padded replacement through ProveReads so the old
+// backend proof is retired before the padding refusal.
 func TestFrontendProbeDisplayLiveAndPaddedProbe(t *testing.T) {
 	runReviewDriver(t, "probe_live_padded.mjs", `
 await connectJourney();
@@ -581,17 +582,17 @@ await waitForHtml('Safe reads proven', 'proof used complete value');
 eq('one proof per Set Test Folder press', proofs, 1);
 lacks('no obsolete probe field', 'id="f-probe"');
 
-// Padded names are refused before a request; the backend is never asked to
-// prove a sibling cleaned path.
+// Padded names still reach the backend, which drops the old proof before
+// refusing the value; the UI proof fails on the same response.
 input('test-folder', '/data/scratch /');
 click('set-test-folder');
 await waitForHtml('A folder name has a space at its start or end.', 'padded test folder refused');
-eq('padded folder made no proof request', proofs, 1);
-click('dismiss-error');
+eq('padded replacement made its proof request', proofs, 2);
+lacks('padded replacement retired the old UI proof', 'Safe reads proven');
 input('test-folder', '/data/scratch');
 click('set-test-folder');
 await waitForHtml('Safe reads proven', 'corrected folder proves');
-eq('corrected folder makes one new proof', proofs, 2);
+eq('corrected folder makes one new proof', proofs, 3);
 m.api.proveReads = realProve;
 `)
 }

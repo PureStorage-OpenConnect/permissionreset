@@ -70,7 +70,9 @@ const S = {
   // example marks and staged captures live in browse's reducer state.
   // seq/reqGen/reqRev reject a capture reply after Back or a connection/scope
   // change. frozen owns the exact marked paths and test folder sent.
-  build: { busy: false, savedPath: '', seq: 0, reqGen: null, reqRev: null, frozen: null },
+  // accepted belongs only to the current revision; starting a rebuild clears
+  // it before the request so old YAML cannot authorize Continue or Scan.
+  build: { busy: false, savedPath: '', seq: 0, reqGen: null, reqRev: null, frozen: null, accepted: null, revision: 0 },
   // scanEdit: the "Edit folder" view (design section 5). True shows the
   // pre-scan folder inputs INSTEAD of a finished result, without launching
   // anything; a scan launch, a Back or any step change clears it.
@@ -281,18 +283,17 @@ function applyPhase() {
   return 'preview';
 }
 
-// acceptedSpecIsFresh compares the live example marks with the pair stamped
-// into the accepted spec. Changing or clearing a mark blocks Continue/Scan
-// until a fresh unchanged or deliberately staged capture is accepted.
+// acceptedSpecIsFresh is the sole Continue/Scan authorization for the spec.
+// Path equality is insufficient: a recapture of the same paths may stage,
+// refuse or fail, and the old acceptance must stay retired throughout.
 function acceptedSpecIsFresh() {
-  const spec = S.flow.spec;
-  if (!spec) return false;
-  const ex = spec.exemplar;
-  if (!ex) return true; // a spec stamped before this rule: nothing contradicts it
-  const examples = S.browse && S.browse.examples ? S.browse.examples : { dir: null, file: null };
-  const dir = examples.dir ? String(examples.dir.path || '') : '';
-  const file = examples.file ? String(examples.file.path || '') : '';
-  return dir === String(ex.dir || '') && file === String(ex.file || '');
+  const accepted = S.build.accepted;
+  return !!S.flow.spec && accepted !== null && accepted.revision === S.build.revision;
+}
+
+function invalidateAcceptedSpec() {
+  S.build.accepted = null;
+  S.build.revision++;
 }
 
 const SPEC_STALE_SENTENCE =
@@ -725,6 +726,7 @@ function dispatchBrowse(event) {
 }
 
 function endProof() {
+  invalidateAcceptedSpec();
   dispatchBrowse({ type: 'proofEnded' });
 }
 
@@ -832,12 +834,10 @@ function selectBuildPath(path, kind, fromKeyboard) {
 
 async function proveTestFolder(dir) {
   const target = String(dir === undefined ? S.testFolderInput : dir);
-  if (!target) return;
-  if (hasPaddedSegment(target)) {
-    showError('build', PADDED_PATH_MESSAGE);
-    render();
-    return;
-  }
+  // Every replacement submission retires the old UI proof immediately,
+  // including empty and padded values. ProveReads then does the same at the
+  // backend before it rejects the value, so neither side keeps read authority.
+  endProof();
   S.testFolderInput = target;
   if (S.tree) S.tree.goToPath = target;
   // A new proof ends all earlier reads immediately. A capture already in
@@ -904,6 +904,7 @@ function acceptBuiltSpec(build) {
     specYaml: build.yaml || '',
     exemplar: { dir: build.dir || examples.dir.path, file: build.file || examples.file.path },
   });
+  S.build.accepted = { revision: S.build.revision };
   S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
   S.build.busy = false;
   S.build.frozen = null;
@@ -937,6 +938,7 @@ async function useOneScreenSpec() {
   }
   S.build.busy = true;
   S.build.savedPath = '';
+  invalidateAcceptedSpec();
   S.flow = reduce(S.flow, { type: 'specChanged' });
   S.inputRev++;
   const seq = ++S.build.seq;
@@ -1408,6 +1410,7 @@ function liveConnectGate() {
 // required before Preview apply can be offered again.
 function exemplarEdited() {
   S.inputRev++;
+  invalidateAcceptedSpec();
   S.flow = reduce(S.flow, { type: 'specChanged' });
   if (S.flow.preview || S.preview.running) {
     api.invalidatePreview().catch(() => {});
