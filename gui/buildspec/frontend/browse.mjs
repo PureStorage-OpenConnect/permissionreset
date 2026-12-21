@@ -13,13 +13,15 @@
 export const ARROW_SETTLE_MS = 250;
 
 // initialBrowse returns the state for a new visit to the screen. lastDir is
-// only the remembered field default for this app run; it is not a proof and no
-// other part of the previous browse state carries across initialization.
+// only the remembered field default for this app run; it is not a proof. The
+// read sequence continues across visits so replies from an old visit are stale.
 export function initialBrowse(prev) {
+  const proofAttempt = prev ? prev.proofAttempt + 1 : 0;
   return {
-    proof: { state: 'none', dir: '', error: '' },
+    proof: { state: 'none', dir: '', error: '', attempt: proofAttempt },
     selected: null,
-    seq: 0,
+    seq: prev ? prev.seq + 1 : 0,
+    proofAttempt,
     panel: null,
     cache: {},
     examples: { dir: null, file: null },
@@ -65,33 +67,44 @@ export function browseReduce(state, event) {
   const s = state || initialBrowse();
   if (!event || !EVENT_TYPES.has(event.type)) return s;
   switch (event.type) {
-    case 'proofStarted':
+    case 'proofStarted': {
       // Starting a new proof ends the old proof's reads immediately, including
       // when the replacement proof later fails (design 14.10 item 4).
+      const proofAttempt = s.proofAttempt + 1;
       return {
         ...retireReads(s),
-        proof: { state: 'proving', dir: event.dir || '', error: '' },
+        proofAttempt,
+        proof: { state: 'proving', dir: event.dir || '', error: '', attempt: proofAttempt },
       };
+    }
     case 'proofPassed':
+      if (event.attempt !== s.proofAttempt || s.proof.state !== 'proving') return s;
       return {
         ...s,
-        proof: { state: 'proven', dir: event.dir || '', error: '' },
+        proof: { state: 'proven', dir: event.dir || '', error: '', attempt: s.proofAttempt },
         lastDir: event.dir || '',
       };
     case 'proofFailed':
+      if (event.attempt !== s.proofAttempt || s.proof.state !== 'proving') return s;
       return {
         ...retireReads(s),
-        proof: { state: 'failed', dir: event.dir || '', error: event.error || '' },
+        proof: {
+          state: 'failed', dir: event.dir || '', error: event.error || '', attempt: s.proofAttempt,
+        },
       };
-    case 'proofEnded':
+    case 'proofEnded': {
+      const proofAttempt = s.proofAttempt + 1;
       return {
         ...retireReads(s),
+        proofAttempt,
         proof: {
           state: 'none',
           dir: s.proof && typeof s.proof.dir === 'string' ? s.proof.dir : '',
           error: '',
+          attempt: proofAttempt,
         },
       };
+    }
     case 'selected':
       return {
         ...s,
@@ -99,7 +112,7 @@ export function browseReduce(state, event) {
         seq: s.seq + 1,
         panel: null,
       };
-    case 'readDone':
+    case 'readDone': {
       if (
         event.seq !== s.seq ||
         !s.selected ||
@@ -108,11 +121,19 @@ export function browseReduce(state, event) {
       ) {
         return s;
       }
+      const examples = { ...s.examples };
+      for (const which of ['dir', 'file']) {
+        if (examples[which] && examples[which].path === event.result.path) {
+          examples[which] = { ...examples[which], view: event.result };
+        }
+      }
       return {
         ...s,
+        examples,
         panel: event.result,
         cache: { ...s.cache, [event.result.path]: event.result },
       };
+    }
     case 'readFailed':
       if (event.seq !== s.seq || !s.selected) return s;
       return {

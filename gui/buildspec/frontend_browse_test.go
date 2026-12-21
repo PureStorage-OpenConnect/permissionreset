@@ -51,9 +51,10 @@ const exFile = { path: fileView.path, view: fileView };
 // Initial state carries only the remembered default, never a prior proof.
 eq('arrow settle delay', ARROW_SETTLE_MS, 250);
 eq('initial state', initialBrowse(), {
-  proof: { state: 'none', dir: '', error: '' },
+  proof: { state: 'none', dir: '', error: '', attempt: 0 },
   selected: null,
   seq: 0,
+  proofAttempt: 0,
   panel: null,
   cache: {},
   examples: { dir: null, file: null },
@@ -61,11 +62,12 @@ eq('initial state', initialBrowse(), {
   lastDir: '',
 });
 eq('initial browse remembers only last dir', initialBrowse({
-  lastDir: '/export/previous', proof: { state: 'proven' }, examples: { dir: exDir },
+  lastDir: '/export/previous', seq: 7, proofAttempt: 4, proof: { state: 'proven' }, examples: { dir: exDir },
 }), {
-  proof: { state: 'none', dir: '', error: '' },
+  proof: { state: 'none', dir: '', error: '', attempt: 5 },
   selected: null,
-  seq: 0,
+  seq: 8,
+  proofAttempt: 5,
   panel: null,
   cache: {},
   examples: { dir: null, file: null },
@@ -83,9 +85,36 @@ eq('stale read ignored', browseReduce(sel2, { type: 'readDone', seq: 1, result: 
 const withFile = browseReduce(sel2, { type: 'readDone', seq: 2, result: fileView });
 eq('current read shown', withFile.panel.path, fileView.path);
 eq('current read cached', withFile.cache[fileView.path], fileView);
+eq('wrong path with current seq ignored', browseReduce(withFile, {
+  type: 'readDone', seq: withFile.seq, result: dirView,
+}).panel, fileView);
 const reselected = browseReduce(withFile, { type: 'selected', path: otherFileView.path, kind: 'file' });
 eq('selection clears old panel', reselected.panel, null);
 eq('selection keeps same-proof cache', reselected.cache[fileView.path], fileView);
+
+// Selecting the same path on a later visit still retires the prior visit's reads.
+let oldVisitSelection = browseReduce(initialBrowse(), {
+  type: 'selected', path: fileView.path, kind: 'file',
+});
+oldVisitSelection = browseReduce(oldVisitSelection, {
+  type: 'selected', path: otherFileView.path, kind: 'file',
+});
+oldVisitSelection = browseReduce(oldVisitSelection, {
+  type: 'selected', path: dirView.path, kind: 'dir',
+});
+const newVisit = initialBrowse(oldVisitSelection);
+let finalVisitSelection = browseReduce(newVisit, {
+  type: 'selected', path: fileView.path, kind: 'file',
+});
+finalVisitSelection = browseReduce(finalVisitSelection, {
+  type: 'selected', path: otherFileView.path, kind: 'file',
+});
+finalVisitSelection = browseReduce(finalVisitSelection, {
+  type: 'selected', path: dirView.path, kind: 'dir',
+});
+eq('old visit read cannot return to same path', browseReduce(finalVisitSelection, {
+  type: 'readDone', seq: oldVisitSelection.seq, result: dirView,
+}).panel, null);
 
 // Failures obey the same sequence gate and never leave the prior object drawn.
 eq('stale readFailed ignored', browseReduce(withFile, { type: 'readFailed', seq: 1, error: 'old failure' }).panel, fileView);
@@ -105,6 +134,17 @@ eq('dir cannot be file example', browseReduce(withDir, { type: 'useForFiles' }).
 const markedDir = browseReduce(withDir, { type: 'useForFolders' });
 eq('folder example stores path and view', markedDir.examples.dir, exDir);
 eq('identical build before proof end is unchanged', changedSinceViewed(markedDir.examples.dir, built, 'dir'), false);
+const tighterDirView = { ...dirView, mode: 0o700 };
+const rereadMarkedDir = browseReduce(markedDir, {
+  type: 'readDone', seq: markedDir.seq, result: tighterDirView,
+});
+eq('reread updates folder example baseline', rereadMarkedDir.examples.dir.view, tighterDirView);
+eq('old permissions differ after marked reread', changedSinceViewed(
+  rereadMarkedDir.examples.dir, built, 'dir',
+), true);
+eq('reread permissions match after marked reread', changedSinceViewed(
+  rereadMarkedDir.examples.dir, { ...built, dirMode: 0o700 }, 'dir',
+), false);
 const markedFile = browseReduce(withFile, { type: 'useForFiles' });
 eq('file example stores path and view', markedFile.examples.file, exFile);
 const cleared = browseReduce({
@@ -115,8 +155,9 @@ eq('clearExample clears one slot', cleared.examples, { dir: null, file: exFile }
 
 // Build a state with both marks, two cached reads, and a staged BuildResult.
 let marked = browseReduce(initialBrowse(), { type: 'proofStarted', dir: '/export/p' });
-eq('proofStarted state', marked.proof, { state: 'proving', dir: '/export/p', error: '' });
-marked = browseReduce(marked, { type: 'proofPassed', dir: '/export/p' });
+eq('proofStarted state', marked.proof, { state: 'proving', dir: '/export/p', error: '', attempt: 1 });
+eq('proofStarted records attempt counter', marked.proofAttempt, 1);
+marked = browseReduce(marked, { type: 'proofPassed', dir: '/export/p', attempt: marked.proofAttempt });
 eq('proofPassed state and lastDir', [marked.proof.state, marked.lastDir], ['proven', '/export/p']);
 marked = browseReduce(marked, { type: 'selected', path: dirView.path, kind: 'dir' });
 marked = browseReduce(marked, { type: 'readDone', seq: marked.seq, result: dirView });
@@ -153,11 +194,43 @@ const replacement = browseReduce(marked, { type: 'proofStarted', dir: '/export/o
 eq('new proof clears old panel cache and stage', [replacement.panel, replacement.cache, replacement.staged], [null, {}, null]);
 eq('new proof drops example views', [replacement.examples.dir.view, replacement.examples.file.view], [null, null]);
 eq('new proof retires old seq', replacement.seq > marked.seq, true);
-const failedProof = browseReduce(marked, { type: 'proofFailed', dir: '/export/p', error: 'proof refused' });
-eq('proofFailed state', failedProof.proof, { state: 'failed', dir: '/export/p', error: 'proof refused' });
+const failedProof = browseReduce(replacement, {
+  type: 'proofFailed', dir: '/export/p', error: 'proof refused', attempt: replacement.proofAttempt,
+});
+eq('proofFailed state', failedProof.proof, {
+  state: 'failed', dir: '/export/p', error: 'proof refused', attempt: replacement.proofAttempt,
+});
 eq('failed proof clears read state', [failedProof.panel, failedProof.cache, failedProof.staged], [null, {}, null]);
 eq('failed proof keeps mark paths and default', [[failedProof.examples.dir.path, failedProof.examples.file.path], failedProof.lastDir], [[dirView.path, fileView.path], '/export/p']);
 eq('failed proof drops example views', [failedProof.examples.dir.view, failedProof.examples.file.view], [null, null]);
+
+// Only the current in-flight proof may complete. Older attempts and completions
+// delivered after proof end return the exact input state unchanged.
+const proofA = browseReduce(initialBrowse(), { type: 'proofStarted', dir: '/export/a' });
+const attemptA = proofA.proofAttempt;
+let proofB = browseReduce(proofA, { type: 'proofStarted', dir: '/export/b' });
+const attemptB = proofB.proofAttempt;
+proofB = browseReduce(proofB, { type: 'selected', path: dirView.path, kind: 'dir' });
+proofB = browseReduce(proofB, { type: 'readDone', seq: proofB.seq, result: dirView });
+const proofBPassed = browseReduce(proofB, {
+  type: 'proofPassed', dir: '/export/b', attempt: attemptB,
+});
+const lateProofAFailure = browseReduce(proofBPassed, {
+  type: 'proofFailed', dir: '/export/a', error: 'late failure', attempt: attemptA,
+});
+eq('late proof failure returns same state', lateProofAFailure, proofBPassed);
+eq('late proof failure is ignored by identity', lateProofAFailure === proofBPassed, true);
+eq('late proof failure preserves proven state', lateProofAFailure.proof.state, 'proven');
+eq('late proof failure preserves panel', lateProofAFailure.panel, dirView);
+eq('late proof failure preserves cache', lateProofAFailure.cache, { [dirView.path]: dirView });
+
+const endedProof = browseReduce(proofB, { type: 'proofEnded' });
+const lateProofPass = browseReduce(endedProof, {
+  type: 'proofPassed', dir: '/export/b', attempt: attemptB,
+});
+eq('late proof pass returns same state', lateProofPass, endedProof);
+eq('late proof pass is ignored by identity', lateProofPass === endedProof, true);
+eq('late proof pass after proof end stays none', lateProofPass.proof.state, 'none');
 
 // changedSinceViewed compares all four captured fields for either example
 // kind. Missing baselines are changed by definition (14.10 item 3).
@@ -176,6 +249,14 @@ eq('owner change is changed', changedSinceViewed(exDir, {
 eq('owner state change is changed', changedSinceViewed(exDir, {
   ...built, dirOwner: { ...owner, gidState: 'unavailable', gid: '' },
 }, 'dir'), true);
+const unavailableGidView = {
+  ...dirView, owner: { ...owner, gid: '', gidState: 'unavailable' },
+};
+eq('owner availability state alone is changed', changedSinceViewed(
+  { path: dirView.path, view: unavailableGidView },
+  { ...built, dirOwner: { ...owner, gid: '', gidState: 'name' } },
+  'dir',
+), true);
 eq('file mode uses fileMode', changedSinceViewed(exFile, { ...built, fileMode: 0o600 }, 'file'), true);
 eq('file ACL uses fileAces', changedSinceViewed(exFile, { ...built, fileAces: [] }, 'file'), true);
 eq('file owner uses fileOwner', changedSinceViewed(exFile, {
@@ -194,8 +275,8 @@ eq('unread row has no chip', treeChip(initialBrowse(), '/export/q'), '');
 const before = JSON.stringify(marked);
 const events = [
   { type: 'proofStarted', dir: '/export/new' },
-  { type: 'proofPassed', dir: '/export/new' },
-  { type: 'proofFailed', dir: '/export/new', error: 'no' },
+  { type: 'proofPassed', dir: '/export/new', attempt: marked.proofAttempt },
+  { type: 'proofFailed', dir: '/export/new', error: 'no', attempt: marked.proofAttempt },
   { type: 'proofEnded' },
   { type: 'selected', path: otherFileView.path, kind: 'file' },
   { type: 'readDone', seq: marked.seq, result: otherFileView },
