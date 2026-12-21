@@ -524,6 +524,11 @@ func (s *Session) Capture(dir, file string, opts speccapture.Options, onProofFai
 				errors.Is(err, speccapture.ErrProofReplaced)) {
 			onProofFailure()
 		}
+		if errors.Is(err, speccapture.ErrProofReplaced) {
+			// A saved terminal status can describe the dead incarnation that was
+			// replaced successfully. Keep it as a cause, but do not detach the live one.
+			return nil, err
+		}
 		if lost := ownerSessionLoss(speccapture.ReadStageErrors(err)...); lost != nil {
 			return nil, lost
 		}
@@ -587,6 +592,10 @@ func (s *Session) ReadObject(p string, domain speccapture.ProofDomain, admit fun
 	}
 	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean}, domain, admit)
 	if err != nil {
+		if errors.Is(err, speccapture.ErrProofReplaced) {
+			// Saved owner loss belongs to the replaced incarnation, not this session.
+			return speccapture.ObjectView{}, err
+		}
 		if lost := ownerSessionLoss(speccapture.ReadStageErrors(err)...); lost != nil {
 			return speccapture.ObjectView{}, lost
 		}

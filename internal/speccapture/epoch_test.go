@@ -2,6 +2,7 @@ package speccapture_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -198,6 +199,106 @@ func (r *rebuildingPinningReader) ResolveFresh(p string) (transport.Ref, error) 
 func (r *rebuildingPinningReader) ProofEpoch() uint64   { return r.epoch }
 func (r *rebuildingPinningReader) FenceACLReads(uint64) {}
 func (r *rebuildingPinningReader) ClearACLFence()       {}
+
+type epochOwnerReader struct {
+	*rebuildingPinningReader
+	ownerErr           map[string]error
+	advanceEpochOnRead bool
+}
+
+func (r *epochOwnerReader) Owner(ref transport.Ref) (int64, int64, error) {
+	if err := r.ownerErr[ref.Path]; err != nil {
+		if r.advanceEpochOnRead {
+			r.epoch++
+		}
+		return 0, 0, err
+	}
+	return r.pinningReader.Owner(ref)
+}
+
+func TestReadObjectOwnerRebuildOutranksStale(t *testing.T) {
+	base, _, file := newPinningReader(t)
+	stale := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_STALE}
+	r := &epochOwnerReader{
+		rebuildingPinningReader: &rebuildingPinningReader{pinningReader: base, epoch: 7},
+		ownerErr: map[string]error{
+			file.Path: fmt.Errorf("owner read: %w: %w", speccapture.ErrObjectChanged, stale),
+		},
+		advanceEpochOnRead: true,
+	}
+	domain := r.domain()
+	domain.Epoch = r.epoch
+
+	_, err := speccapture.ReadObject(r, file, domain, nil)
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("ReadObject error = %v, want ErrProofReplaced after owner-triggered rebuild", err)
+	}
+	if !errors.Is(err, stale) {
+		t.Fatalf("ReadObject error = %v, want owner STALE retained", err)
+	}
+}
+
+func TestCaptureOwnerStaleDoesNotHideRecheckReplacement(t *testing.T) {
+	base, dir, file := newPinningReader(t)
+	stale := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_STALE}
+	base.secondErr = map[string]error{file.Path: nfs41.ErrSessionReplaced}
+	r := &epochOwnerReader{
+		rebuildingPinningReader: &rebuildingPinningReader{pinningReader: base, epoch: 7},
+		ownerErr: map[string]error{
+			dir.Path: fmt.Errorf("directory owner: %w: %w", speccapture.ErrObjectChanged, stale),
+		},
+	}
+
+	result, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("Capture = (%+v, %v), want recheck replacement to outrank stale owner", result, err)
+	}
+	if !errors.Is(err, nfs41.ErrSessionReplaced) || !errors.Is(err, stale) {
+		t.Fatalf("Capture error = %v, want both replacement and stale causes retained", err)
+	}
+}
+
+func TestReadStageErrorsAttachedOnce(t *testing.T) {
+	for _, capture := range []bool{false, true} {
+		name := "ReadObject"
+		if capture {
+			name = "Capture"
+		}
+		t.Run(name, func(t *testing.T) {
+			base, dir, file := newPinningReader(t)
+			target := file.Path
+			if capture {
+				target = dir.Path
+			}
+			ownerErr := errors.New("unique owner diagnostic")
+			lookupErr := errors.New("final lookup failed")
+			r := &epochOwnerReader{
+				rebuildingPinningReader: &rebuildingPinningReader{
+					pinningReader: base,
+					epoch:         7,
+					resolveErr:    lookupErr,
+					resolveErrOnN: map[string]int{target: 2},
+				},
+				ownerErr: map[string]error{target: ownerErr},
+			}
+
+			var err error
+			if capture {
+				_, err = speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+			} else {
+				domain := r.domain()
+				domain.Epoch = r.epoch
+				_, err = speccapture.ReadObject(r, file, domain, nil)
+			}
+			if !errors.Is(err, ownerErr) || !errors.Is(err, lookupErr) {
+				t.Fatalf("error = %v, want owner and final lookup causes", err)
+			}
+			if got := strings.Count(err.Error(), ownerErr.Error()); got != 1 {
+				t.Fatalf("owner diagnostic occurrences = %d, want 1; error = %v", got, err)
+			}
+		})
+	}
+}
 
 func TestReadObjectFinalLookupEpochChangeReturnsProofReplaced(t *testing.T) {
 	base, _, file := newPinningReader(t)

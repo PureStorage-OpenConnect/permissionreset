@@ -109,8 +109,17 @@ func verifyPinnedHandle(r Reader, ref transport.Ref) error {
 // ACL is read by the proof. An unavailable filesystem id fails before a probe is
 // created because no later object could be checked against that domain.
 func ProveReads(r Reader, probeDir string) (proof auditproof.Proof, domain ProofDomain, err error) {
+	var epochReader EpochReader
+	var epoch uint64
+	var hasEpoch bool
 	defer func() {
-		if err != nil && !errors.Is(err, ErrProofReplaced) {
+		if err == nil {
+			return
+		}
+		if hasEpoch && !errors.Is(err, ErrProofReplaced) {
+			err = proofEpochAfterFinalLookup(epochReader, epoch, err)
+		}
+		if !errors.Is(err, ErrProofReplaced) {
 			err = mapProofReadError(err)
 		}
 	}()
@@ -118,8 +127,7 @@ func ProveReads(r Reader, probeDir string) (proof auditproof.Proof, domain Proof
 	if probeDir == "" {
 		return auditproof.Proof{}, ProofDomain{}, ErrUnprovenRead
 	}
-	epochReader, hasEpoch := r.(EpochReader)
-	var epoch uint64
+	epochReader, hasEpoch = r.(EpochReader)
 	if hasEpoch {
 		epoch = epochReader.ProofEpoch()
 		epochReader.FenceACLReads(epoch)
@@ -200,17 +208,20 @@ var ErrDifferentFilesystem = errors.New("object is outside the proof's filesyste
 // the owner read plus ACL re-read; its error aborts that transport stage.
 func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() error) (view ObjectView, err error) {
 	var ownerErr, recheckErr error
+	epochReader, hasEpoch := r.(EpochReader)
 	defer func() {
 		if err == nil {
 			return
 		}
+		err = withReadStageErrors(err, ownerErr, recheckErr)
+		if hasEpoch && !errors.Is(err, ErrProofReplaced) {
+			err = proofEpochAfterFinalLookup(epochReader, domain.Epoch, err)
+		}
 		if !errors.Is(err, ErrProofReplaced) {
 			err = mapProofReadError(err)
 		}
-		err = withReadStageErrors(err, ownerErr, recheckErr)
 	}()
 
-	epochReader, hasEpoch := r.(EpochReader)
 	if hasEpoch {
 		epochReader.FenceACLReads(domain.Epoch)
 		defer epochReader.ClearACLFence()
@@ -287,10 +298,9 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 	}
 	if finalErr != nil {
 		if errors.Is(finalErr, ErrProofReplaced) {
-			return ObjectView{}, withReadStageErrors(finalErr, ownerErr, recheckErr)
+			return ObjectView{}, finalErr
 		}
-		return ObjectView{}, withReadStageErrors(
-			fmt.Errorf("object %q changed while being read: %w", ref.Path, finalErr), ownerErr, recheckErr)
+		return ObjectView{}, fmt.Errorf("object %q changed while being read: %w", ref.Path, finalErr)
 	}
 
 	lines, err := nfs4acl.FormatACL(raw)

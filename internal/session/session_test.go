@@ -158,9 +158,11 @@ func (b *ownerErrorBackend) GetACL(ref transport.Ref) ([]byte, error) {
 
 type finalLookupErrorBackend struct {
 	*ownerErrorBackend
-	resolveCalls map[string]int
-	finalPath    string
-	finalErr     error
+	resolveCalls   map[string]int
+	finalPath      string
+	finalErr       error
+	epoch          uint64
+	rebuildOnFinal bool
 }
 
 func (b *finalLookupErrorBackend) ResolveFresh(p string) (transport.Ref, error) {
@@ -169,9 +171,24 @@ func (b *finalLookupErrorBackend) ResolveFresh(p string) (transport.Ref, error) 
 	}
 	b.resolveCalls[p]++
 	if b.resolveCalls[p] == 2 && p == b.finalPath {
-		return transport.Ref{}, b.finalErr
+		if b.rebuildOnFinal {
+			b.epoch++
+		}
+		if b.finalErr != nil {
+			return transport.Ref{}, b.finalErr
+		}
 	}
 	return transport.Ref{Path: p, FH: []byte("pinned:" + p), Pinned: true}, nil
+}
+
+func (b *finalLookupErrorBackend) ProofEpoch() uint64   { return b.epoch }
+func (b *finalLookupErrorBackend) FenceACLReads(uint64) {}
+func (b *finalLookupErrorBackend) ClearACLFence()       {}
+
+type rawReplacementBackend struct{ *fakeBackend }
+
+func (b *rawReplacementBackend) ResolveFresh(string) (transport.Ref, error) {
+	return transport.Ref{}, nfs41.ErrSessionReplaced
 }
 
 type auditRejectCleanupBackend struct {
@@ -912,6 +929,64 @@ func TestCaptureSavedTerminalLossOutranksFinalLookupNoent(t *testing.T) {
 				t.Fatalf("Capture error = %v, want saved DEADSESSION to outrank final NOENT", err)
 			}
 		})
+	}
+}
+
+func TestProofReplacementOutranksSavedTerminalLoss(t *testing.T) {
+	for _, capture := range []bool{false, true} {
+		name := "ReadObject"
+		finalPath := "/vol/file.txt"
+		if capture {
+			name = "Capture"
+			finalPath = "/vol/dir"
+		}
+		t.Run(name, func(t *testing.T) {
+			dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+			owner := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol"), ownerErr: dead}
+			b := &finalLookupErrorBackend{
+				ownerErrorBackend: owner,
+				finalPath:         finalPath,
+				rebuildOnFinal:    true,
+			}
+			s := connectFake(t, b, "/vol", Userspace, 0, nil)
+
+			var err error
+			if capture {
+				owner.attrs["/vol/scratch"] = owner.attrs["/vol/dir"]
+				owner.acls["/vol/scratch"] = owner.acls["/vol/dir"]
+				_, err = s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/scratch"}, nil)
+			} else {
+				_, err = s.ReadObject("/vol/file.txt", testProofDomain, nil)
+			}
+			if !errors.Is(err, speccapture.ErrProofReplaced) {
+				t.Fatalf("%s error = %v, want ErrProofReplaced", name, err)
+			}
+			if errors.Is(err, ErrSessionLost) {
+				t.Fatalf("%s error = %v, saved loss detached a recovered session", name, err)
+			}
+			if !errors.Is(err, dead) {
+				t.Fatalf("%s error = %v, want saved DEADSESSION retained", name, err)
+			}
+			if s.Expired() {
+				t.Fatalf("%s closed or expired the recovered session", name)
+			}
+		})
+	}
+}
+
+func TestReadObjectNormalizesRawSessionReplacement(t *testing.T) {
+	b := &rawReplacementBackend{fakeBackend: newFakeSessionBackend("/vol")}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+
+	_, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+	if !errors.Is(err, speccapture.ErrProofReplaced) {
+		t.Fatalf("ReadObject error = %v, want raw ErrSessionReplaced normalized", err)
+	}
+	if !errors.Is(err, nfs41.ErrSessionReplaced) {
+		t.Fatalf("ReadObject error = %v, want raw replacement retained", err)
+	}
+	if errors.Is(err, ErrSessionLost) {
+		t.Fatalf("ReadObject error = %v, replacement is not session loss", err)
 	}
 }
 

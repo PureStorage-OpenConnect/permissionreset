@@ -409,16 +409,19 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (result
 		epochReader, hasEpoch = r.(EpochReader)
 	}
 	var dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr error
+	var proofEpoch uint64
 	defer func() {
 		if err == nil {
 			return
 		}
+		err = withReadStageErrors(err, dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
+		if hasEpoch && !errors.Is(err, ErrProofReplaced) {
+			err = proofEpochAfterFinalLookup(epochReader, proofEpoch, err)
+		}
 		if proofBacked && !errors.Is(err, ErrProofReplaced) {
 			err = mapProofReadError(err)
 		}
-		err = withReadStageErrors(err, dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
 	}()
-	var proofEpoch uint64
 	if hasEpoch {
 		// Snapshot before the first lookup, and fence probe and exemplar ACL reads
 		// for the entire call. The fence is cleared on every return path.
@@ -613,12 +616,9 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (result
 		}
 		if finalErr != nil {
 			if errors.Is(finalErr, ErrProofReplaced) {
-				return nil, withReadStageErrors(finalErr,
-					dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
+				return nil, finalErr
 			}
-			return nil, withReadStageErrors(
-				fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, finalErr),
-				dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
+			return nil, fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, finalErr)
 		}
 	}
 
