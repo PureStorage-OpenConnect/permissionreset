@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,7 +48,14 @@ func (f *fakeBackend) enterConc() func() {
 	return func() { atomic.AddInt32(&f.inFlight, -1) }
 }
 
+func (f *fakeBackend) record(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+}
+
 func (f *fakeBackend) Stat(ref transport.Ref) (transport.Attr, error) {
+	f.record("Stat:" + ref.Path)
 	a, ok := f.attrs[ref.Path]
 	if !ok {
 		return transport.Attr{}, fmt.Errorf("no attr for %q", ref.Path)
@@ -55,7 +64,7 @@ func (f *fakeBackend) Stat(ref transport.Ref) (transport.Attr, error) {
 }
 
 func (f *fakeBackend) GetACL(ref transport.Ref) ([]byte, error) {
-	f.calls = append(f.calls, "GetACL:"+ref.Path)
+	f.record("GetACL:" + ref.Path)
 	b, ok := f.acls[ref.Path]
 	if !ok {
 		return nil, fmt.Errorf("no ACL for %q", ref.Path)
@@ -64,23 +73,24 @@ func (f *fakeBackend) GetACL(ref transport.Ref) ([]byte, error) {
 }
 
 func (f *fakeBackend) ProbeTarget(dir transport.Ref) (transport.Ref, bool, func() error, error) {
-	f.calls = append(f.calls, "Create:"+dir.Path)
+	f.record("Create:" + dir.Path)
 	target := transport.Ref{Path: dir.Path + "/.probe"}
 	f.acls[target.Path] = mustEncodeACL([]string{"A::OWNER@:r"})
 	return target, false, func() error {
-		f.calls = append(f.calls, "Remove:"+target.Path)
+		f.record("Remove:" + target.Path)
 		delete(f.acls, target.Path)
 		return nil
 	}, nil
 }
 
 func (f *fakeBackend) SetACL(ref transport.Ref, acl []byte) error {
-	f.calls = append(f.calls, "SetACL:"+ref.Path)
+	f.record("SetACL:" + ref.Path)
 	f.acls[ref.Path] = acl
 	return nil
 }
 
 func (f *fakeBackend) ReadDirLimited(ref transport.Ref, limit int) ([]transport.Dirent, bool, error) {
+	f.record("ReadDir:" + ref.Path)
 	defer f.enterConc()()
 	// Small sleep so concurrent callers overlap if they were not serialized.
 	time.Sleep(time.Millisecond)
@@ -99,9 +109,13 @@ func (f *fakeBackend) ReadDirLimited(ref transport.Ref, limit int) ([]transport.
 	return entries, truncated, nil
 }
 
-func (f *fakeBackend) Verifier() speccapture.ReplayVerifier { return nil }
+func (f *fakeBackend) Verifier() speccapture.ReplayVerifier {
+	f.record("Verifier")
+	return nil
+}
 
 func (f *fakeBackend) Close() error {
+	f.record("Close")
 	atomic.AddInt32(&f.closeCalls, 1)
 	return nil
 }
@@ -288,49 +302,212 @@ func TestCaptureOutsideRootRejected(t *testing.T) {
 }
 
 func TestSessionProveReadsRefusesRoot(t *testing.T) {
-	b := newFakeSessionBackend("/vol")
-	s := connectFake(t, b, "/vol", Kernel, 0, nil)
-	if _, err := s.ProveReads(s.Root()); err == nil {
-		t.Fatal("expected session root to be rejected")
-	}
-	for _, call := range b.calls {
-		if strings.HasPrefix(call, "Create:") {
-			t.Fatalf("probe created for the session root; calls = %v", b.calls)
-		}
+	for _, tc := range []struct {
+		name          string
+		transportKind Transport
+		realRoot      bool
+	}{
+		{name: "kernel_missing_root", transportKind: Kernel},
+		{name: "userspace", transportKind: Userspace},
+		{name: "kernel_real_root", transportKind: Kernel, realRoot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := "/vol"
+			if tc.realRoot {
+				root = t.TempDir()
+			}
+			b := newFakeSessionBackend(root)
+			s := connectFake(t, b, root, tc.transportKind, 0, nil)
+			if _, err := s.ProveReads(s.Root()); err == nil {
+				t.Fatal("expected session root to be rejected")
+			}
+			if len(b.calls) != 0 {
+				t.Fatalf("backend calls = %v, want none", b.calls)
+			}
+		})
 	}
 }
 
 func TestSessionProveReadsOutsideRoot(t *testing.T) {
-	b := newFakeSessionBackend("/vol")
-	s := connectFake(t, b, "/vol", Kernel, 0, nil)
-	if _, err := s.ProveReads("/elsewhere"); err == nil {
-		t.Fatal("expected path outside the session root to be rejected")
+	for _, tc := range []struct {
+		name          string
+		transportKind Transport
+		realRoot      bool
+	}{
+		{name: "kernel_missing_root", transportKind: Kernel},
+		{name: "userspace", transportKind: Userspace},
+		{name: "kernel_real_root", transportKind: Kernel, realRoot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := "/vol"
+			if tc.realRoot {
+				root = t.TempDir()
+			}
+			b := newFakeSessionBackend(root)
+			s := connectFake(t, b, root, tc.transportKind, 0, nil)
+			if _, err := s.ProveReads("/elsewhere"); err == nil {
+				t.Fatal("expected path outside the session root to be rejected")
+			}
+			if len(b.calls) != 0 {
+				t.Fatalf("backend calls = %v, want none", b.calls)
+			}
+		})
+	}
+}
+
+func TestSessionReadObjectOutsideRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		transportKind Transport
+		realRoot      bool
+	}{
+		{name: "kernel_missing_root", transportKind: Kernel},
+		{name: "userspace", transportKind: Userspace},
+		{name: "kernel_real_root", transportKind: Kernel, realRoot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := "/vol"
+			if tc.realRoot {
+				root = t.TempDir()
+			}
+			b := newFakeSessionBackend(root)
+			s := connectFake(t, b, root, tc.transportKind, 0, nil)
+			if _, err := s.ReadObject("/elsewhere"); err == nil {
+				t.Fatal("expected path outside the session root to be rejected")
+			}
+			if len(b.calls) != 0 {
+				t.Fatalf("backend calls = %v, want none", b.calls)
+			}
+		})
+	}
+}
+
+func TestSessionProveReadsRefusesSymlinkToRoot(t *testing.T) {
+	root := t.TempDir()
+	b := newFakeSessionBackend(root)
+	s := connectFake(t, b, root, Kernel, 0, nil)
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	b.attrs[link] = transport.Attr{Kind: transport.KindDirectory, IsDir: true}
+
+	if _, err := s.ProveReads(link); err == nil {
+		t.Fatal("expected proof through a symlink to the session root to be rejected")
 	}
 	if len(b.calls) != 0 {
 		t.Fatalf("backend calls = %v, want none", b.calls)
 	}
 }
 
-func TestSessionReadObjectOutsideRoot(t *testing.T) {
-	b := newFakeSessionBackend("/vol")
-	s := connectFake(t, b, "/vol", Kernel, 0, nil)
-	if _, err := s.ReadObject("/elsewhere"); err == nil {
-		t.Fatal("expected path outside the session root to be rejected")
+func TestSessionReadObjectRefusesParentSymlinkOutsideRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	b := newFakeSessionBackend(root)
+	s := connectFake(t, b, root, Kernel, 0, nil)
+	jump := filepath.Join(root, "jump")
+	if err := os.Symlink(outside, jump); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	aliased := filepath.Join(jump, "file.txt")
+	b.attrs[aliased] = transport.Attr{Kind: transport.KindRegular}
+	b.acls[aliased] = mustEncodeACL([]string{"A::OWNER@:r"})
+
+	if _, err := s.ReadObject(aliased); err == nil {
+		t.Fatal("expected read through a parent symlink outside the session root to be rejected")
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("backend calls = %v, want none", b.calls)
+	}
+}
+
+func TestSessionProveReadsSendsCleanPath(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	b := newFakeSessionBackend(root)
+	s := connectFake(t, b, root, Kernel, 0, nil)
+	unclean := dir + "/unused/../."
+
+	if _, err := s.ProveReads(unclean); err != nil {
+		t.Fatalf("ProveReads: %v", err)
+	}
+	if len(b.calls) == 0 || b.calls[0] != "Stat:"+dir {
+		t.Fatalf("backend calls = %v, want Stat of cleaned path %q", b.calls, dir)
 	}
 	for _, call := range b.calls {
-		if strings.HasPrefix(call, "GetACL:") {
-			t.Fatalf("ACL read for a path outside the session root; calls = %v", b.calls)
+		if strings.Contains(call, "unused") {
+			t.Fatalf("backend received unclean path; calls = %v", b.calls)
 		}
 	}
 }
 
+func TestSessionReadObjectSendsCleanPath(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	b := newFakeSessionBackend(root)
+	s := connectFake(t, b, root, Kernel, 0, nil)
+	if err := os.Symlink(outside, filepath.Join(root, "jump")); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	file := filepath.Join(root, "file.txt")
+
+	if _, err := s.ReadObject(root + "/jump/../file.txt"); err != nil {
+		t.Fatalf("ReadObject: %v", err)
+	}
+	if len(b.calls) == 0 || b.calls[0] != "Stat:"+file {
+		t.Fatalf("backend calls = %v, want Stat of cleaned path %q", b.calls, file)
+	}
+	for _, call := range b.calls {
+		if strings.Contains(call, "jump") {
+			t.Fatalf("backend received unclean path; calls = %v", b.calls)
+		}
+	}
+}
+
+func TestSessionKernelResolvedNestedPathsAccepted(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "dir", "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	file := filepath.Join(nested, "file.txt")
+	b := newFakeSessionBackend(root)
+	b.attrs[nested] = transport.Attr{Kind: transport.KindDirectory, IsDir: true}
+	b.attrs[file] = transport.Attr{Kind: transport.KindRegular}
+	b.acls[file] = mustEncodeACL([]string{"A::OWNER@:r"})
+	s := connectFake(t, b, root, Kernel, 0, nil)
+
+	if _, err := s.ProveReads(nested); err != nil {
+		t.Fatalf("ProveReads: %v", err)
+	}
+	if _, err := s.ReadObject(file); err != nil {
+		t.Fatalf("ReadObject: %v", err)
+	}
+}
+
+func TestSessionReadObjectRootAllowed(t *testing.T) {
+	root := t.TempDir()
+	b := newFakeSessionBackend(root)
+	b.attrs[root] = transport.Attr{Kind: transport.KindDirectory, IsDir: true}
+	b.acls[root] = mustEncodeACL([]string{"A:fd:OWNER@:rwaDxtTcCoy"})
+	s := connectFake(t, b, root, Kernel, 0, nil)
+
+	if _, err := s.ReadObject(root); err != nil {
+		t.Fatalf("ReadObject at root: %v", err)
+	}
+}
+
 func TestSessionReadObjectRefreshesIdle(t *testing.T) {
-	b := newFakeSessionBackend("/vol")
+	root := t.TempDir()
+	b := newFakeSessionBackend(root)
 	cur := time.Unix(0, 0)
 	clock := func() time.Time { return cur }
-	s := connectFake(t, b, "/vol", Kernel, 10*time.Second, clock)
+	s := connectFake(t, b, root, Kernel, 10*time.Second, clock)
 	cur = cur.Add(8 * time.Second)
-	if _, err := s.ReadObject("/vol/file.txt"); err != nil {
+	if _, err := s.ReadObject(filepath.Join(root, "file.txt")); err != nil {
 		t.Fatalf("ReadObject: %v", err)
 	}
 	cur = cur.Add(4 * time.Second)

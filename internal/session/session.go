@@ -279,6 +279,64 @@ func (s *Session) checkPath(p string, allowRoot bool) error {
 	return underRoot(p, s.root, allowRoot)
 }
 
+// browsePath validates one ProveReads or ReadObject path and returns the clean
+// path the backend must receive. Kernel parent directories are resolved so a
+// symlink cannot redirect an operation outside the session root again after the
+// lexical check. A proof directory itself must also resolve strictly inside
+// the root; ReadObject leaves its final component unresolved so Stat can reject
+// a symlink there.
+func (s *Session) browsePath(p string, probe bool) (string, error) {
+	if err := s.checkPath(p, !probe); err != nil {
+		return "", err
+	}
+	if s.transport != Kernel {
+		return path.Clean(p), nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %q: %w", p, err)
+	}
+	clean := filepath.Clean(abs)
+	rootClean := filepath.Clean(s.root)
+	if !probe && clean == rootClean {
+		return clean, nil
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(rootClean)
+	if err != nil {
+		return "", fmt.Errorf("resolve session root %q: %w", s.root, err)
+	}
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(clean))
+	if err != nil {
+		return "", fmt.Errorf("resolve parent directory of %q: %w", p, err)
+	}
+	if !resolvedInsideRoot(resolvedParent, resolvedRoot, true) {
+		return "", fmt.Errorf("path %q resolves outside the session root %q", p, s.root)
+	}
+	if probe {
+		resolvedProbe, err := filepath.EvalSymlinks(clean)
+		if err != nil {
+			return "", fmt.Errorf("resolve probe directory %q: %w", p, err)
+		}
+		if !resolvedInsideRoot(resolvedProbe, resolvedRoot, false) {
+			return "", fmt.Errorf("probe directory %q resolves outside the session root %q", p, s.root)
+		}
+	}
+	return clean, nil
+}
+
+// resolvedInsideRoot compares EvalSymlinks results with a path-separator
+// boundary, so root /mnt/vol does not match its sibling /mnt/volume.
+func resolvedInsideRoot(p, root string, allowRoot bool) bool {
+	if p == root {
+		return allowRoot
+	}
+	prefix := root
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	return strings.HasPrefix(p, prefix)
+}
+
 // classifyLost wraps err with ErrSessionLost when it looks like a dropped
 // connection rather than an ordinary operation failure (a bad path, a
 // permissions error, an argument-order mistake). Everything else passes
@@ -413,10 +471,11 @@ func (s *Session) ProveReads(probeDir string) (auditproof.Proof, error) {
 	if err != nil {
 		return auditproof.Proof{}, err
 	}
-	if err := s.checkPath(probeDir, false); err != nil {
+	clean, err := s.browsePath(probeDir, true)
+	if err != nil {
 		return auditproof.Proof{}, err
 	}
-	proof, err := speccapture.ProveReads(s.backend, probeDir)
+	proof, err := speccapture.ProveReads(s.backend, clean)
 	if err != nil {
 		return auditproof.Proof{}, classifyLost(err)
 	}
@@ -432,10 +491,11 @@ func (s *Session) ReadObject(p string) (speccapture.ObjectView, error) {
 	if err != nil {
 		return speccapture.ObjectView{}, err
 	}
-	if err := s.checkPath(p, true); err != nil {
+	clean, err := s.browsePath(p, false)
+	if err != nil {
 		return speccapture.ObjectView{}, err
 	}
-	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: p})
+	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean})
 	if err != nil {
 		return speccapture.ObjectView{}, classifyLost(err)
 	}
