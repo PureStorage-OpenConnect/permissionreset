@@ -351,3 +351,115 @@ func TestCaptureRefusesEpochChangeAfterProof(t *testing.T) {
 		t.Fatalf("exemplar GetACL calls = %d, want 0; calls = %v", got, r.calls)
 	}
 }
+
+func TestEarlyResolveReplacementMapsToProofReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target func(transport.Ref, transport.Ref) string
+		run    func(*rebuildingPinningReader, transport.Ref, transport.Ref) error
+	}{
+		{
+			name:   "ReadObject",
+			target: func(_, file transport.Ref) string { return file.Path },
+			run: func(r *rebuildingPinningReader, _, file transport.Ref) error {
+				domain := r.domain()
+				domain.Epoch = r.epoch
+				_, err := speccapture.ReadObject(r, file, domain, nil)
+				return err
+			},
+		},
+		{
+			name:   "ProveReads",
+			target: func(_, _ transport.Ref) string { return "/vol/scratch" },
+			run: func(r *rebuildingPinningReader, _, _ transport.Ref) error {
+				_, _, err := speccapture.ProveReads(r, "/vol/scratch")
+				return err
+			},
+		},
+		{
+			name:   "Capture",
+			target: func(dir, _ transport.Ref) string { return dir.Path },
+			run: func(r *rebuildingPinningReader, dir, file transport.Ref) error {
+				_, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+				return err
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, dir, file := newPinningReader(t)
+			r := &rebuildingPinningReader{pinningReader: base, epoch: 7}
+			r.resolveErr = nfs41.ErrSessionReplaced
+			r.resolveErrOnN = map[string]int{tc.target(dir, file): 1}
+			err := tc.run(r, dir, file)
+			if !errors.Is(err, speccapture.ErrProofReplaced) {
+				t.Fatalf("error = %v, want ErrProofReplaced", err)
+			}
+			if !errors.Is(err, nfs41.ErrSessionReplaced) {
+				t.Fatalf("error = %v, want original ErrSessionReplaced retained", err)
+			}
+		})
+	}
+}
+
+func TestEarlyStatReplacementMapsToProofReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target func(transport.Ref, transport.Ref) string
+		run    func(*rebuildingPinningReader, transport.Ref, transport.Ref) error
+	}{
+		{
+			name:   "ReadObject",
+			target: func(_, file transport.Ref) string { return file.Path },
+			run: func(r *rebuildingPinningReader, _, file transport.Ref) error {
+				domain := r.domain()
+				domain.Epoch = r.epoch
+				_, err := speccapture.ReadObject(r, file, domain, nil)
+				return err
+			},
+		},
+		{
+			name:   "ProveReads",
+			target: func(_, _ transport.Ref) string { return "/vol/scratch" },
+			run: func(r *rebuildingPinningReader, _, _ transport.Ref) error {
+				_, _, err := speccapture.ProveReads(r, "/vol/scratch")
+				return err
+			},
+		},
+		{
+			name:   "Capture",
+			target: func(dir, _ transport.Ref) string { return dir.Path },
+			run: func(r *rebuildingPinningReader, dir, file transport.Ref) error {
+				_, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+				return err
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, dir, file := newPinningReader(t)
+			r := &rebuildingPinningReader{pinningReader: base, epoch: 7}
+			r.statErr[tc.target(dir, file)] = nfs41.ErrSessionReplaced
+			err := tc.run(r, dir, file)
+			if !errors.Is(err, speccapture.ErrProofReplaced) {
+				t.Fatalf("error = %v, want ErrProofReplaced", err)
+			}
+			if !errors.Is(err, nfs41.ErrSessionReplaced) {
+				t.Fatalf("error = %v, want original ErrSessionReplaced retained", err)
+			}
+		})
+	}
+}
+
+func TestUnprovenCaptureDoesNotFenceRebuild(t *testing.T) {
+	r, dir, file := newEpochReader(t)
+	r.advanceOnResolve = file.Path
+	result, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{AcceptUnprovenRead: true})
+	if err != nil {
+		t.Fatalf("unproven Capture after rebuild: %v", err)
+	}
+	if result == nil {
+		t.Fatal("unproven Capture returned no result after a transparent rebuild")
+	}
+	if r.fenceCalls != 0 || r.clearCalls != 0 || r.fenceSet {
+		t.Fatalf("unproven Capture installed a fence: set=%d clear=%d active=%v", r.fenceCalls, r.clearCalls, r.fenceSet)
+	}
+}

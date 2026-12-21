@@ -353,6 +353,29 @@ func resolvedInsideRoot(p, root string, allowRoot bool) bool {
 	return strings.HasPrefix(p, prefix)
 }
 
+// hasTerminalSessionStatus walks both single- and multi-error unwrap trees.
+// A non-terminal StatusError elsewhere in the tree must not hide a terminal one.
+func hasTerminalSessionStatus(err error) bool {
+	if err == nil {
+		return false
+	}
+	if statusErr, ok := err.(*nfs41.StatusError); ok &&
+		(statusErr.Status == nfs41.NFS4ERR_DEADSESSION || statusErr.Status == nfs41.NFS4ERR_BADSESSION) {
+		return true
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, cause := range wrapped.Unwrap() {
+			if hasTerminalSessionStatus(cause) {
+				return true
+			}
+		}
+	case interface{ Unwrap() error }:
+		return hasTerminalSessionStatus(wrapped.Unwrap())
+	}
+	return false
+}
+
 // classifyLost wraps err with ErrSessionLost when it looks like a dropped
 // connection rather than an ordinary operation failure (a bad path, a
 // permissions error, an argument-order mistake). Everything else passes
@@ -369,9 +392,7 @@ func classifyLost(err error) error {
 		errors.Is(err, nfs41.ErrConnClosed) {
 		return fmt.Errorf("%w: %w", ErrSessionLost, err)
 	}
-	var statusErr *nfs41.StatusError
-	if errors.As(err, &statusErr) &&
-		(statusErr.Status == nfs41.NFS4ERR_DEADSESSION || statusErr.Status == nfs41.NFS4ERR_BADSESSION) {
+	if hasTerminalSessionStatus(err) {
 		return fmt.Errorf("%w: %w", ErrSessionLost, err)
 	}
 	var netErr *net.OpError

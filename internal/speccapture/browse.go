@@ -108,7 +108,13 @@ func verifyPinnedHandle(r Reader, ref transport.Ref) error {
 // ErrUnprovenRead, and a Reader that cannot probe is refused; no live object's
 // ACL is read by the proof. An unavailable filesystem id fails before a probe is
 // created because no later object could be checked against that domain.
-func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error) {
+func ProveReads(r Reader, probeDir string) (proof auditproof.Proof, domain ProofDomain, err error) {
+	defer func() {
+		if err != nil && !errors.Is(err, ErrProofReplaced) {
+			err = mapProofReadError(err)
+		}
+	}()
+
 	if probeDir == "" {
 		return auditproof.Proof{}, ProofDomain{}, ErrUnprovenRead
 	}
@@ -139,12 +145,11 @@ func ProveReads(r Reader, probeDir string) (auditproof.Proof, ProofDomain, error
 	if !attr.IsDir {
 		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q %w", probeDir, ErrNotDir)
 	}
-	domain, err := proofDomainFor(r, attr, epoch)
+	domain, err = proofDomainFor(r, attr, epoch)
 	if err != nil {
 		return auditproof.Proof{}, ProofDomain{}, fmt.Errorf("probe directory %q: %w", probeDir, err)
 	}
 
-	var proof auditproof.Proof
 	_, _, err = proveReadSafe(r, Options{
 		ProbeDir:    probeDir,
 		probeDirRef: probeRef,
@@ -193,7 +198,18 @@ var ErrDifferentFilesystem = errors.New("object is outside the proof's filesyste
 // become unavailable; the formatted ACL remains from the first read. admit,
 // when non-nil, must approve immediately before the ACL read and again before
 // the owner read plus ACL re-read; its error aborts that transport stage.
-func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() error) (ObjectView, error) {
+func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() error) (view ObjectView, err error) {
+	var ownerErr, recheckErr error
+	defer func() {
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, ErrProofReplaced) {
+			err = mapProofReadError(err)
+		}
+		err = withReadStageErrors(err, ownerErr, recheckErr)
+	}()
+
 	epochReader, hasEpoch := r.(EpochReader)
 	if hasEpoch {
 		epochReader.FenceACLReads(domain.Epoch)
@@ -258,7 +274,7 @@ func ReadObject(r Reader, ref transport.Ref, domain ProofDomain, admit func() er
 		}
 	}
 	owner, ownerErr := readOwnerInfo(r, ref)
-	owner, recheckErr := recheckOwnerACL(r, ref, raw, owner)
+	owner, recheckErr = recheckOwnerACL(r, ref, raw, owner)
 	for _, stageErr := range []error{ownerErr, recheckErr} {
 		err := mapProofReadError(stageErr)
 		if errors.Is(err, ErrProofReplaced) || errors.Is(err, ErrObjectChanged) {

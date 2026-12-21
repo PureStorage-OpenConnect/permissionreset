@@ -109,10 +109,11 @@ func TestProveReadsThenRead(t *testing.T) {
 	}
 }
 
-func TestReadObjectProofReplacedDropsProof(t *testing.T) {
+func TestReadObjectEarlyReplacementDropsProof(t *testing.T) {
 	fake := &fakeSess{
-		root:    "/export",
-		readErr: fmt.Errorf("read after reconnect: %w", speccapture.ErrProofReplaced),
+		root: "/export",
+		readErr: fmt.Errorf("resolve object: %w: %w",
+			speccapture.ErrProofReplaced, nfs41.ErrSessionReplaced),
 	}
 	a := browseTestApp(t, fake)
 	proveForTest(t, a, "/export/p")

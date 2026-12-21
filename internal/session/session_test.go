@@ -927,7 +927,33 @@ func TestReadObjectOrdinaryOwnerErrorStaysUnavailable(t *testing.T) {
 	}
 }
 
+func TestReadObjectTerminalOwnerLossOutranksACLFormat(t *testing.T) {
+	b := &ownerErrorBackend{
+		fakeBackend: newFakeSessionBackend("/vol"),
+		ownerErr:    context.DeadlineExceeded,
+	}
+	b.acls["/vol/file.txt"] = []byte{0}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	_, err := s.ReadObject("/vol/file.txt", testProofDomain, nil)
+	if !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("ReadObject error = %v, want owner timeout classified as ErrSessionLost", err)
+	}
+}
+
+func TestCaptureTerminalOwnerLossOutranksACLFormat(t *testing.T) {
+	dead := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION}
+	b := &ownerErrorBackend{fakeBackend: newFakeSessionBackend("/vol"), ownerErr: dead}
+	b.acls["/vol/dir"] = []byte{0}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	_, err := s.Capture("/vol/dir", "/vol/file.txt", speccapture.Options{ProbeDir: "/vol/dir"}, nil)
+	if !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("Capture error = %v, want owner DEADSESSION classified as ErrSessionLost", err)
+	}
+}
+
 func TestClassifyLostTerminalNFSSessionErrors(t *testing.T) {
+	plainStatus := &nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_NOENT}
+	deadStatus := &nfs41.StatusError{Op: "REMOVE", Status: nfs41.NFS4ERR_DEADSESSION}
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -938,6 +964,8 @@ func TestClassifyLostTerminalNFSSessionErrors(t *testing.T) {
 		{name: "dead session joined with failed rebuild", err: fmt.Errorf("original: %w; rebuild: %w",
 			&nfs41.StatusError{Op: "GETATTR", Status: nfs41.NFS4ERR_DEADSESSION},
 			&nfs41.SessionCreateError{Status: nfs41.NFS4ERR_RESOURCE})},
+		{name: "plain status joined before dead session", err: errors.Join(plainStatus, deadStatus)},
+		{name: "plain status wrapped before dead session", err: fmt.Errorf("probe: %w; cleanup: %w", plainStatus, deadStatus)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := classifyLost(fmt.Errorf("read object: %w", tc.err))

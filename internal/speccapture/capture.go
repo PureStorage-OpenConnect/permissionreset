@@ -401,8 +401,23 @@ func Capture(r Reader, dir, file transport.Ref) (*Result, error) {
 }
 
 // CaptureWithOptions is Capture with the audit-ACE output choice made explicit.
-func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Result, error) {
-	epochReader, hasEpoch := r.(EpochReader)
+func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (result *Result, err error) {
+	proofBacked := opts.ProbeDir != ""
+	var epochReader EpochReader
+	var hasEpoch bool
+	if proofBacked {
+		epochReader, hasEpoch = r.(EpochReader)
+	}
+	var dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr error
+	defer func() {
+		if err == nil {
+			return
+		}
+		if proofBacked && !errors.Is(err, ErrProofReplaced) {
+			err = mapProofReadError(err)
+		}
+		err = withReadStageErrors(err, dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
+	}()
 	var proofEpoch uint64
 	if hasEpoch {
 		// Snapshot before the first lookup, and fence probe and exemplar ACL reads
@@ -418,7 +433,6 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		return requireProofEpoch(epochReader, proofEpoch)
 	}
 
-	var err error
 	dir, err = pinnedReadRef(r, dir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve directory exemplar %q: %w", dir.Path, err)
@@ -510,7 +524,7 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	}
 	proofNote, proved, err := proveReadSafe(r, opts)
 	if err != nil {
-		return nil, mapProofReadError(err)
+		return nil, err
 	}
 	if err := checkEpoch(); err != nil {
 		return nil, err
@@ -547,14 +561,14 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	}
 	dirRaw, err := r.GetACL(dir)
 	if err != nil {
-		return nil, fmt.Errorf("get ACL for directory %q: %w", dir.Path, mapProofReadError(err))
+		return nil, fmt.Errorf("get ACL for directory %q: %w", dir.Path, err)
 	}
 	if err := checkEpoch(); err != nil {
 		return nil, err
 	}
 	fileRaw, err := r.GetACL(file)
 	if err != nil {
-		return nil, fmt.Errorf("get ACL for file %q: %w", file.Path, mapProofReadError(err))
+		return nil, fmt.Errorf("get ACL for file %q: %w", file.Path, err)
 	}
 
 	// Read the exemplars' owner ids ONLY when the audit-bypass proof actually
@@ -569,7 +583,6 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 	// re-read and compared (recheckOwnerACLs): an object that changed between
 	// the reads loses its ids, not its ACE lines.
 	owner, fileOwner := unavailableOwner(), unavailableOwner()
-	var dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr error
 	if proved {
 		if err := checkEpoch(); err != nil {
 			return nil, err

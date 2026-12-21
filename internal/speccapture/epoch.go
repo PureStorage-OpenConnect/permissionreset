@@ -83,5 +83,8 @@ func withReadStageErrors(err error, saved ...error) error {
 			kept = append(kept, stageErr)
 		}
 	}
+	if len(kept) == 0 {
+		return err
+	}
 	return &readStageError{joined: errors.Join(joined...), saved: kept}
 }
