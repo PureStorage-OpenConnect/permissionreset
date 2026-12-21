@@ -176,6 +176,16 @@ const (
 	scanFinishing
 )
 
+// scanPreflightState is one StartScan launch's cancellable server StatDir
+// phase. Its identity lets one launch clear its registration without erasing
+// a newer launch's, even when several preflights overlap.
+type scanPreflightState struct {
+	cancelled bool // guarded by scanMu
+}
+
+// errScanStartCancelled reports a preflight stopped before it claimed the slot.
+var errScanStartCancelled = errors.New("scan start was cancelled before the scan started")
+
 // errScanRunning refuses a second StartScan while a scan is in flight.
 var errScanRunning = errors.New("a scan is already running; wait for it or cancel it")
 
@@ -317,9 +327,27 @@ func (a *App) launchScan(ctx context.Context, gen uint64, s sess, req ScanReques
 	if rerr != nil {
 		return ScanStartResult{}, rerr
 	}
-	// Confirm the target on the server before scanLaunchHook or scanMu can
-	// claim anything. StatDir performs only a Stat: no ACL read and no proof.
+	// Confirm the target on the server before claiming anything. The preflight
+	// registration makes this slow StatDir visible to CancelScan without
+	// pretending the scan already owns the running slot.
+	preflight := &scanPreflightState{}
+	a.scanMu.Lock()
+	a.scanPreflight = preflight
+	a.scanMu.Unlock()
+	defer func() {
+		a.scanMu.Lock()
+		if a.scanPreflight == preflight {
+			a.scanPreflight = nil
+		}
+		a.scanMu.Unlock()
+	}()
 	if err := s.StatDir(root); err != nil {
+		a.scanMu.Lock()
+		cancelled := preflight.cancelled
+		a.scanMu.Unlock()
+		if cancelled {
+			return ScanStartResult{}, errScanStartCancelled
+		}
 		switch {
 		case errors.Is(err, speccapture.ErrDirMissing):
 			return ScanStartResult{}, fmt.Errorf("The folder %s does not exist on the server.", root)
@@ -354,6 +382,11 @@ func (a *App) launchScan(ctx context.Context, gen uint64, s sess, req ScanReques
 	a.scanMu.Lock()
 	var rev uint64
 	for {
+		if preflight.cancelled {
+			a.scanMu.Unlock()
+			cancel()
+			return ScanStartResult{}, errScanStartCancelled
+		}
 		if a.closing {
 			a.scanMu.Unlock()
 			cancel()
@@ -598,6 +631,11 @@ func (a *App) CancelScan() error {
 	a.scanMu.Lock()
 	switch a.scanPhase {
 	case scanIdle:
+		if a.scanPreflight != nil {
+			a.scanPreflight.cancelled = true
+			a.scanMu.Unlock()
+			return nil
+		}
 		a.scanMu.Unlock()
 		return errNoScanRunning
 	case scanFinishing:

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -32,6 +33,9 @@ const idle = 15 * time.Minute
 
 // logCap bounds the in-memory ring the app keeps of session log lines.
 const logCap = 200
+
+// maxLogLineBytes includes the timestamp and trailing ellipsis.
+const maxLogLineBytes = 512
 
 // caps is platform.Current(), held in a package var so tests can override it
 // to exercise the branch a single test binary cannot reach via build tags.
@@ -161,9 +165,12 @@ type App struct {
 	// the scan context, so a cancel that lands while the engine is returning
 	// is still seen when the verdict is fixed.
 	scanCancelRequested bool
-	scanPhase           scanPhase
-	scanCancel          context.CancelFunc
-	scanDone            chan struct{}
+	// scanPreflight tracks the current StartScan server StatDir phase. It is
+	// deliberately separate from the slot: the slot is still idle here.
+	scanPreflight *scanPreflightState
+	scanPhase     scanPhase
+	scanCancel    context.CancelFunc
+	scanDone      chan struct{}
 	// scanSeq numbers launched scans under scanMu. StartScan returns the id of
 	// the scan it launched and every scan:progress / scan:done event carries
 	// it, so the frontend can tell a late reply for an old scan from state
@@ -399,6 +406,19 @@ func (a *App) addLog(line string) {
 	// disclosure's cap counts operations, not an arbitrary embedded newline.
 	line = strings.NewReplacer("\r", " ", "\n", " ").Replace(line)
 	line = now().Format(time.RFC3339) + " " + line
+	if len(line) > maxLogLineBytes {
+		const ellipsis = "…"
+		limit := maxLogLineBytes - len(ellipsis)
+		end := 0
+		for end < limit {
+			_, size := utf8.DecodeRuneInString(line[end:])
+			if end+size > limit {
+				break
+			}
+			end += size
+		}
+		line = line[:end] + ellipsis
+	}
 	a.logMu.Lock()
 	defer a.logMu.Unlock()
 	a.log = append(a.log, line)
@@ -523,14 +543,19 @@ func identityString(uid, gid uint32, aux []uint32) string {
 func (a *App) Connect(req ConnectRequest) (out ConnectResult, retErr error) {
 	a.emit("busy", "connecting")
 	defer a.emit("busy", "")
-	// Log only the operator-typed endpoint and the outcome. Never format req,
-	// AuthSys, or a dial error here: none may place credentials in the log.
+	// Log only the outcome and a known transport. Endpoint text, request
+	// fields, AuthSys and dial errors may contain credentials and stay out.
 	defer func() {
 		result := "success"
 		if retErr != nil {
 			result = "failed"
 		}
-		a.addLog(fmt.Sprintf("connect: %s transport=%s server=%q export=%q", result, req.Transport, req.Server, req.Export))
+		line := "connect: " + result
+		transportName := session.Transport(req.Transport)
+		if transportName == session.Userspace || transportName == session.Kernel {
+			line += " transport=" + string(transportName)
+		}
+		a.addLog(line)
 	}()
 
 	transport := session.Transport(req.Transport)

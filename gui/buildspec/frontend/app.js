@@ -104,6 +104,9 @@ const S = {
   // discarding keystroke (see the render focus block).
   focusCaret: null,
   busyPhase: '',
+  // Monotonic owner token for Connect. Detach invalidates the active token;
+  // only the newest attempt may settle state or render its own failure.
+  connectAttempt: 0,
   // inputRev counts spec/folder/export/whole/excludes edits. Launches stamp
   // it; done handlers drop on a mismatch (item 3's revision rule).
   inputRev: 0,
@@ -662,6 +665,7 @@ async function doConnect() {
   // No folder gate here (design section 13.1): Connect needs only server,
   // export and identity; the folder to repair is validated on the Scan screen.
   if (!connectVm().canConnect) return;
+  const attempt = ++S.connectAttempt;
   // End the old UI proof at Connect start, not after the handshake. This also
   // cancels an arrow-settle timer before it can issue another old-proof read.
   endProof();
@@ -673,6 +677,7 @@ async function doConnect() {
     // Any reconnect must start the backend handshake fresh; the call is safe
     // to make with no session (InvalidatePreview never waits).
     await api.invalidatePreview().catch(() => {});
+    if (S.connectAttempt !== attempt) return;
     const req = {
       transport: 'userspace',
       server: S.form.server.trim(),
@@ -688,6 +693,7 @@ async function doConnect() {
     const rd = Number(S.form.retryBaseMs);
     if (S.form.retryBaseMs.trim() && isFinite(rd) && rd > 0) req.retryBaseMs = rd;
     const res = await api.connect(req);
+    if (S.connectAttempt !== attempt) return;
     S.banner = '';
     S.closeBlocked = '';
     // A capture from the old connection must not land on the new session's
@@ -709,13 +715,14 @@ async function doConnect() {
     if (S.flow.current === 'build') initBuildTree();
     render();
   } catch (e) {
-    showError('connect', (e && e.message) || String(e));
+    if (S.connectAttempt === attempt) showError('connect', (e && e.message) || String(e));
   } finally {
-    // Clear both controller and backend busy state on every settlement. An
-    // idle backend event or session detach may already have done so.
-    S.connecting = false;
-    if (S.busyPhase === 'connecting') S.busyPhase = '';
-    render();
+    // A detached or superseded attempt owns none of the newer attempt's state.
+    if (S.connectAttempt === attempt) {
+      S.connecting = false;
+      if (S.busyPhase === 'connecting') S.busyPhase = '';
+      render();
+    }
   }
 }
 
@@ -1369,6 +1376,7 @@ onSessionLost((payload) => {
   // screen (review item 13). Untagged events (older backend) still pass.
   const pl = payload && typeof payload === 'object' ? payload : { reason: String(payload || '') };
   if (typeof pl.gen === 'number' && typeof S.sessionGen === 'number' && pl.gen < S.sessionGen) return;
+  if (S.connecting) S.connectAttempt++; // retire only the attempt detached here
   S.connecting = false;
   if (S.busyPhase === 'connecting') S.busyPhase = '';
   const err = plainError(pl.reason || 'connection closed');
@@ -1396,7 +1404,9 @@ onCloseBlocked((reason) => {
 });
 
 onBusy((phase) => {
-  S.busyPhase = phase || '';
+  // Backend busy events carry no attempt id. While Connect is pending, only
+  // its owning settlement or a session detach may change the Connect spinner.
+  if (!S.connecting) S.busyPhase = phase || '';
   render();
 });
 

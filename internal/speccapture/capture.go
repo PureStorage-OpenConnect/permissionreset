@@ -268,9 +268,17 @@ var ErrNotDir = errors.New("is not a directory")
 // ("probe directory", "--verify-write scratch"). It reads only path's
 // attributes, never an ACL. A missing path wraps ErrDirMissing, a
 // non-directory wraps ErrNotDir, and any other stat failure is returned
-// wrapped as is.
+// wrapped as is. Backends that support HandlePinner resolve the pathname fresh
+// so a cached handle cannot make a renamed directory pass as its old path.
 func CheckWorkDir(r Reader, path, label string) error {
-	return checkWorkDirRef(r, transport.Ref{Path: path}, label)
+	ref, err := pinnedReadRef(r, transport.Ref{Path: path})
+	if err != nil {
+		if isNotExist(err) {
+			return fmt.Errorf("%s %q %w", label, path, ErrDirMissing)
+		}
+		return fmt.Errorf("resolve %s %q: %w", label, path, err)
+	}
+	return checkWorkDirRef(r, ref, label)
 }
 
 func checkWorkDirRef(r Reader, ref transport.Ref, label string) error {

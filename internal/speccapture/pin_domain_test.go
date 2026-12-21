@@ -2,6 +2,7 @@ package speccapture_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
@@ -181,18 +182,14 @@ func TestCaptureRefusesZeroFullFSIDExemplarBeforeACL(t *testing.T) {
 	for _, exemplar := range []string{"/vol/dir", "/vol/file.txt"} {
 		t.Run(exemplar, func(t *testing.T) {
 			r, dir, file := newPinningReader(t)
-			for p, attr := range r.attrs {
-				attr.FSIDMajor = 0
-				attr.FSIDMinor = 0
-				r.attrs[p] = attr
-			}
-			// Domain proof rejects a zero full fsid4 before Capture can compare
-			// exemplars. Establish that domain through the test seam so this test
-			// exercises the independent exemplar fence itself.
+			attr := r.attrs[exemplar]
+			attr.FSIDMajor = 0
+			attr.FSIDMinor = 0
+			r.attrs[exemplar] = attr
+			// Keep the probe domain valid so only this one zero exemplar can
+			// trigger the refusal before any probe or exemplar ACL operation.
 			restore := speccapture.SetCaptureProofDomainForTest(func(speccapture.Reader, transport.Attr, uint64) (speccapture.ProofDomain, error) {
-				return speccapture.ProofDomain{
-					FSID: 41, FSIDMajor: 0, FSIDMinor: 0, FSIDKnown: true, Server: r.server,
-				}, nil
+				return r.domain(), nil
 			})
 			defer restore()
 
@@ -200,8 +197,13 @@ func TestCaptureRefusesZeroFullFSIDExemplarBeforeACL(t *testing.T) {
 			if !errors.Is(err, speccapture.ErrDifferentFilesystem) {
 				t.Fatalf("Capture = (%+v, %v), want ErrDifferentFilesystem", result, err)
 			}
-			if got := exemplarReads(r.calls); got != 0 {
-				t.Fatalf("exemplar GetACL calls = %d, want 0; calls = %v", got, r.calls)
+			if len(r.aclCalls) != 0 {
+				t.Fatalf("GetACL calls = %+v, want none", r.aclCalls)
+			}
+			for _, call := range r.calls {
+				if strings.HasPrefix(call, "GetACL:") || strings.HasPrefix(call, "SetACL:") {
+					t.Fatalf("ACL call ran before the zero exemplar refusal: %v", r.calls)
+				}
 			}
 		})
 	}

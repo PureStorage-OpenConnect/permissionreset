@@ -74,6 +74,52 @@ func TestStartScanChecksFolderOnServerBeforeClaim(t *testing.T) {
 	}
 }
 
+func TestCancelScanDuringFolderPreflightPreventsLaunch(t *testing.T) {
+	withScanStateDir(t)
+	var engineCalls atomic.Int32
+	orig := scanFn
+	scanFn = func(ctx context.Context, req scan.Request, progress func(run.Progress), now func() time.Time) (scan.Report, error) {
+		engineCalls.Add(1)
+		return scan.Report{Root: req.Root, Verdict: scan.VerdictAllMatch, Complete: true}, nil
+	}
+	t.Cleanup(func() { scanFn = orig })
+
+	rt := &fakeRuntime{}
+	a := connectedScanApp(rt)
+	fake := a.sess.(*fakeSess)
+	fake.statDirStarted = make(chan struct{})
+	fake.statDirGate = make(chan struct{})
+	type startResult struct {
+		result ScanStartResult
+		err    error
+	}
+	started := make(chan startResult, 1)
+	go func() {
+		result, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root/existing"})
+		started <- startResult{result: result, err: err}
+	}()
+	<-fake.statDirStarted
+	cancelErr := a.CancelScan()
+	close(fake.statDirGate)
+	got := <-started
+
+	if cancelErr != nil {
+		t.Fatalf("CancelScan during folder preflight = %v, want success", cancelErr)
+	}
+	if got.err == nil || !strings.Contains(got.err.Error(), "cancel") {
+		t.Fatalf("StartScan = (%+v, %v), want a clear cancellation", got.result, got.err)
+	}
+	if got.result.ID != 0 || a.scanActive() {
+		t.Fatalf("cancelled preflight launched a scan: result=%+v active=%v", got.result, a.scanActive())
+	}
+	if engineCalls.Load() != 0 {
+		t.Fatalf("scan engine calls = %d, want 0", engineCalls.Load())
+	}
+	if err := a.CancelScan(); err != errNoScanRunning {
+		t.Fatalf("second CancelScan = %v, want errNoScanRunning", err)
+	}
+}
+
 func TestCheckScanRootRefusesBareRootWithWholeExportGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		export      string

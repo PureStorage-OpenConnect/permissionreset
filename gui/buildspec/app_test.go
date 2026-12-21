@@ -144,6 +144,9 @@ type fakeSess struct {
 	statDirCalls        atomic.Int32
 	statDirMu           sync.Mutex
 	gotStatDir          string
+	statDirStarted      chan struct{}
+	statDirStartOnce    sync.Once
+	statDirGate         chan struct{}
 	captureRes          *speccapture.Result
 	captureErr          error
 	captureMu           sync.Mutex
@@ -194,6 +197,12 @@ func (f *fakeSess) StatDir(p string) error {
 	f.statDirMu.Lock()
 	f.gotStatDir = p
 	f.statDirMu.Unlock()
+	if f.statDirStarted != nil {
+		f.statDirStartOnce.Do(func() { close(f.statDirStarted) })
+	}
+	if f.statDirGate != nil {
+		<-f.statDirGate
+	}
 	if err := f.statDirErrs[p]; err != nil {
 		return err
 	}

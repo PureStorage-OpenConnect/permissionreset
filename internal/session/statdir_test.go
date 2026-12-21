@@ -7,7 +7,41 @@ import (
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
+
+type renamedStatDirBackend struct {
+	*fakeBackend
+}
+
+func (b *renamedStatDirBackend) ResolveFresh(p string) (transport.Ref, error) {
+	b.record("ResolveFresh:" + p)
+	return transport.Ref{Path: p, FH: []byte("fresh:" + p), Pinned: true}, nil
+}
+
+func (b *renamedStatDirBackend) Stat(ref transport.Ref) (transport.Attr, error) {
+	if ref.Pinned {
+		b.record("FreshStat:" + ref.Path)
+		return transport.Attr{}, &nfs41.StatusError{Op: "LOOKUP", Status: nfs41.NFS4ERR_NOENT}
+	}
+	// A cached handle can still name the directory after its old pathname moved.
+	return b.fakeBackend.Stat(ref)
+}
+
+func TestStatDirCachedHandleOfRenamedDirectoryIsRefused(t *testing.T) {
+	b := &renamedStatDirBackend{fakeBackend: newFakeSessionBackend("/vol")}
+	s := connectFake(t, b, "/vol", Userspace, 0, nil)
+	b.calls = nil
+
+	if err := s.StatDir("/vol/dir"); !errors.Is(err, speccapture.ErrDirMissing) {
+		t.Fatalf("StatDir(renamed) = %v, want ErrDirMissing from a fresh pathname lookup", err)
+	}
+	for _, call := range b.calls {
+		if strings.HasPrefix(call, "GetACL:") || strings.HasPrefix(call, "SetACL:") {
+			t.Fatalf("StatDir accessed an ACL: %v", b.calls)
+		}
+	}
+}
 
 func TestStatDirChecksDirectoryWithoutACLRead(t *testing.T) {
 	b := newFakeSessionBackend("/vol")

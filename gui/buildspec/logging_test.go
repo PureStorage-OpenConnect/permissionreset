@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/platform"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/run"
@@ -32,6 +33,25 @@ func TestAddLogTimestampsSingleLinesAndKeepsCap(t *testing.T) {
 	}
 }
 
+func TestAddLogBoundsRetainedBytesOnRuneBoundary(t *testing.T) {
+	a := newTestApp(&fakeRuntime{})
+	a.now = func() time.Time { return time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC) }
+	for _, line := range []string{strings.Repeat("x", 600), strings.Repeat("é", 400)} {
+		a.addLog(line)
+	}
+	for _, line := range a.Logs() {
+		if len(line) != 512 {
+			t.Errorf("retained log line has %d bytes, want 512", len(line))
+		}
+		if !strings.HasSuffix(line, "…") {
+			t.Errorf("truncated log line has no ellipsis: %q", line)
+		}
+		if !utf8.ValidString(line) {
+			t.Error("truncated log line splits a rune")
+		}
+	}
+}
+
 func TestLogsCoverOperatorActionsWithoutSecrets(t *testing.T) {
 	withScanStateDir(t)
 	origCaps := caps
@@ -52,7 +72,7 @@ func TestLogsCoverOperatorActionsWithoutSecrets(t *testing.T) {
 	a.now = func() time.Time { return time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC) }
 
 	if _, err := a.Connect(ConnectRequest{
-		Transport: "userspace", Server: "server.example", Export: "/root",
+		Transport: "credential-sentinel-transport", Server: "https://user:credential-sentinel@server.example", Export: "/root",
 		AuthUid: 1, AuthGid: 1, AuthGids: "credential-sentinel",
 	}); err == nil {
 		t.Fatal("Connect with an invalid gid list succeeded")
@@ -111,7 +131,7 @@ func TestLogsCoverOperatorActionsWithoutSecrets(t *testing.T) {
 
 	logs := a.Logs()
 	for _, want := range []string{
-		"connect: failed", "connect: success", "transport=userspace", `server="server.example"`, `export="/root"`,
+		"connect: failed", "connect: success", "transport=userspace",
 		"proof: start", "proof: failed", "proof: passed", `read: path="/root/file" result=passed`,
 		"scan: start", "scan: progress", "scan: finish", "verdict=mismatches",
 		"apply: start", "apply: finish", "written=8", "verify: start", "verify: finish",
@@ -130,6 +150,11 @@ func TestLogsCoverOperatorActionsWithoutSecrets(t *testing.T) {
 	for _, line := range logs {
 		if strings.Contains(line, "credential-sentinel") {
 			t.Errorf("log line leaked a secret or ACL contents: %q", line)
+		}
+		if strings.Contains(line, "connect:") {
+			if strings.Contains(line, "server.example") || strings.Contains(line, "server=") || strings.Contains(line, "export=") || strings.Contains(line, "/root") {
+				t.Errorf("connect log includes request or endpoint text: %q", line)
+			}
 		}
 		if !strings.HasPrefix(line, "2026-12-21T12:00:00Z ") {
 			t.Errorf("log line has no injected timestamp: %q", line)

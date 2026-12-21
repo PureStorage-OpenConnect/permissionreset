@@ -90,6 +90,9 @@ for (const width of [800, 1000, 1100, 1400]) {
   const pane = styleAt(width, ['.pane__scroll', '.build-grid .pane__scroll']);
   const columns = tracks(grid['grid-template-columns']);
   eq(width + ': three pane columns', columns.length, 3);
+  eq(width + ': tree resolved area', styleAt(width, ['.build-grid > .build-tree'])['grid-area'], 'tree');
+  eq(width + ': object resolved area', styleAt(width, ['.build-grid > .build-object'])['grid-area'], 'object');
+  eq(width + ': sections resolved area', styleAt(width, ['.build-grid > .build-sections'])['grid-area'], 'sections');
   ok(width + ': tree track shrinks', /^(?:clamp|minmax)\(/.test(columns[0] || ''));
   ok(width + ': sections track shrinks', /^(?:clamp|minmax)\(/.test(columns[2] || ''));
   ok(width + ': pane scrolls vertically', ['auto', 'scroll'].includes(pane['overflow-y']));
@@ -102,6 +105,10 @@ for (const width of [799, 600]) {
   const footer = styleAt(width, ['.build-footer']);
   const pane = styleAt(width, ['.pane__scroll', '.build-grid .pane__scroll']);
   eq(width + ': one stacked column', tracks(grid['grid-template-columns']).length, 1);
+  eq(width + ': stacked track order', tracks(grid['grid-template-areas']), ['"sections"', '"tree"', '"object"']);
+  eq(width + ': stacked tree resolved area', styleAt(width, ['.build-grid > .build-tree'])['grid-area'], 'tree');
+  eq(width + ': stacked object resolved area', styleAt(width, ['.build-grid > .build-object'])['grid-area'], 'object');
+  eq(width + ': stacked sections resolved area', styleAt(width, ['.build-grid > .build-sections'])['grid-area'], 'sections');
   eq(width + ': auto-height parent', one.height, 'auto');
   eq(width + ': grid keeps content height', grid.flex, 'none');
   ok(width + ': grid does not spill over footer', grid.overflow !== 'visible');
@@ -257,10 +264,12 @@ function deferred() {
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
-function startDeferredConnect(name, pending) {
-  m.api.connect = () => pending.promise;
+async function startDeferredConnect(name, pending) {
+  let called = false;
+  m.api.connect = () => { called = true; return pending.promise; };
   if (/\sdisabled(\s|>)/.test(button('connect'))) throw new Error(name + ': Connect is disabled before click: ' + button('connect') + '; inputs=' + (main.handlers.input || []).length);
   click('connect');
+  await waitFor(() => called, name + ' backend call');
   eq(name + ': spinner shown while pending', spinnerPresent(), true);
 }
 async function expectSettled(name, needle) {
@@ -275,7 +284,7 @@ input('f-gid', '1000');
   const pending = deferred();
   const realListDir = m.api.listDir;
   m.api.listDir = () => new Promise(() => {}); // keep listing busy from masking a Connect leak
-  startDeferredConnect('success', pending);
+  await startDeferredConnect('success', pending);
   pending.resolve({ root: '/data', warnings: [], gen: 1, identity: 'uid 1000' });
   await expectSettled('success', 'Build the spec');
   m.api.listDir = realListDir;
@@ -283,14 +292,14 @@ input('f-gid', '1000');
 {
   click('back', { step: 'connect' });
   const pending = deferred();
-  startDeferredConnect('failure', pending);
+  await startDeferredConnect('failure', pending);
   pending.reject(new Error('Connect failed'));
   await expectSettled('failure', 'Back to Connect');
   click('dismiss-error');
 }
 {
   const pending = deferred();
-  startDeferredConnect('cancel', pending);
+  await startDeferredConnect('cancel', pending);
   const cancelled = new Error('Connect cancelled');
   cancelled.name = 'AbortError';
   pending.reject(cancelled);
@@ -299,20 +308,37 @@ input('f-gid', '1000');
 }
 {
   const pending = deferred();
-  startDeferredConnect('detach', pending);
+  await startDeferredConnect('detach', pending);
   await m.api.mockEmitSessionLost({ reason: 'Connect cancelled: session detached' });
   await waitFor(() => main._html.includes('Connect to your FlashBlade'), 'detach screen');
   eq('detach: spinner removed before promise settles', spinnerPresent(), false);
   eq('detach: Connect controls unlock', /\sdisabled(\s|>)/.test(button('connect')), false);
   pending.reject(new Error('detached request ended'));
-  await expectSettled('detach settlement', 'Back to Connect');
-  click('dismiss-error');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  eq('detach settlement: stale error stays silent', main._html.includes('detached request ended'), false);
+  eq('detach settlement: spinner stays removed', spinnerPresent(), false);
+}
+{
+  const first = deferred();
+  await startDeferredConnect('overlap first', first);
+  await m.api.mockEmitSessionLost({ reason: 'first connection detached' });
+  await waitFor(() => !/\sdisabled(\s|>)/.test(button('connect')), 'overlap first detach unlock');
+  const second = deferred();
+  await startDeferredConnect('overlap second', second);
+  first.reject(new Error('first attempt must stay silent'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  eq('overlap: first settlement keeps second spinner', spinnerPresent(), true);
+  eq('overlap: first settlement shows no error', main._html.includes('first attempt must stay silent'), false);
+  eq('overlap: first settlement keeps second controls locked', /\sdisabled(\s|>)/.test(button('connect')), true);
+  second.resolve({ root: '/data', warnings: [], gen: 2, identity: 'uid 1000' });
+  await expectSettled('overlap second settlement', 'Build the spec');
+  click('back', { step: 'connect' });
 }
 {
   const pending = deferred();
-  startDeferredConnect('idle', pending);
-  await m.api.listDir('/data'); // the mock emits busy("listing"), then busy("")
-  eq('idle: spinner removed on rendered backend event', spinnerPresent(), false);
+  await startDeferredConnect('idle', pending);
+  await m.api.listDir('/data'); // an unrelated backend busy transition
+  eq('idle: unrelated event keeps owning attempt spinner', spinnerPresent(), true);
   pending.reject(new Error('idle-path request ended'));
   await expectSettled('idle settlement', 'Back to Connect');
 }
