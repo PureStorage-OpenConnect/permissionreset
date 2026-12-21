@@ -291,12 +291,16 @@ body { overflow-x: hidden; }
   height: calc(100vh - 180px);
 }
 .build-grid {
-  display: grid; grid-template-columns: 300px minmax(0,1fr) 360px;
+  display: grid;
+  grid-template-columns: clamp(220px,24vw,300px) minmax(0,1fr) clamp(280px,28vw,360px);
+  grid-template-areas: "tree object sections";
   flex: 1; min-height: 0; border: 1px solid var(--ep-line); border-radius: 12px;
   overflow: hidden;
 }
 .build-grid > * { min-width: 0; min-height: 0; border-right: 1px solid var(--ep-line); }
-.build-grid > *:last-child { border-right: 0; }
+.build-grid > .build-object { grid-area: object; }
+.build-grid > .build-tree { grid-area: tree; border-right: 1px solid var(--ep-line); }
+.build-grid > .build-sections { grid-area: sections; border-right: 0; }
 .pane__scroll {
   height: 100%; min-width: 0; min-height: 0; overflow-y: auto;
   padding: 12px; overflow-wrap: anywhere;
@@ -327,9 +331,13 @@ body { overflow-x: hidden; }
 .browerow__set-folder { flex: none; height: 24px; padding: 0 7px; font-size: 10px; }
 .browerow__name { min-width: 0; flex: 1; }
 .browerow__name > span { pointer-events: none; }
-@media (max-width: 1100px) {
+@media (max-width: 799px) {
   .build-one-screen { height: auto; }
-  .build-grid { display: grid; grid-template-columns: minmax(0,1fr); overflow: visible; }
+  .build-grid {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-areas: "sections" "tree" "object";
+    flex: none; overflow: hidden;
+  }
   .build-grid > * { border-right: 0; border-bottom: 1px solid var(--ep-line); }
   .build-grid > *:last-child { border-bottom: 0; }
   .build-grid .pane__scroll { height: auto; max-height: 440px; }

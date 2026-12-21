@@ -207,8 +207,8 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   contains('one-screen heading', dirOut, 'Build the spec');
   contains('folder example path', dirOut, '/data/projects</code>');
   contains('file example path', out, '/data/projects/plan.xlsx</code>');
-  contains('folder mode read from server', dirOut, 'Mode 0770 (rwxrwx---) (read from the server)');
-  contains('file mode read from server', out, 'Mode 0660 (rw-rw----) (read from the server)');
+  contains('folder mode read from server', dirOut, 'mode 0770 (rwxrwx---); Owner id');
+  contains('file mode read from server', out, 'mode 0660 (rw-rw----); Owner:');
   contains('owner label', dirOut, 'Owner (owner@)');
   contains('group label', dirOut, 'Group (group@)');
   contains('everyone label', out, 'Everyone (everyone@)');
@@ -217,7 +217,7 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   contains('inherited entry marked', dirOut, '(inherited)');
   contains('deny type shown', out, 'Deny');
   contains('numbered entries list', out, 'aclpanel__aces');
-  contains('folder owner ids numeric', dirOut, 'Owner id: 1000   Group id: 100');
+  contains('folder owner ids numeric', dirOut, 'Owner id: 1000; Group id: 100');
   contains('file owner stated as a name', out, 'Owner: a name, not a numeric id');
   contains('file group numeric beside name owner', out, 'Group id: 101');
   notContains('the -1 sentinel never shows as an id', out, 'id: -1');
@@ -228,10 +228,10 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   zeroModeCase: {
     const zero = objectView({ mode: 0 });
     const zeroMode = renderBuild(oneScreenVm(withPanel(zero)));
-    contains('mode 0 renders as 0000', zeroMode, 'Mode 0000 (---------) (read from the server)');
-    notContains('mode 0 is never shown as missing', zeroMode, 'Mode not available');
+    contains('mode 0 renders as 0000', zeroMode, 'mode 0000 (---------);');
+    notContains('mode 0 is never shown as missing', zeroMode, 'mode not available');
     const noMode = renderBuild(oneScreenVm(withPanel(objectView({ mode: null }))));
-    contains('missing mode says not available', noMode, 'Mode not available');
+    contains('missing mode says not available', noMode, 'mode not available');
     notContains('missing mode invents no 0000', noMode, '0000 (---------)');
   }
   const badLine = renderBuild(oneScreenVm(withPanel(objectView({ dacl: ['total-garbage'] }))));
@@ -241,12 +241,12 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   notContains('hostile who never raw', hostileWho, H);
   contains('hostile who with g flag still prefixed Group', hostileWho, 'Group &lt;img');
   const noOwner = renderBuild(oneScreenVm(withPanel(objectView({ owner: null }))));
-  contains('missing owner data says not available', noOwner, 'Owner id: not available   Group id: not available');
+  contains('missing owner data says not available', noOwner, 'Owner id: not available; Group id: not available');
   const hostileOwner = renderBuild(oneScreenVm(withPanel(objectView({
     owner: { uid: H, gid: 2 ** 60, uidState: 'ok' + H, gidState: 'ok' },
   }))));
   notContains('hostile owner state never raw', hostileOwner, H);
-  contains('hostile owner fields refused', hostileOwner, 'Owner id: not available   Group id: not available');
+  contains('hostile owner fields refused', hostileOwner, 'Owner id: not available; Group id: not available');
   notContains('number-shaped gid never rendered', hostileOwner, '1152921504606846976');
 
   let refused = withPanel(fileView);

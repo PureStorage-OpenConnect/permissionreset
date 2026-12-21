@@ -237,14 +237,14 @@ export function ownerText(owner) {
 }
 
 // objectSummary is the selected object's one-line identity: its kind, the
-// exact mode words already used by the ACL panels, and both ownership fields.
-// It makes no access claim beyond the values ReadObject returned.
+// exact mode words already used by the ACL panels, both ownership fields, and
+// their source. It makes no access claim beyond the values ReadObject returned.
 export function objectSummary(view) {
   const v = view && typeof view === 'object' ? view : {};
   const kind = v.kind === 'dir' ? 'Folder' : v.kind === 'file' ? 'File' : 'Object';
   const mode = modeText(v.mode);
   const owner = ownerText(v.owner);
-  return kind + ': mode ' + (mode || 'not available') + '; ' + owner.owner + '; ' + owner.group + '.';
+  return kind + ': mode ' + (mode || 'not available') + '; ' + owner.owner + '; ' + owner.group + '. Read from the server.';
 }
 
 // groupEntries keeps stored ACE order within own and inherited groups. Unknown

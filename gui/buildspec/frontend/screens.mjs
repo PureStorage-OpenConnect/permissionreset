@@ -257,17 +257,21 @@ export function renderNotice(vm) {
   return items.filter((i) => i && i.text).map((i) => notice(i.text, i.kind)).join('');
 }
 
-export function renderStepBar(flowState) {
+export function renderStepBar(flowState, busy) {
   const status = stepStatus(flowState);
+  const connectBusy = !!(busy && busy.connecting);
   const items = STEPS.map(function (step, i) {
     const st = status[step.key] ? status[step.key].status : 'locked';
     const aria = st === 'current' ? ' aria-current="step"' : '';
+    const spinner = step.key === 'connect' && connectBusy
+      ? ' <svg class="icon steps__spinner" width="15" height="15" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg><span class="visually-hidden">Connecting</span>'
+      : '';
     const mark = st === 'done' ? ' ' + icon('i-check') : '';
     const lockedWord = st === 'locked' ? '<span class="steps__locked">locked</span>' : '';
     return (
       '<li class="steps__item steps__item--' + esc(st) + '"' + aria + '>' +
       '<span class="steps__num">' + esc(i + 1) + '</span>' +
-      '<span class="steps__label">' + esc(step.label) + '</span>' + mark + lockedWord +
+      '<span class="steps__label">' + esc(step.label) + '</span>' + spinner + mark + lockedWord +
       '</li>'
     );
   });
@@ -452,7 +456,6 @@ function buildObjectHtml(browse) {
       '<p class="field__msg is-bad">' + esc(panel.error) + '</p>';
   } else {
     const objectWord = panel.kind === 'file' ? 'file' : 'folder';
-    const owners = ownerText(panel.owner);
     const groups = groupEntries(panel.dacl);
     const audit = Array.isArray(panel.sacl) ? panel.sacl : [];
     // ACE order is semantic in NFSv4. The explanatory groups may regroup the
@@ -466,12 +469,9 @@ function buildObjectHtml(browse) {
       : '';
     const auditGroup = audit.length ? buildAceGroup('Audit entries', audit, objectWord) : '';
     body =
-      '<div class="object-panel__head"><div><h2>' + esc(basename) + '</h2>' +
-      '<p class="field__hint">' + esc(objectWord) + '</p></div>' + auditTag + '</div>' +
+      '<div class="object-panel__head"><div><h2>' + esc(basename) + '</h2></div>' + auditTag + '</div>' +
       '<p class="object-panel__path"><code>' + esc(panel.path || '') + '</code></p>' +
-      '<p class="object-panel__summary">' + esc(objectSummary(panel)) + '</p>' +
-      '<p class="aclpanel__owner">' + esc(owners.owner) + '   ' + esc(owners.group) + '</p>' +
-      buildModeLine(panel.mode) + auditLine +
+      '<p class="object-panel__summary">' + esc(objectSummary(panel)) + '</p>' + auditLine +
       buildAceGroup('Own entries', groups.own, objectWord) +
       buildAceGroup('Marked inherited', groups.inherited, objectWord) + auditGroup +
       '<p class="aclpanel__note">' + esc(SMB_STATE_NOTE) + '</p>' +
@@ -623,8 +623,8 @@ export function renderBuild(vm) {
   return screen(
     '<div class="build-one-screen">' + heading('Build the spec') +
     '<p class="screen__line">Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' +
-    '<div class="build-grid">' + buildTreeHtml(v.tree, b) +
-    '<div class="build-object"><div class="pane__scroll">' + banner + refusalBlock + capturedChangesHtml(b) + buildObjectHtml(b) + '</div></div>' + right + '</div>' +
+    '<div class="build-grid">' + right + buildTreeHtml(v.tree, b) +
+    '<div class="build-object"><div class="pane__scroll">' + banner + refusalBlock + capturedChangesHtml(b) + buildObjectHtml(b) + '</div></div></div>' +
     footer + '</div>'
   );
 }

@@ -544,7 +544,7 @@ function render() {
       ? ae.selectionStart
       : null;
   main.className = S.flow.current === 'build' ? 'shell__main shell__main--build' : 'shell__main';
-  main.innerHTML = screens.renderStepBar(S.flow) + screens.renderNotice({ items: notices }) + scr.html;
+  main.innerHTML = screens.renderStepBar(S.flow, { connecting: S.busyPhase === 'connecting' }) + screens.renderNotice({ items: notices }) + scr.html;
   const keepAfter = main.querySelectorAll('details[data-keep]:not([data-logs])');
   for (let i = 0; keepAfter && i < keepAfter.length; i++) {
     if (openKeep[keepAfter[i].getAttribute('data-keep')]) keepAfter[i].setAttribute('open', '');
@@ -666,9 +666,10 @@ async function doConnect() {
   // cancels an arrow-settle timer before it can issue another old-proof read.
   endProof();
   S.connecting = true;
+  S.busyPhase = 'connecting';
   S.err = null;
-  render();
   try {
+    render();
     // Any reconnect must start the backend handshake fresh; the call is safe
     // to make with no session (InvalidatePreview never waits).
     await api.invalidatePreview().catch(() => {});
@@ -687,7 +688,6 @@ async function doConnect() {
     const rd = Number(S.form.retryBaseMs);
     if (S.form.retryBaseMs.trim() && isFinite(rd) && rd > 0) req.retryBaseMs = rd;
     const res = await api.connect(req);
-    S.connecting = false;
     S.banner = '';
     S.closeBlocked = '';
     // A capture from the old connection must not land on the new session's
@@ -709,8 +709,12 @@ async function doConnect() {
     if (S.flow.current === 'build') initBuildTree();
     render();
   } catch (e) {
-    S.connecting = false;
     showError('connect', (e && e.message) || String(e));
+  } finally {
+    // Clear both controller and backend busy state on every settlement. An
+    // idle backend event or session detach may already have done so.
+    S.connecting = false;
+    if (S.busyPhase === 'connecting') S.busyPhase = '';
     render();
   }
 }
@@ -1365,6 +1369,8 @@ onSessionLost((payload) => {
   // screen (review item 13). Untagged events (older backend) still pass.
   const pl = payload && typeof payload === 'object' ? payload : { reason: String(payload || '') };
   if (typeof pl.gen === 'number' && typeof S.sessionGen === 'number' && pl.gen < S.sessionGen) return;
+  S.connecting = false;
+  if (S.busyPhase === 'connecting') S.busyPhase = '';
   const err = plainError(pl.reason || 'connection closed');
   S.banner = err.sentence + ' Your fields are still filled in; reconnect on the Connect screen.';
   S.err = null;
@@ -1391,6 +1397,7 @@ onCloseBlocked((reason) => {
 
 onBusy((phase) => {
   S.busyPhase = phase || '';
+  render();
 });
 
 // ---------------------------------------------------------------------

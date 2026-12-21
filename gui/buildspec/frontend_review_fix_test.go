@@ -135,9 +135,12 @@ ok('SACL refusal explanation shown', html.includes('These examples carry audit (
 ok('SACL refusal action shown', html.includes('Save the spec and use the command line, or choose different exemplars.'));
 ok('SACL refusal is not mislabeled as an ordinary change', !html.includes('These permissions changed since you viewed them.'));
 ok('Use This Spec remains disabled', /data-action="use-spec"[^>]*disabled/.test(html));
-const saveAt = html.indexOf('data-action="save-spec"');
-const detailsAt = html.indexOf('<details');
-ok('Save spec for CLI is visible outside Details', saveAt >= 0 && (detailsAt < 0 || saveAt < detailsAt) && html.includes('Save spec for CLI'));
+const refusalAt = html.indexOf('<div class="verdict verdict--bad">');
+const saveAt = html.indexOf('data-action="save-spec"', refusalAt);
+const beforeSave = html.slice(0, saveAt);
+const lastDetailsOpen = beforeSave.lastIndexOf('<details');
+const lastDetailsClose = beforeSave.lastIndexOf('</details>');
+ok('Save spec for CLI is visible outside Details', refusalAt >= 0 && saveAt > refusalAt && lastDetailsClose > lastDetailsOpen && html.includes('Save spec for CLI'));
 
 const viewed = reviewView('/data/templates/file.txt', 'file');
 const panelBrowse = reviewBrowse(viewed, file);

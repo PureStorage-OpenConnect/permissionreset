@@ -221,7 +221,7 @@ await waitForHtml('Safe reads proven', 'one proof for selections');
 click('tree-select', { path: '/data/templates', isdir: '1' });
 await waitForHtml('Owner id: 1000', 'clicked folder read at once');
 has('SMB-only inheritance note on ACL view', 'SMB-only state (protected, auto-inherit) is not visible over NFS; inherited flags are shown per entry.');
-has('folder mode as read', 'Mode 0770 (rwxrwx---) (read from the server)');
+has('folder mode as read', 'mode 0770 (rwxrwx---); Owner id');
 has('principal labels in plain words', 'Owner (owner@)');
 click('use-folders');
 has('folder example marked', 'folder example');

@@ -294,8 +294,8 @@ import { parseAce, modeText, rulesSummary, inheritText, ownerText, objectSummary
   eq('object summary uses kind, modeText and ownerText', objectSummary({
     kind: 'file', mode: 0o660,
     owner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' },
-  }), 'File: mode 0660 (rw-rw----); Owner id: 1000; Group id: 100.');
-  eq('object summary names a directory', objectSummary({ kind: 'dir' }), 'Folder: mode not available; Owner id: not available; Group id: not available.');
+  }), 'File: mode 0660 (rw-rw----); Owner id: 1000; Group id: 100. Read from the server.');
+  eq('object summary names a directory', objectSummary({ kind: 'dir' }), 'Folder: mode not available; Owner id: not available; Group id: not available. Read from the server.');
   eq('unknown kind is an object', objectSummary({ kind: 'other', mode: 0 }).startsWith('Object: mode 0000 (---------);'), true);
   eq('DACL split by the I flag', groupEntries([
     'A::OWNER@:r', 'A:I:10010:r', 'garbage', 'D:fdInI:EVERYONE@:w',
