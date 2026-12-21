@@ -134,7 +134,7 @@ Connect using this identity and pick the export.
   [            Connect            ]   (primary)
 ```
 
-**Build spec: pick the examples**
+**Build spec: pick the examples** (superseded by revision 4, section 14.3)
 ```
 1 Connect  >  2 Build spec  >  3 Scan  >  4 Apply  >  5 Verify
 
@@ -658,6 +658,8 @@ run natively against FlashBlade — SMB read-back included wherever inheritance 
 7. **Does Build spec stay a full tree browser, or become path fields with optional Browse?**
    **Recommendation: path fields with Browse.** The full tree is a large part of today's
    crowding and is not needed for a two-exemplar capture.
+   **Superseded by revision 4 (section 14):** the tree is the center of Build spec, and the
+   selected object's ACL and owner/group show beside it.
 8. **Keep a CLI-equivalent line behind Details?** **Recommendation: yes,** with two honest
    labels: it is the capture/plan command (POSIX-quoted today), and shell-appropriate
    rendering per platform is new work. Details only.
@@ -707,3 +709,221 @@ transport needs a mount, which Windows and macOS do not have); Logs view; the CL
 line (already behind Details); the DACL switch (disabled, reason shown). **Not restored:**
 "Read without proof" (an unproven read can empty inheriting audit; never offered), and the SACL
 plan view (SACL is still out, Q6).
+
+## 14. Revision 4: one screen to pick the examples (maintainer feedback)
+
+> Status: approved by the maintainer on 2026-12-20, with the 3-pane layout of the permissionreset-smb
+> Explore tab (14.3). No code yet. Qualification pending (14.8).
+
+### 14.1 Problem
+
+Revision 3 shows the examples' ACLs only after the operator commits to a pair. Phase 1 has two
+path fields with a one-level Browse dialog, and the full tree is a modal behind Details. "Read
+examples" then runs the probe proof and the capture, and phase 2 shows the ACLs. If the pair is
+wrong, the operator goes back and reads again. The operator must choose blind and check after.
+The permissionreset-smb Explore tab does the opposite: it shows the permissions while the
+operator browses.
+
+### 14.2 Goal
+
+Build spec is one screen. The file tree is in the center. The operator selects any object in
+the tree and sees its ACL, mode, and owner/group beside the tree, then marks one folder and one
+file as the examples. The permissions inform the choice; they are not a check after it.
+
+Non-goals: no change to Connect, Scan, Apply, or Verify; no change to the spec that capture
+produces; no SACL support (Q6 stays); no unproven read (section 13.3 stays).
+
+Anti-goals: an ACL read before the audit-bypass proof passed; an ACL panel that shows an object
+other than the one selected; a spec built from bytes the operator did not see without saying so.
+
+### 14.3 The screen
+
+The step uses the 3-pane layout of the permissionreset-smb Explore tab (`plan-smb-gui.md`, 7.9,
+"Fix 5"): the tree on the left, the selected object in the wide middle pane, and numbered
+sections with a fixed footer on the right. The step bar stays in the header. The approved
+mockups are the Claude Design canvas "Build spec revision 4 mockups" (4 boards: examples set,
+no proof yet, changed since viewed, audit entries).
+
+```
+build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        uid 1001  server:/export
+┌ Tree ─────────────────┬ Selected object ─────────────────────────┬ 1 ✓ Test folder ──────────┐
+│ [/export/projects][Open]│ plan.xlsx  file  file example            │   /export/projects        │
+│ [Filter names       ] │ /export/projects/plan.xlsx               │   Safe reads proven. Change│
+│ ▾ projects  folder ex.│        [Use for Folders] [✓ Use for Files]│ 2 ✓ Examples              │
+│   ▸ archive           │ The owner, 1001, can read and change ... │   Folders copy from  [..] │
+│   ▸ contracts audited │ Owner 1001  Group 2001  Mode 0660  Audit │   Files copy from    [..] │
+│     plan.xlsx file ex.│ Own entries (3)      Allow owner@ ...    │ 3 Spec                    │
+│     notes.txt  read   │ Marked inherited (1) Allow 3005 ...      │   command for these examples│
+│     link  not followed│ > Raw ACL (nfs4_getfacl form)            ├───────────────────────────┤
+│                       │                                          │ [Use This Spec]  [Back]   │
+└───────────────────────┴──────────────────────────────────────────┴───────────────────────────┘
+```
+
+- **Tree (left pane).** The tree, filter box, and a "Go to path" field with Open move onto the
+  screen from the section 13.3 dialog. It opens at the export root. Symlinks are listed and
+  marked "link, not followed"; they cannot be selected for a read. The existing list limit and
+  its truncated hint stay. A row carries a chip only after the app has read it in this proof:
+  "read", "audited", "folder example", or "file example". An unread row has no chip; the listing
+  reads no ACL, and there is no batch read.
+- **Selected object (middle pane).** Kind, name, and path; a plain-language summary of who can
+  do what; Owner, Group, Mode ("read from the server"), and Audit as a list; the entries in
+  groups: "Own entries", "Marked inherited" (the inherited flag; NFS does not record the parent),
+  and "Audit entries". The raw ACL is closed under "Raw ACL (nfs4_getfacl form)". It shows the
+  most recently selected object only. The entry words come from the section 13.2 formatter.
+- **Example buttons.** "Use for Folders" and "Use for Files" sit in the middle pane header.
+  "Use for Folders" is enabled for a directory, "Use for Files" for a regular file. A set
+  example shows "✓" on its button and a chip in the tree. Selecting another object never clears
+  an example.
+- **Right pane.** Section 1, Test folder: the path, the proof state, and Change (or a path field
+  and "Set Folder" before a proof). Section 2, Examples: the "Folders copy from" and "Files copy
+  from" slots with the path, a short count of entries and the mode, and Clear. Section 3, Spec:
+  what "Use This Spec" does, and the equivalent `build-spec` command line. The badge of each
+  section shows ✓ when done and the number in orange for the next section to do.
+- **Footer.** "Use This Spec" (primary, needs both examples) and Back, with one line of state
+  under them ("This step only reads. Nothing is written to the tree.", or what is missing). It
+  never scrolls away.
+- **Details.** The DACL switch, spec text, and logs stay in a Details section of the right
+  pane; the test folder path moves to section 1.
+- **Narrow window.** The right pane moves under the middle pane, then the middle pane under the
+  tree. No horizontal scroll. Each pane has one scroll region.
+- **Keyboard.** Arrow keys move the selection in the tree. The read for the new selection
+  starts when the selection has been still for 250 ms. Enter on a folder expands it. Tab
+  reaches the tree, then the panel buttons, then the primary action. Enter stays a non-page-wide
+  key (section 10).
+- **Removed from this step:** the two path fields with Browse in the main view, the one-level
+  Browse dialog for the examples, and the separate phase 2 screen ("These are the permissions
+  you marked").
+
+### 14.4 When the proof runs
+
+No ACL is read before the audit bypass is proven (`docs/live-read-contract.md`). This revision
+proves **once per screen session**, then reads one object per selection with no new probe. This
+follows the precedent of a `--compare` run, which proves once and then reads many objects.
+
+1. On entry to Build spec, the tree lists names at once (a directory listing reads no ACL).
+   The middle pane says: "Choose a test folder to show permissions."
+2. The operator chooses the test folder: "Set Test Folder" in the middle pane for the selected
+   directory, or a typed path and "Set Folder" in right-pane section 1. The export root is
+   refused, as today (`session.checkPath`).
+3. The app runs the proof in that folder: create the probe, write an audit entry, read it
+   back, remove the probe. Right-pane section 1 shows "Proving safe reads…", then
+   "Safe reads proven", or the section 8 example 1 sentence for the failed stage.
+4. After a pass, each selection reads that object: stat, ACL, then owner/group with the ACL
+   re-read check (the same order as capture). No probe runs for a selection.
+
+My call: once the test folder is chosen in the session it is remembered for this screen, and
+the default for a later visit to the step is the last test folder that passed.
+
+**What ends a proof.** The backend holds the proof, never the frontend. It is bound to the
+connection generation and the test folder path. It ends on reconnect, on session loss or idle
+timeout, on Disconnect, when the test folder changes, and on a failed proof. A read request with no live proof is
+refused by the backend, and the panel returns to step 1 of this list. Leaving the Build spec step
+does not end the proof; the connection does.
+
+### 14.5 "Use this spec"
+
+"Use this spec" calls `BuildSpec` with the two marked paths and the test folder, unchanged. It
+runs its own proof and the capture, so the spec bytes still come from the one capture path
+(section 13.2). The extra proof is the cost of keeping that path single.
+
+- If the captured ACE lines, mode, and owner/group equal what the panel last showed for each
+  example, the spec is accepted and the flow moves to Scan.
+- If either example differs, the screen stays. A status line at the top of the middle pane says
+  "These permissions changed since you viewed them." The middle pane shows the captured values
+  with the new entries marked, and the slot of each changed example carries a "changed" chip.
+  The operator presses "Use This Spec" again to accept the new read. The second press runs no new capture: it accepts the spec bytes
+  of the capture now on screen (see 14.10, item 2).
+- Audit (SACL) entries: the panel marks them as soon as an object is read, with the line "This
+  object carries audit entries, which this version cannot apply." The marks stay allowed, and
+  the refusal at "Use this spec" is unchanged (section 8, example 7), with "Save spec for CLI".
+- Every invalidation rule in section 4 stays. A changed mark after an accepted spec makes the
+  spec stale, as today.
+
+### 14.6 Backend changes
+
+New engine and session code:
+
+- `speccapture.ProveReads(r Reader, probeDir) error`: the exported form of `proveReadSafe` with
+  a probe, with the same `CheckWorkDir` checks. No unproven option.
+- `speccapture.ReadObject(r Reader, ref) (ObjectView, error)`: stat, ACL read, ACE format
+  (DACL and audit lines apart), mode, and owner/group with the re-read check. It refuses a
+  symlink. It never writes. The caller must hold a proof; the function is not exported to any
+  path that skips it.
+- `session.ProveReads(probeDir)` and `session.ReadObject(path)`: under `s.enter()` and
+  `checkPath`, like `Capture`.
+
+New Wails bindings in `gui/buildspec`:
+
+- `ProveReads(probeDir) (ProofResult, error)`: runs the proof and stores it in `App`, bound to
+  the session and the probe path. It replaces any earlier proof.
+- `ReadObject(path) (ObjectResult, error)`: refused with a typed "no proof" error unless the
+  stored proof belongs to the current session. Returns kind, mode, DACL lines, audit lines, and
+  `OwnerInfo` (decimal strings, as today).
+- `BuildSpec` is unchanged.
+
+Frontend: `renderBuild` becomes one phase; the tree renderer moves from `renderTreeDialog` into
+the screen; a latest-wins request sequence drops a read result whose selection is no longer
+current; `flow.mjs` gains no new step and no new event beyond what the proof state needs.
+
+### 14.7 Safety and documentation
+
+- **Safety review needed** before merge: the proof now covers more than one read in the GUI.
+  The review checks the binding (session, test folder), the refusal with no proof, and that no
+  path reads an ACL before a proof.
+- `docs/live-read-contract.md`, Template capture: add the GUI row "Build spec browse: proves once
+  in the test folder, then reads one object per selection; a reconnect or a new test folder
+  needs a new proof." Update `docs/build-spec-gui.md` for the new screen.
+- Offline tests: no read before proof; refusal after reconnect and after a test-folder change;
+  latest-wins drops a stale panel; symlink not readable; the "changed since you viewed them"
+  branch; the SACL mark and the unchanged refusal.
+
+### 14.8 Qualification
+
+Pending. Offline tests do not show how the per-selection read behaves on FlashBlade (latency per
+click, the owner re-read check under load). The lab run must cover a proof, 20 or more
+selections, a reconnect, and a capture that matches the panels.
+
+### 14.9 Approaches considered
+
+1. **Prove once per screen session, then read on selection (chosen).** One probe per session,
+   fast clicks. Needs a backend-held proof bound to the session and the test folder.
+2. **Prove on each selection.** No shared state, but each click creates, writes, reads, and
+   removes a probe: slow, and it adds audit events for every click.
+3. **Prove at the first selection, in that object's parent.** No test folder field, but it
+   writes a probe in a folder the operator did not pick on purpose.
+
+### 14.10 Settled after the builder check
+
+A builder read of this section asked 6 questions. Each answer below is a design call, marked as
+such, for the maintainer to check.
+
+1. **Scope of the proof (design call).** The proof covers the connection: the identity and
+   export it was made on. `ReadObject` reads any object under the session root, not only under
+   the test folder. This is how capture works today (the probe folder and the two exemplars can
+   be anywhere in the export) and how a `--compare` run works (one proof, then every object
+   under the root). The safety review must confirm this scope. A nested mount under the export
+   is a separate filesystem; this revision does not handle it, the same as capture today.
+2. **"Use this spec" on a difference (design call).** The comparison runs in the frontend: it
+   compares the captured DACL lines, audit lines, mode, and owner/group of each example with the
+   last panel read of that path. On a difference, the frontend keeps that `BuildSpec` result
+   (its YAML included) as staged, as the phase 2 screen does today. A second press accepts the
+   staged YAML. It runs no third read. Any change of a mark, a reconnect, or a proof end drops
+   the staged result.
+3. **Marks and the proof (design call).** The example buttons appear only in the middle pane
+   after a read, so an object can be set as an example only after a read of it under a live
+   proof. "Set Test Folder" does not set the folder example. When a proof ends, the marks stay, and the panel cache is
+   cleared. If "Use this spec" has no panel read to compare with, it treats each example as
+   changed, so the operator sees the captured values before the second press.
+4. **Concurrency (builder call, with these rules).** Session calls already serialize on the
+   session lock (`session.enter`), which also refreshes the idle timer, so reads keep the
+   session alive like `ListDir`. `App` holds the proof under its own lock, as a record of the
+   session and the test folder. `ReadObject` checks the record against the current session
+   before the read and again before it returns (the `claimCurrent` pattern); a result from an
+   ended proof is dropped with the "no proof" error. A new `ProveReads` replaces the record
+   only after it passes; a failed `ProveReads` drops the record. No cancellation of an in-flight read is needed: each read is one stat,
+   one ACL read, one owner read, and one ACL re-read.
+5. **Selection reads and the test folder.** The 250 ms settle applies to arrow keys only; a
+   click reads at once. `ProveReads` applies `CheckWorkDir` (the folder must exist and be a
+   directory, not a symlink). A typed test folder need not be loaded in the tree.
+6. **The remembered test folder (design call).** It is kept in memory for the app run only, as
+   a default for the field. It needs a new proof every time.
