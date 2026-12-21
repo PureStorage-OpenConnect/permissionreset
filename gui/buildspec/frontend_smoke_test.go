@@ -478,9 +478,10 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
 // tree browser. Both live behind Details, never on the main path, and the
 // Logs view fetches only on open and on Refresh (no polling exists). ----
 {
+	let smokeLogLines = ['before run'];
+	const realSmokeLogs = m.api.logs;
+	m.api.logs = () => Promise.resolve(smokeLogLines.slice());
 	has('Details carries the Logs disclosure', 'data-logs');
-	has('Logs block offers Refresh', 'data-action="logs-refresh"');
-	lacks('Logs is not fetched before it opens', 'app started');
 	// Review item 10: "toggle" does NOT bubble. The dispatch below models the
 	// browser: the event is raised ON the details element with bubbles:false,
 	// and an ancestor (main) only ever sees it through a CAPTURE-phase
@@ -498,14 +499,18 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
 	ok('main registers a capture-phase toggle listener', (main.cap.toggle || []).some(Boolean));
 	fireToggle(true);
 	has('Refresh shows its loading state', 'data-action="logs-refresh" disabled');
-	await waitForHtml('(mock) app started', 'opening Details > Logs fetched the session log');
-	has('Logs names the connect line', 'connect: fb.example export /data');
+	await waitForHtml('before run', 'opening Details > Logs fetched the session log');
 	has('Logs renders the bounded monospace block', '<pre class="logs__pre">');
 	click('logs-refresh'); // strict click: enabled and dispatched
 	has('Refresh re-enters its loading state', 'data-action="logs-refresh" disabled');
 	await waitForHtml('data-action="logs-refresh"><svg', 'Refresh re-enables after the refetch');
 	fireToggle(false); // the same non-bubbling dispatch closes it
 	has('closing repaints the disclosure closed', '<details class="logs" data-logs>');
+	smokeLogLines = ['after run'];
+	fireToggle(true);
+	await waitForHtml('after run', 'reopening Logs after a run refetches instead of showing stale lines');
+	m.api.logs = realSmokeLogs;
+	fireToggle(false);
 }
 {
 	click('back', { step: 'scan' });

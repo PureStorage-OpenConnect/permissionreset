@@ -125,6 +125,88 @@ func TestReadObjectUsesPinnedHandleForEveryStage(t *testing.T) {
 	}
 }
 
+func TestProveReadsRefusesInvalidFullFSIDBeforeProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		known bool
+		major uint64
+		minor uint64
+	}{
+		{name: "zero full fsid4", known: true},
+		{name: "unknown full fsid4", known: false, major: 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, _ := newPinningReader(t)
+			attr := r.attrs["/vol/scratch"]
+			attr.FSIDKnown = tc.known
+			attr.FSIDMajor = tc.major
+			attr.FSIDMinor = tc.minor
+			r.attrs["/vol/scratch"] = attr
+
+			_, _, err := speccapture.ProveReads(r, "/vol/scratch")
+			if err == nil {
+				t.Fatal("ProveReads error = nil, want an invalid full fsid4 refusal")
+			}
+			for _, call := range r.calls {
+				if call == "ProbeTarget:/vol/scratch" {
+					t.Fatalf("probe was created before the full fsid4 refusal: %v", r.calls)
+				}
+			}
+			if len(r.aclCalls) != 0 {
+				t.Fatalf("GetACL calls = %+v, want none", r.aclCalls)
+			}
+		})
+	}
+}
+
+func TestReadObjectRefusesZeroFullFSIDBeforeACL(t *testing.T) {
+	r, _, file := newPinningReader(t)
+	attr := r.attrs[file.Path]
+	attr.FSIDMajor = 0
+	attr.FSIDMinor = 0
+	r.attrs[file.Path] = attr
+
+	_, err := speccapture.ReadObject(r, file, speccapture.ProofDomain{
+		FSID: 41, FSIDMajor: 0, FSIDMinor: 0, FSIDKnown: true, Server: r.server,
+	}, nil)
+	if !errors.Is(err, speccapture.ErrDifferentFilesystem) {
+		t.Fatalf("ReadObject error = %v, want ErrDifferentFilesystem", err)
+	}
+	if len(r.aclCalls) != 0 {
+		t.Fatalf("GetACL calls = %+v, want none", r.aclCalls)
+	}
+}
+
+func TestCaptureRefusesZeroFullFSIDExemplarBeforeACL(t *testing.T) {
+	for _, exemplar := range []string{"/vol/dir", "/vol/file.txt"} {
+		t.Run(exemplar, func(t *testing.T) {
+			r, dir, file := newPinningReader(t)
+			for p, attr := range r.attrs {
+				attr.FSIDMajor = 0
+				attr.FSIDMinor = 0
+				r.attrs[p] = attr
+			}
+			// Domain proof rejects a zero full fsid4 before Capture can compare
+			// exemplars. Establish that domain through the test seam so this test
+			// exercises the independent exemplar fence itself.
+			restore := speccapture.SetCaptureProofDomainForTest(func(speccapture.Reader, transport.Attr, uint64) (speccapture.ProofDomain, error) {
+				return speccapture.ProofDomain{
+					FSID: 41, FSIDMajor: 0, FSIDMinor: 0, FSIDKnown: true, Server: r.server,
+				}, nil
+			})
+			defer restore()
+
+			result, err := speccapture.CaptureWithOptions(r, dir, file, speccapture.Options{ProbeDir: "/vol/scratch"})
+			if !errors.Is(err, speccapture.ErrDifferentFilesystem) {
+				t.Fatalf("Capture = (%+v, %v), want ErrDifferentFilesystem", result, err)
+			}
+			if got := exemplarReads(r.calls); got != 0 {
+				t.Fatalf("exemplar GetACL calls = %d, want 0; calls = %v", got, r.calls)
+			}
+		})
+	}
+}
+
 func TestReadObjectFullProofDomain(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

@@ -38,6 +38,11 @@ export function cleanPosix(p) {
 export const PADDED_PATH_MESSAGE =
   'A folder name has a space at its start or end. Remove it so the right folder is scanned.';
 
+// WHOLE_EXPORT_ROOT_MESSAGE mirrors scan.go's wholeExportRootMessage. Bare
+// "/" must never silently mean the whole export.
+export const WHOLE_EXPORT_ROOT_MESSAGE =
+  'To scan everything, tick "Repair the whole export".';
+
 // hasPaddedSegment reports whether ANY '/'-separated segment of the path has
 // leading or trailing whitespace. The whole-string rule is not enough:
 // "/data/projects /" ends in '/' so it passes a start/end test, yet cleaning
@@ -54,7 +59,7 @@ export function hasPaddedSegment(p) {
 // validateFolder checks one candidate folder. Returns
 //   {ok, code, message, clean, cleaned}
 // code is a stable machine word ('empty', 'padded-path', 'not-absolute',
-// 'server-root', 'outside-export', 'whole-export') or null when ok; message is
+// 'whole-export-root', 'outside-export', 'whole-export') or null when ok; message is
 // the operator
 // sentence (empty when ok, mirroring the Go texts); clean is the canonicalized
 // path; cleaned reports whether clean differs from what was typed (the Go
@@ -84,19 +89,16 @@ export function validateFolder(folder, exportPath, wholeExport) {
     return refuse('not-absolute', 'the folder must be an absolute server-side path');
   }
   const clean = cleanPosix(given);
+  if (clean === '/') {
+    return refuse('whole-export-root', WHOLE_EXPORT_ROOT_MESSAGE, clean);
+  }
   const exp = exportPath === undefined || exportPath === null ? '' : String(exportPath).trim();
   const cleanExp = exp === '' ? '' : cleanPosix(exp);
 
-  if (clean === '/' && cleanExp === '/') {
-    // The whole-server case cmdflags.ErrServerRootExport refuses for the CLI
-    // and the GUI alike — wholeExport checked or not.
-    return refuse('server-root', 'this would repair the server itself, not a folder in an export; choose a folder under an export', clean);
-  }
   if (cleanExp !== '') {
     // nfs41 containment: the target must be the export or under it. Export "/"
-    // contains every absolute path (the server-root case above already
-    // refused the bare "/"); with any other export, bare "/" or a sibling path
-    // falls into this refusal.
+    // contains every non-root absolute path; bare "/" was refused above. With
+    // any other export, a sibling path falls into this refusal.
     const inside = cleanExp === '/' || clean === cleanExp || clean.startsWith(cleanExp + '/');
     if (!inside) {
       return refuse('outside-export', 'the folder must be inside the chosen export', clean);

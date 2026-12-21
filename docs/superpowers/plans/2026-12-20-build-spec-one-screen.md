@@ -2,6 +2,10 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+## Merge note
+
+The branch history contains a test string that must not reach the main history. The pull request for this branch must use a squash merge, or the branch must be rebuilt clean before the pull request. Do not rewrite or force-push the branch before then.
+
 **Goal:** The build-spec GUI's Build spec step becomes one 3-pane screen (tree, selected object, numbered sections) that shows each selected object's ACL, mode and owner/group, read under one audit-bypass proof for the session.
 
 **Architecture:** The engine gets two exported entry points, `speccapture.ProveReads` and `speccapture.ReadObject`, built from the code that `CaptureWithOptions` already runs. `session.Session` wraps them under its lock and root check. `App` holds one proof record, bound to the connection generation, the session and the test folder, and refuses `ReadObject` without a live record. The frontend gets a pure state module (`browse.mjs`) for proof, selection, cache, examples and the "changed since viewed" comparison; `renderBuild` draws the 3 panes from it. `BuildSpec` is unchanged.

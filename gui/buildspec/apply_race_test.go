@@ -22,15 +22,14 @@ import (
 
 // --- review item 2 (GUI side) ---------------------------------------------
 
-// TestCheckScanRootEmptyExportIsServerRoot: the shared guard now reads an
-// empty export as "/" (the transport's own default), so root "/" without a
-// named export is the whole-server refusal, not a silent pass.
+// TestCheckScanRootEmptyExportIsServerRoot: bare "/" with an unnamed export
+// must still direct the operator to the deliberate whole-export control.
 func TestCheckScanRootEmptyExportIsServerRoot(t *testing.T) {
-	if _, err := checkScanRoot("/", "", false); err == nil || !strings.Contains(err.Error(), "the server itself") {
-		t.Errorf(`checkScanRoot("/", "", false) = %v, want the whole-server refusal`, err)
+	if _, err := checkScanRoot("/", "", false); err == nil || err.Error() != wholeExportRootMessage {
+		t.Errorf(`checkScanRoot("/", "", false) = %v, want the bare-root refusal`, err)
 	}
-	if _, err := checkScanRoot("/", "", true); err == nil || !strings.Contains(err.Error(), "the server itself") {
-		t.Errorf(`checkScanRoot("/", "", true) = %v, want the whole-server refusal (the checkbox never widens to the server)`, err)
+	if _, err := checkScanRoot("/", "", true); err == nil || err.Error() != wholeExportRootMessage {
+		t.Errorf(`checkScanRoot("/", "", true) = %v, want the bare-root refusal even when ticked`, err)
 	}
 	if _, err := checkScanRoot("/team", "", false); err != nil {
 		t.Errorf(`checkScanRoot("/team", "", false) = %v, want a pass (a folder under an unnamed export is fine)`, err)

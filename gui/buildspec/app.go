@@ -45,6 +45,7 @@ var version = "dev"
 type sess interface {
 	Root() string
 	Transport() session.Transport
+	StatDir(string) error
 	ListDir(string, int) ([]session.Entry, bool, error)
 	Exports(context.Context) ([]string, bool, error)
 	// ProveReads and ReadObject are the revision-4 object browser's proof and
@@ -390,6 +391,14 @@ func (a *App) emit(name string, data ...interface{}) {
 }
 
 func (a *App) addLog(line string) {
+	now := a.now
+	if now == nil {
+		now = time.Now
+	}
+	// Backend messages can contain line feeds. Keep one event per line so the
+	// disclosure's cap counts operations, not an arbitrary embedded newline.
+	line = strings.NewReplacer("\r", " ", "\n", " ").Replace(line)
+	line = now().Format(time.RFC3339) + " " + line
 	a.logMu.Lock()
 	defer a.logMu.Unlock()
 	a.log = append(a.log, line)
@@ -511,9 +520,18 @@ func identityString(uid, gid uint32, aux []uint32) string {
 // overtaken must not reach across into the connection it no longer holds and
 // cancel the scan that newer connection launched. The session this attempt
 // detached is its own to close either way -- nobody else has a reference to it.
-func (a *App) Connect(req ConnectRequest) (ConnectResult, error) {
+func (a *App) Connect(req ConnectRequest) (out ConnectResult, retErr error) {
 	a.emit("busy", "connecting")
 	defer a.emit("busy", "")
+	// Log only the operator-typed endpoint and the outcome. Never format req,
+	// AuthSys, or a dial error here: none may place credentials in the log.
+	defer func() {
+		result := "success"
+		if retErr != nil {
+			result = "failed"
+		}
+		a.addLog(fmt.Sprintf("connect: %s transport=%s server=%q export=%q", result, req.Transport, req.Server, req.Export))
+	}()
 
 	transport := session.Transport(req.Transport)
 

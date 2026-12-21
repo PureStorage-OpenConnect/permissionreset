@@ -567,9 +567,11 @@ eq('blank message matches the guard', empty.message, 'choose the folder to repai
 eq('whitespace is blank', validateFolder('   ', '/data', false).code, 'empty');
 eq('relative refused', validateFolder('data/projects', '/data', false).code, 'not-absolute');
 eq('windows path refused', validateFolder('C:\\projects', '/data', false).code, 'not-absolute');
-eq('root under root export refused', validateFolder('/', '/', false).code, 'server-root');
-eq('root under root export stays refused when ticked', validateFolder('/', '/', true).code, 'server-root');
-eq('root under another export is outside', validateFolder('/', '/data', false).code, 'outside-export');
+eq('root under root export refused', validateFolder('/', '/', false).code, 'whole-export-root');
+eq('root under root export stays refused when ticked', validateFolder('/', '/', true).code, 'whole-export-root');
+eq('root under another export names the whole-export box', validateFolder('/', '/data', false).code, 'whole-export-root');
+eq('root message matches the backend', validateFolder('/', '/data', false).message, 'To scan everything, tick "Repair the whole export".');
+eq('canonical root is refused too', validateFolder('/data/..', '/data', false).message, 'To scan everything, tick "Repair the whole export".');
 eq('outside the export refused', validateFolder('/other/x', '/data', false).code, 'outside-export');
 eq('export sibling refused', validateFolder('/database/x', '/data', false).code, 'outside-export');
 const we = validateFolder('/data', '/data', false);

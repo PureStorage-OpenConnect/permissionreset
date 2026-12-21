@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strconv"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
@@ -79,6 +80,7 @@ func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
 	a.emit("busy", "capturing")
 	defer a.emit("busy", "")
 
+	a.addLog("proof: start dir=" + strconv.Quote(req.ProbeDir))
 	res, err := s.Capture(req.Folder, req.File, speccapture.Options{
 		ProbeDir:           req.ProbeDir,
 		WithDACL:           false,
@@ -89,6 +91,7 @@ func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
 		a.dropProofForCapture(gen, s)
 	})
 	if err != nil {
+		a.addLog("proof: failed dir=" + strconv.Quote(req.ProbeDir))
 		if errors.Is(err, speccapture.ErrProofReplaced) {
 			// Session.Capture revoked the record under its lock, before a newer
 			// proof could be admitted. The frontend's existing no-proof path ends
@@ -100,6 +103,9 @@ func (a *App) BuildSpec(req BuildRequest) (BuildResult, error) {
 		}
 		return BuildResult{}, a.handleSessionErr(s, err)
 	}
+	a.addLog("proof: passed dir=" + strconv.Quote(req.ProbeDir))
+	a.addLog("read: path=" + strconv.Quote(req.Folder) + " result=passed")
+	a.addLog("read: path=" + strconv.Quote(req.File) + " result=passed")
 	out := BuildResult{CaptureResult: toCaptureResult(res)}
 	if res.HasSACL() {
 		// Hand the spec back so "save the spec and use the command line" is

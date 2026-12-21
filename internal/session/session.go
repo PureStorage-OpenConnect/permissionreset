@@ -490,6 +490,29 @@ func (s *Session) Exports(ctx context.Context) ([]string, bool, error) {
 	return names, true, nil
 }
 
+// StatDir confirms that p names an existing directory without reading its ACL
+// or requiring a safe-read proof. It follows the browse path rules: only the
+// userspace transport supports it, and p must be the session root or inside it.
+// A symbolic link is not accepted as the directory itself.
+func (s *Session) StatDir(p string) error {
+	unlock, err := s.enter()
+	defer unlock()
+	if err != nil {
+		return err
+	}
+	if s.transport != Userspace {
+		return ErrBrowseNeedsUserspace
+	}
+	clean, err := s.browsePath(p, false)
+	if err != nil {
+		return err
+	}
+	if err := speccapture.CheckWorkDir(s.backend, clean, "directory"); err != nil {
+		return classifyLost(err)
+	}
+	return nil
+}
+
 // Capture reads the ACLs from dir and file, which must both be paths under
 // s.Root(), and returns the same speccapture.Result the build-spec CLI
 // produces for the same opts. Argument-order and validation errors from

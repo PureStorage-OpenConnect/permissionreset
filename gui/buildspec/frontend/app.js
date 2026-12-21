@@ -637,6 +637,16 @@ function refreshLogs() {
   });
 }
 
+// renderAfterRun repaints a result and refreshes an already-open Logs view.
+// When Logs is closed, invalidating loaded makes its next open fetch anew.
+function renderAfterRun() {
+  S.logs.loaded = false;
+  if (!S.logs.open) { render(); return; }
+  S.logs.seq++; // invalidate any pre-completion request still in flight
+  S.logs.loading = false;
+  refreshLogs();
+}
+
 async function loadExports() {
   try {
     const res = await api.exports();
@@ -1076,6 +1086,7 @@ function startScanCommon(asVerify) {
     root: c.clean,
     excludes: excludesList(),
     wholeExport: whole,
+    verify: !!asVerify,
   };
   if (isMock) req.total = 315; // mock-only knob: a short walk to watch
   const p = api.startScan(req);
@@ -1289,7 +1300,7 @@ onScanDone((d) => {
   S.scan.saveError = (d && d.saveError) || '';
   S.finished = false;
   S.flow = reduce(S.flow, { type: asVerify ? 'verifyDone' : 'scanDone', report: d ? d.report : null });
-  render();
+  renderAfterRun();
 });
 
 onApplyPreviewProgress((p) => {
@@ -1326,7 +1337,7 @@ onApplyPreviewDone((d) => {
     excludes: d ? d.excludes : null,
     expiresAt: d ? d.expiresAt : '',
   });
-  render();
+  renderAfterRun();
 });
 
 onApplyProgress((p) => {
@@ -1344,7 +1355,7 @@ onApplyDone((d) => {
   S.applyOp.shownResult = true;
   S.closeBlocked = '';
   S.flow = reduce(S.flow, { type: 'applyDone', report: d ? d.report : null });
-  render();
+  renderAfterRun();
 });
 
 onSessionLost((payload) => {
@@ -1625,8 +1636,8 @@ main.addEventListener('click', (ev) => {
   }
 });
 
-// Details > Logs (design 13.3): opening the disclosure fetches once per
-// first open; Refresh (data-action) always refetches. "toggle" does NOT
+// Details > Logs (design 13.3): opening the disclosure fetches the current
+// lines; Refresh (data-action) always refetches. "toggle" does NOT
 // bubble (unlike click), so the old bubble-phase listener never fired in a
 // real browser — the disclosure is re-created by every render's innerHTML, so
 // the durable option is the CAPTURE phase on the stable container: the event
@@ -1639,8 +1650,10 @@ main.addEventListener('toggle', (ev) => {
   if (!d || !d.dataset || !('logs' in d.dataset)) return;
   S.logs.open = !!d.open;
   if (d.open) {
-    if (!S.logs.loaded && !S.logs.loading) refreshLogs();
+    if (!S.logs.loading) refreshLogs();
   } else {
+    S.logs.seq++; // a late reply belongs to the closed disclosure
+    S.logs.loading = false;
     render(); // the disclosure's open state is state-backed; repaint it closed
   }
 }, true); // capture — a non-bubbling event is only seen this way (or on the element itself)

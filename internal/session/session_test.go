@@ -28,6 +28,7 @@ type fakeBackend struct {
 	acls  map[string][]byte
 
 	readDirErr error
+	statErr    map[string]error
 	entries    []transport.Dirent
 	truncated  bool
 	dropAudit  bool
@@ -59,6 +60,9 @@ func (f *fakeBackend) record(call string) {
 
 func (f *fakeBackend) Stat(ref transport.Ref) (transport.Attr, error) {
 	f.record("Stat:" + ref.Path)
+	if err := f.statErr[ref.Path]; err != nil {
+		return transport.Attr{}, err
+	}
 	a, ok := f.attrs[ref.Path]
 	if !ok {
 		return transport.Attr{}, fmt.Errorf("no attr for %q", ref.Path)

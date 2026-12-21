@@ -400,6 +400,10 @@ func Capture(r Reader, dir, file transport.Ref) (*Result, error) {
 	return CaptureWithOptions(r, dir, file, Options{})
 }
 
+// captureProofDomainFor is a test seam for exercising Capture's exemplar
+// fence with an already-established domain. Production uses proofDomainFor.
+var captureProofDomainFor = proofDomainFor
+
 // CaptureWithOptions is Capture with the audit-ACE output choice made explicit.
 func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (result *Result, err error) {
 	proofBacked := opts.ProbeDir != ""
@@ -511,7 +515,7 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (result
 		if err := checkEpoch(); err != nil {
 			return nil, err
 		}
-		domain, err := proofDomainFor(r, probeAttr, proofEpoch)
+		domain, err := captureProofDomainFor(r, probeAttr, proofEpoch)
 		if err != nil {
 			return nil, fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
 		}
@@ -549,7 +553,7 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (result
 		if err := checkEpoch(); err != nil {
 			return nil, err
 		}
-		domain, err := proofDomainFor(r, probeAttr, proofEpoch)
+		domain, err := captureProofDomainFor(r, probeAttr, proofEpoch)
 		if err != nil {
 			return nil, fmt.Errorf("probe directory %q after proof: %w", opts.ProbeDir, err)
 		}

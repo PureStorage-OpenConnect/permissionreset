@@ -66,7 +66,15 @@ func (a *App) proofExpired(proof *proofRecord) bool {
 // padded path, immediately removes the previous record and supersedes every
 // older probe. The returned proof is discarded: only its binding to this proof
 // epoch, session and generation is retained.
-func (a *App) ProveReads(probeDir string) (ProofResult, error) {
+func (a *App) ProveReads(probeDir string) (out ProofResult, retErr error) {
+	a.addLog(fmt.Sprintf("proof: start dir=%q", probeDir))
+	defer func() {
+		result := "passed"
+		if retErr != nil {
+			result = "failed"
+		}
+		a.addLog(fmt.Sprintf("proof: %s dir=%q", result, probeDir))
+	}()
 	// Claim the epoch, bind the connection snapshot and end the old proof in one
 	// critical section. A Connect can replace the session only before or after
 	// this snapshot, never between the ticket and the session the probe will use.
@@ -181,7 +189,14 @@ var readValidatedHook func()
 // before the session call. The same record, session and generation are checked
 // again before any bytes are returned: a successful old-session read that
 // finishes after a reconnect or replacement proof is therefore discarded.
-func (a *App) ReadObject(path string) (ObjectResult, error) {
+func (a *App) ReadObject(path string) (out ObjectResult, retErr error) {
+	defer func() {
+		result := "passed"
+		if retErr != nil {
+			result = "failed"
+		}
+		a.addLog(fmt.Sprintf("read: path=%q result=%s", path, result))
+	}()
 	a.mu.Lock()
 	gen := a.connGen.Load()
 	s := a.sess

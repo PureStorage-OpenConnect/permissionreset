@@ -229,8 +229,8 @@ func TestStartScanRefusesWholeServerRoot(t *testing.T) {
 	a.mu.Unlock()
 
 	res, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/"})
-	if err == nil || !strings.Contains(err.Error(), "the server itself") {
-		t.Fatalf("StartScan(/) = (%+v, %v), want the whole-server refusal", res, err)
+	if err == nil || err.Error() != wholeExportRootMessage {
+		t.Fatalf("StartScan(/) = (%+v, %v), want the bare-root refusal", res, err)
 	}
 	if res.ID != 0 {
 		t.Errorf("whole-server refusal consumed id %d, want 0", res.ID)

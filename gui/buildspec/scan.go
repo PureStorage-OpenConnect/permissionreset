@@ -42,6 +42,7 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/scan"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/session"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 )
 
 // scanStateDir is where the last Scan Report is persisted so a restart can show
@@ -102,13 +103,14 @@ const maxSpecFileBytes = 4 << 20
 // session root -- docs/design-gui-linear-flow.md section 4 makes the operator
 // name the exact folder before any walk). Excludes are extra patterns on top of
 // the spec's. WholeExport is the deliberate confirmation that Root IS the export
-// root; without it a scan whose Root equals the export is refused. The server
-// root itself is always refused by the shared cmdflags guard, WholeExport or not.
+// root; without it a scan whose Root equals the export is refused. Bare "/"
+// is refused first with directions to the deliberate whole-export checkbox.
 type ScanRequest struct {
 	SpecYAML    string   `json:"specYaml"`
 	Root        string   `json:"root"`
 	Excludes    []string `json:"excludes"`
 	WholeExport bool     `json:"wholeExport"`
+	Verify      bool     `json:"verify,omitempty"`
 }
 
 // ScanStartResult is StartScan's success payload: the id of the scan just
@@ -221,13 +223,17 @@ func (a *App) StartScan(req ScanRequest) (ScanStartResult, error) {
 	if s.Transport() != session.Userspace {
 		return ScanStartResult{}, errors.New("scan needs the userspace transport: the kernel transport has no server endpoint for a background scan")
 	}
-	return a.launchScan(ctx, gen, req, server, export, auth)
+	return a.launchScan(ctx, gen, s, req, server, export, auth)
 }
 
 // paddedPathMessage is the operator sentence refusing a path with a padded
 // NAME. It is the Go twin of folder.mjs's PADDED_PATH_MESSAGE -- keep the two
 // byte-identical (TestFrontendPaddedPathMessage pins the JS text against it).
 const paddedPathMessage = "A folder name has a space at its start or end. Remove it so the right folder is scanned."
+
+// wholeExportRootMessage is the Go twin of folder.mjs's
+// WHOLE_EXPORT_ROOT_MESSAGE. Bare "/" never silently selects the whole tree.
+const wholeExportRootMessage = `To scan everything, tick "Repair the whole export".`
 
 // hasPaddedPathSegment reports whether any '/'-separated segment of p starts
 // or ends with whitespace (including the whole string). Cleaning drops a
@@ -269,6 +275,9 @@ func checkScanRoot(root, export string, wholeExport bool) (string, error) {
 	if hasPaddedPathSegment(root) {
 		return "", errors.New(paddedPathMessage)
 	}
+	if path.Clean(root) == "/" {
+		return "", errors.New(wholeExportRootMessage)
+	}
 	clean, err := cmdflags.TargetForUserspace(root, export)
 	if err != nil {
 		switch {
@@ -299,7 +308,7 @@ func checkScanRoot(root, export string, wholeExport bool) (string, error) {
 // claim goes into the scan state machine under scanMu; once scanCancel is set,
 // CancelScan can pull the brake, so the goroutine starts with the bookkeeping
 // already consistent. A successful claim assigns the scan its id.
-func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, server, export string, auth *nfs41.AuthSys) (ScanStartResult, error) {
+func (a *App) launchScan(ctx context.Context, gen uint64, s sess, req ScanRequest, server, export string, auth *nfs41.AuthSys) (ScanStartResult, error) {
 	yamlText := strings.TrimSpace(req.SpecYAML)
 	if yamlText == "" {
 		return ScanStartResult{}, errors.New("scan needs a spec: capture one in this window or load a spec file")
@@ -307,6 +316,18 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, serve
 	root, rerr := checkScanRoot(req.Root, export, req.WholeExport)
 	if rerr != nil {
 		return ScanStartResult{}, rerr
+	}
+	// Confirm the target on the server before scanLaunchHook or scanMu can
+	// claim anything. StatDir performs only a Stat: no ACL read and no proof.
+	if err := s.StatDir(root); err != nil {
+		switch {
+		case errors.Is(err, speccapture.ErrDirMissing):
+			return ScanStartResult{}, fmt.Errorf("The folder %s does not exist on the server.", root)
+		case errors.Is(err, speccapture.ErrNotDir):
+			return ScanStartResult{}, fmt.Errorf("%s is not a folder.", root)
+		default:
+			return ScanStartResult{}, a.handleSessionErr(s, err)
+		}
 	}
 	var excludes []string
 	for _, e := range req.Excludes {
@@ -381,7 +402,12 @@ func (a *App) launchScan(ctx context.Context, gen uint64, req ScanRequest, serve
 	a.scanDone = make(chan struct{})
 	a.scanMu.Unlock()
 
-	go a.runScan(scanCtx, cancel, sreq, id, req.WholeExport, gen, rev)
+	operation := "scan"
+	if req.Verify {
+		operation = "verify"
+	}
+	a.addLog(fmt.Sprintf("%s: start id=%d root=%q", operation, id, root))
+	go a.runScan(scanCtx, cancel, sreq, id, req.WholeExport, gen, rev, req.Verify)
 	return ScanStartResult{ID: id}, nil
 }
 
@@ -418,10 +444,20 @@ func (a *App) waitForSlotIdleLocked() bool {
 // this scan's claim: the gate may be published only while BOTH still stand, so
 // a scan superseded by a Connect/Disconnect/detach or invalidated by an input
 // change cannot unlock Apply against a tree its result no longer describes.
-func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request, id uint64, wholeExport bool, gen, rev uint64) {
+func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.Request, id uint64, wholeExport bool, gen, rev uint64, verify bool) {
 	defer cancel()
+	operation := "scan"
+	if verify {
+		operation = "verify"
+	}
+	lastProgress := int64(-1)
 
 	progress := func(p run.Progress) {
+		enumerated := p.Stats.Enumerated
+		if lastProgress < 0 || enumerated/1000 != lastProgress/1000 {
+			a.addLog(fmt.Sprintf("%s: progress id=%d enumerated=%d", operation, id, enumerated))
+			lastProgress = enumerated
+		}
 		payload := ScanProgress{
 			ID:         id,
 			Enumerated: p.Stats.Enumerated,
@@ -454,6 +490,13 @@ func (a *App) runScan(ctx context.Context, cancel context.CancelFunc, sreq scan.
 	}
 
 	errText := surfaceScanError(&report, runErr)
+	result := "success"
+	if runErr != nil {
+		result = "failed"
+	}
+	a.addLog(fmt.Sprintf("%s: finish id=%d result=%s verdict=%s complete=%t enumerated=%d matched=%d mismatched=%d errors=%d",
+		operation, id, result, report.Verdict, report.Complete, report.Counts.Enumerated,
+		report.Counts.Matched, report.Counts.Mismatched, report.Counts.Errors))
 
 	saveErr := ""
 	if dir := scanStateDir(); dir == "" {
@@ -571,12 +614,19 @@ func (a *App) CancelScan() error {
 	}
 	cancel := a.scanCancel
 	done := a.scanDone
+	id := a.scanSeq
+	op := a.scanOp
 	a.scanCancelRequested = true
 	a.scanMu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
+	operation := "scan"
+	if op == opPreview {
+		operation = "preview"
+	}
+	a.addLog(fmt.Sprintf("%s: cancel requested id=%d", operation, id))
 	return drainScan(done)
 }
 
@@ -601,12 +651,19 @@ func (a *App) stopScanAndDrain() error {
 	}
 	cancel := a.scanCancel
 	done := a.scanDone
+	id := a.scanSeq
+	op := a.scanOp
 	a.scanCancelRequested = true
 	a.scanMu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
+	operation := "scan"
+	if op == opPreview {
+		operation = "preview"
+	}
+	a.addLog(fmt.Sprintf("%s: cancel requested id=%d", operation, id))
 	return drainScan(done)
 }
 
@@ -650,12 +707,19 @@ func (a *App) stopCapturedScan(c *capturedScan) error {
 	}
 	cancel := a.scanCancel
 	done := a.scanDone
+	id := a.scanSeq
+	op := a.scanOp
 	a.scanCancelRequested = true
 	a.scanMu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
+	operation := "scan"
+	if op == opPreview {
+		operation = "preview"
+	}
+	a.addLog(fmt.Sprintf("%s: cancel requested id=%d", operation, id))
 	return drainScan(done)
 }
 

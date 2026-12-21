@@ -470,6 +470,7 @@ func (a *App) PreviewApply(req PreviewRequest) (PreviewStartResult, error) {
 // minted and stored only while it still stands (see PreviewApply).
 func (a *App) runPreview(ctx context.Context, cancel context.CancelFunc, g applyGate, id uint64, server, export string, auth *nfs41.AuthSys, wholeExport bool, rev uint64) {
 	defer cancel()
+	a.addLog(fmt.Sprintf("preview: start id=%d root=%q", id, g.root))
 
 	progress := func(p run.Progress) {
 		a.emit("apply:preview-progress", PreviewProgress{
@@ -493,6 +494,13 @@ func (a *App) runPreview(ctx context.Context, cancel context.CancelFunc, g apply
 		WholeExport: wholeExport,
 	}
 	report, runErr := repairFn(ctx, rep, progress, time.Now)
+	result := "success"
+	if runErr != nil {
+		result = "failed"
+	}
+	a.addLog(fmt.Sprintf("preview: finish id=%d result=%s verdict=%s complete=%t enumerated=%d candidates=%d failed=%d errors=%d",
+		id, result, report.Verdict, report.Complete, report.Counts.Enumerated,
+		report.Counts.Candidates, report.Counts.Failed, report.Counts.Errors))
 
 	// The finishing transition is the last honest moment to ask whether this
 	// preview may still authorize anything. A CancelScan can land AFTER the
@@ -703,6 +711,7 @@ func (a *App) peekPreviewLocked(id string, gen uint64) (*pendingPreview, error) 
 // lock across repairFn.
 func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pendingPreview, id uint64, server, export string, auth *nfs41.AuthSys, releaseLock func() error) {
 	defer cancel()
+	a.addLog(fmt.Sprintf("apply: start id=%d root=%q", id, p.root))
 	// The writer lock is released exactly when the apply goroutine ends -- defer
 	// ordering puts it last, after the slot is closed and the report saved.
 	defer func() { _ = releaseLock() }()
@@ -729,6 +738,13 @@ func (a *App) runApply(ctx context.Context, cancel context.CancelFunc, p pending
 		WholeExport: p.wholeExport,
 	}
 	report, runErr := repairFn(ctx, rep, progress, time.Now)
+	result := "success"
+	if runErr != nil {
+		result = "failed"
+	}
+	a.addLog(fmt.Sprintf("apply: finish id=%d result=%s verdict=%s complete=%t enumerated=%d candidates=%d written=%d failed=%d errors=%d",
+		id, result, report.Verdict, report.Complete, report.Counts.Enumerated,
+		report.Counts.Candidates, report.Counts.Written, report.Counts.Failed, report.Counts.Errors))
 
 	a.scanMu.Lock()
 	a.scanPhase = scanFinishing

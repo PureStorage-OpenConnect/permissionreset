@@ -894,3 +894,15 @@ func TestFrontendPaddedPathSentencePinned(t *testing.T) {
 		t.Error("scan.go's paddedPathMessage must be the same sentence, byte for byte")
 	}
 }
+
+func TestFrontendWholeExportRootSentencePinned(t *testing.T) {
+	folderJS := readFrontendOrFail(t, "folder.mjs")
+	scanGo := readFileOrFail(t, "scan.go")
+	const want = `To scan everything, tick "Repair the whole export".`
+	if !strings.Contains(folderJS, want) {
+		t.Error("folder.mjs must carry the bare-root whole-export sentence verbatim")
+	}
+	if !strings.Contains(scanGo, want) {
+		t.Error("scan.go's wholeExportRootMessage must be the same sentence, byte for byte")
+	}
+}

@@ -139,6 +139,11 @@ type fakeSess struct {
 	truncated           bool
 	listErr             error
 	exportsErr          error
+	statDirErr          error
+	statDirErrs         map[string]error
+	statDirCalls        atomic.Int32
+	statDirMu           sync.Mutex
+	gotStatDir          string
 	captureRes          *speccapture.Result
 	captureErr          error
 	captureMu           sync.Mutex
@@ -183,6 +188,16 @@ func (f *fakeSess) ListDir(p string, limit int) ([]session.Entry, bool, error) {
 }
 func (f *fakeSess) Exports(ctx context.Context) ([]string, bool, error) {
 	return nil, false, f.exportsErr
+}
+func (f *fakeSess) StatDir(p string) error {
+	f.statDirCalls.Add(1)
+	f.statDirMu.Lock()
+	f.gotStatDir = p
+	f.statDirMu.Unlock()
+	if err := f.statDirErrs[p]; err != nil {
+		return err
+	}
+	return f.statDirErr
 }
 func (f *fakeSess) signalCaptureReadAdmitted() {
 	if f.captureReadAdmitted != nil {
@@ -1553,7 +1568,7 @@ func TestStartScanRefusedWhenConnectionChangedBeforeClaim(t *testing.T) {
 	if err := a.Disconnect(); err != nil {
 		t.Fatalf("Disconnect: %v", err)
 	}
-	_, err := a.launchScan(context.Background(), gen, ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}, "array.example.com", "/data", nil)
+	_, err := a.launchScan(context.Background(), gen, &fakeSess{root: "/root", transport: session.Userspace}, ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}, "array.example.com", "/data", nil)
 	if err == nil {
 		t.Fatal("launchScan claimed the slot against a connection that was torn down")
 	}
