@@ -44,11 +44,17 @@ const EVENT_TYPES = new Set([
 ]);
 
 function retireReads(state) {
+  // Keep the marks, but retire their comparison baselines with the old reads.
+  const examples = { ...state.examples };
+  for (const which of ['dir', 'file']) {
+    if (examples[which]) examples[which] = { ...examples[which], view: null };
+  }
   return {
     ...state,
     seq: state.seq + 1,
     panel: null,
     cache: {},
+    examples,
     staged: null,
   };
 }

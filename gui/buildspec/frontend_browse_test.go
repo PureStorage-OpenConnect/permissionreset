@@ -104,6 +104,7 @@ const withDir = browseReduce(sel1, { type: 'readDone', seq: 1, result: dirView }
 eq('dir cannot be file example', browseReduce(withDir, { type: 'useForFiles' }).examples.file, null);
 const markedDir = browseReduce(withDir, { type: 'useForFolders' });
 eq('folder example stores path and view', markedDir.examples.dir, exDir);
+eq('identical build before proof end is unchanged', changedSinceViewed(markedDir.examples.dir, built, 'dir'), false);
 const markedFile = browseReduce(withFile, { type: 'useForFiles' });
 eq('file example stores path and view', markedFile.examples.file, exFile);
 const cleared = browseReduce({
@@ -132,8 +133,11 @@ eq('clearing mark drops staged result', browseReduce(marked, { type: 'clearExamp
 // Proof end keeps the operator's marks and field default, but retires every
 // byte read under the old proof, including an in-flight reply with its seq.
 const ended = browseReduce(marked, { type: 'proofEnded' });
-eq('proof end keeps examples', ended.examples.file.path, '/export/p/plan.xlsx');
-eq('proof end keeps folder example too', ended.examples.dir, exDir);
+eq('proof end keeps example paths', [ended.examples.dir.path, ended.examples.file.path], [dirView.path, fileView.path]);
+eq('proof end drops example views', [ended.examples.dir.view, ended.examples.file.view], [null, null]);
+eq('identical build after proof end counts as changed', changedSinceViewed(ended.examples.dir, built, 'dir'), true);
+const emptyEnded = browseReduce(initialBrowse(), { type: 'proofEnded' });
+eq('proof end without examples leaves examples empty', emptyEnded.examples, { dir: null, file: null });
 eq('proof end clears cache', ended.cache, {});
 eq('proof end clears panel', ended.panel, null);
 eq('proof end clears staged', ended.staged, null);
@@ -147,11 +151,13 @@ eq('old read cannot return after proof end', browseReduce(ended, {
 // Starting or failing a replacement proof also invalidates old read data.
 const replacement = browseReduce(marked, { type: 'proofStarted', dir: '/export/other' });
 eq('new proof clears old panel cache and stage', [replacement.panel, replacement.cache, replacement.staged], [null, {}, null]);
+eq('new proof drops example views', [replacement.examples.dir.view, replacement.examples.file.view], [null, null]);
 eq('new proof retires old seq', replacement.seq > marked.seq, true);
 const failedProof = browseReduce(marked, { type: 'proofFailed', dir: '/export/p', error: 'proof refused' });
 eq('proofFailed state', failedProof.proof, { state: 'failed', dir: '/export/p', error: 'proof refused' });
 eq('failed proof clears read state', [failedProof.panel, failedProof.cache, failedProof.staged], [null, {}, null]);
-eq('failed proof keeps marks and default', [failedProof.examples, failedProof.lastDir], [marked.examples, '/export/p']);
+eq('failed proof keeps mark paths and default', [[failedProof.examples.dir.path, failedProof.examples.file.path], failedProof.lastDir], [[dirView.path, fileView.path], '/export/p']);
+eq('failed proof drops example views', [failedProof.examples.dir.view, failedProof.examples.file.view], [null, null]);
 
 // changedSinceViewed compares all four captured fields for either example
 // kind. Missing baselines are changed by definition (14.10 item 3).
