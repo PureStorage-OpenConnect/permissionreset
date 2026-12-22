@@ -53,6 +53,7 @@ func readFrontendOrFail(t *testing.T, name string) string {
 // the two module URLs and the journey body.
 const reviewHarness = `
 // ---- browser stubs, in place BEFORE the modules load ----
+const revealLog = [];
 function setDisabledOnTag(html, start, end, on) {
   const tag = html.slice(start, end);
   if (on) {
@@ -64,9 +65,9 @@ function setDisabledOnTag(html, start, end, on) {
 function tagId(tag) { const m = /\sid="([^"]*)"/.exec(tag); return m ? m[1] : ''; }
 function tagDataset(tag) {
   const ds = {};
-  const re = /\sdata-([\w-]+)="([^"]*)"/g;
+  const re = /\sdata-([\w-]+)(?:="([^"]*)")?/g;
   let m;
-  while ((m = re.exec(tag))) ds[m[1].replace(/-([a-z])/g, (c, c2) => c2.toUpperCase())] = m[2];
+  while ((m = re.exec(tag))) ds[m[1].replace(/-([a-z])/g, (c, c2) => c2.toUpperCase())] = m[2] || '';
   return ds;
 }
 function parseSel(sel) {
@@ -106,12 +107,33 @@ class ProxyEl {
     this.owner = owner; this.rawTag = tag; this.start = start; this.end = end;
     this.id = tagId(tag); this.dataset = tagDataset(tag); this.__parent = owner;
     this.focusCalls = 0;
+    this.revealCalls = [];
+    const valueMatch = /\svalue="([^"]*)"/.exec(tag);
+    this.value = valueMatch ? valueMatch[1] : '';
+    if (/^<textarea\b/.test(tag)) {
+      const close = owner._html.indexOf('</textarea>', end);
+      this.value = owner._html.slice(end, close < 0 ? end : close);
+    }
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.selectionDirection = 'none';
   }
   get tag() { return this.owner._html.slice(this.start, this.end); }
   get disabled() { return /\sdisabled(\s|>|$)/.test(this.owner._html.slice(this.start, this.end)); }
   set disabled(v) { this.owner._html = setDisabledOnTag(this.owner._html, this.start, this.end, !!v); }
-  focus() { globalThis.document.activeElement = this; this.focusCalls++; }
-  setSelectionRange(a, b) { this.sel = [a, b]; }
+  focus() {
+    if (this.disabled || /\shidden(\s|=|>)/.test(this.tag)) return false;
+    globalThis.document.activeElement = this;
+    this.focusCalls++;
+    return true;
+  }
+  setSelectionRange(a, b, direction) {
+    this.sel = [a, b, direction || 'none'];
+    this.selectionStart = a;
+    this.selectionEnd = b;
+    this.selectionDirection = direction || 'none';
+  }
+  scrollIntoView(options) { this.revealCalls.push(options); revealLog.push(options); }
   closest(sel) {
     if (sel === '[data-action]') return this.dataset.action !== undefined ? this : null;
     if (sel === '.build-tree') {
@@ -151,7 +173,7 @@ class El {
   removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   focus() { globalThis.document.activeElement = this; this.focusCalls++; }
-  setSelectionRange(a, b) { this.sel = [a, b]; this.selectionStart = a; }
+  setSelectionRange(a, b, direction) { this.sel = [a, b, direction || 'none']; this.selectionStart = a; this.selectionEnd = b; this.selectionDirection = direction || 'none'; }
   contains(n) { let p = n; while (p) { if (p === this) return true; p = p.__parent; } return false; }
   querySelectorAll(selList) {
     const sels = String(selList).split(',').map((s) => s.trim()).filter(Boolean).map(parseSel);
@@ -172,7 +194,15 @@ class El {
 const els = {};
 const docRoot = new El('#document');
 globalThis.document = {
-  getElementById(id) { return (els[id] ||= new El(id)); },
+  getElementById(id) {
+    if (id === 'main' || id === 'dialog-host' || id === 'live') return (els[id] ||= new El(id));
+    for (const owner of [els.main, els['dialog-host']]) {
+      if (!owner) continue;
+      const found = owner.querySelector('[id="' + id + '"]');
+      if (found) { els[id] = found; return found; }
+    }
+    return null;
+  },
   addEventListener: (type, fn, capture) => docRoot.addEventListener(type, fn, capture),
   querySelector() { return null; },
   querySelectorAll() { return []; },
@@ -531,7 +561,7 @@ first.focus();
 dialogInput('pro');
 const fe = els['tree-filter'];
 fe.value = 'PRO';
-fe.selectionStart = 2;
+fe.setSelectionRange(2, 2);
 await waitForHtml('data-action="tree-select" data-kind=', 'the pending listing landed');
 await sleep(30);
 ok('the listing response kept focus in the filter box', document.activeElement && document.activeElement.id === 'tree-filter');

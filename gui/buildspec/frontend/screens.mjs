@@ -16,7 +16,7 @@
 //   - Verdicts announce through a polite live region, and every tone carries
 //     an icon AND a word — never colour alone.
 //   - The screen heading is focusable (tabindex="-1") so app.js can move
-//     focus to it after each render.
+//     focus to it when the logical screen changes.
 
 import { STEPS, stepStatus } from './flow.mjs';
 import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './verdicts.mjs';
@@ -119,11 +119,11 @@ function warningsList(report, errorText) {
 // preserve the open state across re-renders (opening Details > Logs
 // re-renders the screen; the open Details must not collapse under the
 // operator mid-read). The Logs disclosure itself persists through S.logs.
-function details(inner, label) {
+function details(inner, label, keepKey) {
   if (!inner) return '';
   const lab = label || 'Details';
   return (
-    '<details class="details" data-keep="' + esc(lab) + '"><summary class="details__summary">' + esc(lab) + '</summary>' +
+    '<details class="details" data-keep="' + esc(keepKey || lab) + '"><summary class="details__summary">' + esc(lab) + '</summary>' +
     '<div class="details__body">' + inner + '</div></details>'
   );
 }
@@ -171,7 +171,7 @@ export function logsBlock(logs) {
     : '<p class="field__hint">No log lines yet.</p>';
   return (
     '<details class="logs" data-logs' + (L.open ? ' open' : '') + '>' +
-    '<summary class="details__summary">Logs</summary>' +
+    '<summary class="details__summary" id="logs-summary">Logs</summary>' +
     '<div class="logs__body">' + body +
     '<button type="button" class="btn btn--sm" data-action="logs-refresh"' + (L.loading ? ' disabled' : '') + '>' +
     icon('i-refresh') + ' Refresh</button>' +
@@ -475,9 +475,9 @@ function buildObjectHtml(browse) {
       buildAceGroup('Own entries', groups.own, objectWord) +
       buildAceGroup('Marked inherited', groups.inherited, objectWord) + auditGroup +
       '<p class="aclpanel__note">' + esc(SMB_STATE_NOTE) + '</p>' +
-      '<details class="object-panel__raw"><summary>Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
+      '<details class="object-panel__raw" data-keep="raw-acl:' + escAttr(panel.path || '') + '"><summary>Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
   }
-  return '<div class="object-panel"><div class="pane__scroll">' + buttons + body + '</div></div>';
+  return '<div class="object-panel"><div class="pane__scroll" data-scroll="build-object-panel" data-focus-pane="build-object">' + buttons + body + '</div></div>';
 }
 
 // comparedCaptureLines renders a captured ACE list in capture order. A viewed
@@ -553,8 +553,8 @@ function buildTreeHtml(tree, browse) {
     ? '<p class="field__hint">Loading…</p>'
     : !rn.entries.length
     ? '<p class="field__hint">Empty folder.</p>'
-    : '<ul class="browlist browlist--tree">' + treeRows(t, root, browse) + '</ul>' + (rn.truncated ? TREE_TRUNCATED_HINT : '');
-  return '<div class="build-tree"><div class="pane__scroll">' +
+    : '<ul class="browlist browlist--tree">' + treeRows(t, root, browse, activeTreePath(t, browse)) + '</ul>' + (rn.truncated ? TREE_TRUNCATED_HINT : '');
+  return '<div class="build-tree"><div class="pane__scroll" data-scroll="build-tree" data-focus-pane="build-tree">' +
     '<h2>Tree</h2>' +
     '<label class="field__label" for="build-tree-path">Go to path</label>' +
     '<div class="field__with-btn"><input class="field__input" id="build-tree-path" data-field="build-tree-path" type="text" value="' + esc(t.goToPath || root) + '" />' +
@@ -600,7 +600,7 @@ export function renderBuild(vm) {
     (!build && v.specText ? '<pre class="spec__pre">' + esc(v.specText) + '</pre><button type="button" class="btn btn--sm" data-action="save-spec">Save spec</button>' : '') +
     (v.cli ? cliBlock(v.cli) : '') + logsBlock(v.logs);
   const right =
-    '<div class="build-sections"><div class="pane__scroll">' +
+    '<div class="build-sections"><div class="pane__scroll" data-scroll="build-sections" data-focus-pane="build-sections">' +
     '<section class="build-section"><h2>' + buildSectionBadge(1, proof.state === 'proven', nextSection === 1) + ' Test folder</h2>' +
     '<label class="field__label" for="test-folder">Test folder</label>' +
     '<div class="field__with-btn"><input class="field__input" id="test-folder" data-field="test-folder" type="text" value="' + esc(v.testFolderInput || b.lastDir || '') + '" />' +
@@ -624,7 +624,7 @@ export function renderBuild(vm) {
     '<div class="build-one-screen">' + heading('Build the spec') +
     '<p class="screen__line">Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' +
     '<div class="build-grid">' + right + buildTreeHtml(v.tree, b) +
-    '<div class="build-object"><div class="pane__scroll">' + banner + refusalBlock + capturedChangesHtml(b) + buildObjectHtml(b) + '</div></div></div>' +
+    '<div class="build-object"><div class="pane__scroll" data-scroll="build-object" data-focus-pane="build-object">' + banner + refusalBlock + capturedChangesHtml(b) + buildObjectHtml(b) + '</div></div></div>' +
     footer + '</div>'
   );
 }
@@ -691,7 +691,8 @@ export function renderScan(vm) {
         fullReport +
         cliBlock(v.cli) +
         logsBlock(v.logs),
-        'Details — extra excludes, full report, CLI equivalent, logs'
+        'Details — extra excludes, full report, CLI equivalent, logs',
+        'scan-inputs'
       ) +
       // Review item 5: "Edit folder" returns to the pre-scan inputs (the
       // Scan screen's ready phase) WITHOUT launching a scan, on every
@@ -747,7 +748,8 @@ export function renderScan(vm) {
       treeBlock(v.busy) +
       cliBlock(v.cli) +
       logsBlock(v.logs),
-      'Details — extra excludes, tree browser, CLI equivalent, logs'
+      'Details — extra excludes, tree browser, CLI equivalent, logs',
+      'scan-inputs'
     ) +
     // When this ready view is the "Edit folder" escape opened from a finished
     // apply/verify (Build is locked then), Back exits to Verify; otherwise it
@@ -1027,7 +1029,7 @@ export function renderFatalBackend(vm) {
 function dialogShell(titleId, title, inner) {
   return (
     '<div class="dialog-backdrop">' +
-    '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" tabindex="-1">' +
+    '<div class="dialog" id="dialog-window" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" tabindex="-1" data-scroll="dialog-list" data-focus-pane="dialog-list">' +
     '<h2 class="dialog__title" id="' + esc(titleId) + '" tabindex="-1">' + esc(title) + '</h2>' +
     inner +
     '</div></div>'
@@ -1142,11 +1144,37 @@ function treeStatus(nodes, path) {
   return '';
 }
 
+// activeTreePath chooses the one keyboard stop for the whole expanded tree.
+// The selected path wins only if rendered; filtering or collapsing it away
+// moves the stop to the first rendered row instead of leaving no stop.
+function activeTreePath(v, browse) {
+  const rows = [];
+  const walk = (path) => {
+    const n = (v.nodes || {})[path];
+    if (!n || !Array.isArray(n.entries)) return;
+    let entries = n.entries;
+    if (v.filter && path === v.filterAt) {
+      const needle = String(v.filter).toLowerCase();
+      entries = entries.filter((e) => String(e.name || '').toLowerCase().indexOf(needle) >= 0);
+    }
+    for (const e of entries) {
+      const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
+      const selectable = kind !== 'symlink' && (!!browse || kind === 'dir' || (kind === 'file' && v.kind === 'file'));
+      if (selectable) rows.push(e.path);
+      const child = (v.nodes || {})[e.path];
+      if (kind === 'dir' && e.path !== path && child && child.expanded) walk(e.path);
+    }
+  };
+  walk(v.root || '/');
+  const selected = browse && browse.selected ? browse.selected.path : v.path;
+  return rows.indexOf(selected) >= 0 ? selected : (rows[0] || '');
+}
+
 // treeRows renders one folder's entries; expanded directories recurse. The
 // filter applies ONLY to the selected folder's entries (design 13.3: "the
 // currently expanded/selected folder"), so the rest of the tree stays put
 // while the operator narrows one listing.
-function treeRows(v, path, browse) {
+function treeRows(v, path, browse, activePath) {
   const n = (v.nodes || {})[path];
   if (!n || !Array.isArray(n.entries)) return '';
   let entries = n.entries;
@@ -1162,12 +1190,18 @@ function treeRows(v, path, browse) {
       const expanded = kind === 'dir' && e.path !== path && !!(child && child.expanded);
       const twist = kind === 'dir'
         ? '<button type="button" id="twist-' + esc(treeKey(e.path)) + '" class="browerow__twist" data-action="tree-toggle" data-path="' + escAttr(e.path) +
-          '" aria-label="' + esc((expanded ? 'Collapse ' : 'Expand ') + e.name) + '">' + (expanded ? '▾' : '▸') + '</button>'
+          '" aria-label="' + esc((expanded ? 'Collapse ' : 'Expand ') + e.name) + '"' +
+          (browse ? ' tabindex="' + (e.path === activePath ? '0' : '-1') + '"' : '') + '>' + (expanded ? '▾' : '▸') + '</button>'
         : '<span class="browerow__twist browerow__twist--leaf" aria-hidden="true"></span>';
       const readTree = !!browse;
       const selectable = kind !== 'symlink' && (readTree || kind === 'dir' || (kind === 'file' && v.kind === 'file'));
       const selectedPath = readTree && browse.selected ? browse.selected.path : v.path;
       const isSel = e.path === selectedPath;
+      const isActive = e.path === activePath;
+      // Build's tree is ONE Tab stop. The active row's name, twist and Set
+      // Folder stay tabbable for keyboard actions; other rows leave Tab order.
+      // The dialog (without browse) keeps every enabled control tabbable.
+      const rowTab = isActive ? '0' : '-1';
       const chip = readTree ? treeChip(browse, e.path) : '';
       const rowText = icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +
         (e.isSymlink ? ' <span class="browerow__tag">link, not followed</span>' : '') +
@@ -1176,13 +1210,14 @@ function treeRows(v, path, browse) {
         ? '<span id="row-' + esc(treeKey(e.path)) + '" class="browerow__name is-disabled">' + rowText + '</span>'
         : '<button type="button" id="row-' + esc(treeKey(e.path)) + '" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
           '" data-action="tree-select" data-kind="' + esc(kind) + '" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + escAttr(e.path) + '"' +
+          (readTree ? ' tabindex="' + rowTab + '"' : '') +
           (selectable ? '' : ' disabled') + '>' + rowText + '</button>';
       const setFolder = readTree && kind === 'dir'
-        ? '<button type="button" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + escAttr(e.path) + '">Set Folder</button>'
+        ? '<button type="button" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + escAttr(e.path) + '" tabindex="' + rowTab + '">Set Folder</button>'
         : '';
       const kids = expanded
         ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) +
-          '<ul class="browlist browlist--tree">' + treeRows(v, e.path, browse) + '</ul>' +
+          '<ul class="browlist browlist--tree">' + treeRows(v, e.path, browse, activePath) + '</ul>' +
           (child.truncated ? TREE_TRUNCATED_HINT : '') + '</div>'
         : '';
       return '<li class="browerow browerow--tree"><div class="browerow__line">' + twist + nameBtn + setFolder + '</div>' + kids + '</li>';

@@ -4,8 +4,8 @@
 //   - the api.js calls and the event listeners, with the id guards from
 //     scanid.mjs deciding which event may move the screen,
 //   - one delegated click/change/submit path on the main container,
-//   - focus: after each render the screen heading (tabindex="-1") gets focus;
-//     checkbox changes restore focus to the clicked control,
+//   - focus: screen-key changes focus the heading; same-screen redraws keep
+//     focus, caret, pane scroll and open disclosures through renderkeep.mjs,
 //   - errors through errors.plainError: sentence + one action + raw under
 //     Details (rendered by screens.renderError).
 //
@@ -55,6 +55,7 @@ import { acksFor, ackKey } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
 import { cliBlock } from './cli.mjs';
 import { initialBrowse, browseReduce, changedSinceViewed, ARROW_SETTLE_MS } from './browse.mjs';
+import { captureRenderState, restoreRenderState, renderScreenKey, renderViewKey } from './renderkeep.mjs';
 
 const S = {
   flow: initialFlow(),
@@ -103,6 +104,10 @@ const S = {
   // focusCaret: the field whose caret render() restores after a read-
   // discarding keystroke (see the render focus block).
   focusCaret: null,
+  // Selection actions request one nearest-block reveal after their redraw.
+  revealSelected: false,
+  excludesComposing: false,
+  excludesRenderPending: false,
   busyPhase: '',
   // Monotonic owner token for Connect. Detach invalidates the active token;
   // only the newest attempt may settle state or render its own failure.
@@ -129,6 +134,8 @@ const S = {
 const main = document.getElementById('main');
 const dialogHost = document.getElementById('dialog-host');
 const live = document.getElementById('live');
+let lastRenderKey = null;
+let lastViewKey = null;
 
 // ---------------------------------------------------------------------
 // small helpers
@@ -509,49 +516,37 @@ function connectVm() {
 }
 
 function render() {
+  const key = renderScreenKey(S);
+  const viewKey = renderViewKey(S);
+  const screenChanged = lastRenderKey !== key;
+  const viewChanged = lastViewKey !== viewKey;
+  const state = captureRenderState([main, dialogHost], document);
+  const requestedFocus = S.focusId;
+  const requestedCaret = S.focusCaret;
+  const revealSelected = !!S.revealSelected;
+  S.focusId = null;
+  S.focusCaret = null;
+  S.revealSelected = false;
+  lastRenderKey = key;
+  lastViewKey = viewKey;
+
+  const scr = screenFor();
   if (S.fatal) {
-    const scr = screenFor();
     main.innerHTML = scr.html;
     S.announce = scr.announce;
     if (live) live.textContent = scr.announce;
     dialogHost.innerHTML = '';
+    restoreRenderState(state, [main, dialogHost], document, {
+      screenChanged, viewChanged, focusId: requestedFocus, focusCaretId: requestedCaret, revealSelected,
+    });
     return;
   }
   const notices = [];
   if (S.banner) notices.push({ text: S.banner, kind: 'warn' });
   if (S.closeBlocked) notices.push({ text: S.closeBlocked, kind: 'bad' });
 
-  const scr = screenFor();
-  // Details persistence (design 13.3): the Logs fetch re-renders the screen,
-  // and an open Details block must not collapse underneath the operator.
-  // The Logs disclosure persists through S.logs.open; everything keyed by
-  // data-keep is preserved by snapshot. (The fake-DOM test driver returns no
-  // nodes here — a no-op there.)
-  const openKeep = {};
-  const keepBefore = main.querySelectorAll('details[data-keep]:not([data-logs])');
-  for (let i = 0; keepBefore && i < keepBefore.length; i++) {
-    if (keepBefore[i].open) openKeep[keepBefore[i].getAttribute('data-keep')] = true;
-  }
-  // A listing response re-renders the dialog; the filter box (or any dialog
-  // control with focus) is destroyed and rebuilt by that, so its caret is
-  // captured here and restored below. (The fake-DOM driver models both.)
-  const focusKeep = S.dialog ? S.dialog.focusKeep : null;
-  const ae = focusKeep ? document.activeElement : null;
-  const keepActive = !!(focusKeep && ae && ae.id === focusKeep);
-  // A caret is only worth keeping on a control that HAS text state (the
-  // filter box). Row/crumb buttons restored by focus key (review round 2,
-  // item 8) carry no selectionStart — without the number check the restore
-  // would hand setSelectionRange a NaN.
-  const keepCaret =
-    keepActive && typeof ae.setSelectionRange === 'function' && typeof ae.selectionStart === 'number'
-      ? ae.selectionStart
-      : null;
   main.className = S.flow.current === 'build' ? 'shell__main shell__main--build' : 'shell__main';
   main.innerHTML = screens.renderStepBar(S.flow, { connecting: S.busyPhase === 'connecting' }) + screens.renderNotice({ items: notices }) + scr.html;
-  const keepAfter = main.querySelectorAll('details[data-keep]:not([data-logs])');
-  for (let i = 0; keepAfter && i < keepAfter.length; i++) {
-    if (openKeep[keepAfter[i].getAttribute('data-keep')]) keepAfter[i].setAttribute('open', '');
-  }
   S.announce = scr.announce;
   if (live) live.textContent = scr.announce;
 
@@ -574,42 +569,9 @@ function render() {
     main.removeAttribute('aria-hidden');
   }
 
-  if (S.focusId) {
-    const n = document.getElementById(S.focusId);
-    if (n) {
-      n.focus();
-      // A keystroke that discarded a phase-2 read re-renders the screen while
-      // the operator is typing; the caret goes back to the end of the field
-      // they are in (typing a path appends far more often than it edits).
-      if (S.focusCaret === S.focusId && typeof n.setSelectionRange === 'function') {
-        const L = String(n.value || '').length;
-        try { n.setSelectionRange(L, L); } catch (e) { /* type=non-text inputs */ }
-      }
-    }
-    S.focusId = null;
-    S.focusCaret = null;
-  } else {
-    // A tree/listing response must NOT steal focus from a control the
-    // operator is using: while the dialog is open and one of its named
-    // controls held focus when the re-render started, focus (and the filter
-    // box's caret) goes right back to it instead of jumping to the heading.
-    let target = null;
-    if (S.dialog && focusKeep && keepActive) {
-      target = document.getElementById(focusKeep) || null;
-      if (target) {
-        target.focus();
-        if (keepCaret !== null && typeof target.setSelectionRange === 'function') {
-          const L = String(target.value || '');
-          const pos = Math.max(0, Math.min(Number(keepCaret), L.length));
-          try { target.setSelectionRange(pos, pos); } catch (e) { /* non-text inputs */ }
-        }
-      }
-    }
-    if (!target) {
-      target = dialogHost.querySelector('[tabindex="-1"]') || document.getElementById('screen-heading');
-      if (target) target.focus();
-    }
-  }
+  restoreRenderState(state, [main, dialogHost], document, {
+    screenChanged, viewChanged, focusId: requestedFocus, focusCaretId: requestedCaret, revealSelected,
+  });
 }
 
 // ---------------------------------------------------------------------
@@ -837,6 +799,7 @@ function selectBuildPath(path, kind, fromKeyboard) {
   S.tree.path = path;
   S.tree.pathIsDir = kind === 'dir';
   S.focusId = 'row-' + encodeURIComponent(path);
+  S.revealSelected = true;
   if (kind === 'dir') {
     const n = buildTreeNode(path);
     n.expanded = true;
@@ -1403,11 +1366,16 @@ onCloseBlocked((reason) => {
   render();
 });
 
+function connectSpinnerActive() {
+  return S.busyPhase === 'connecting' || !!S.connecting;
+}
+
 onBusy((phase) => {
   // Backend busy events carry no attempt id. While Connect is pending, only
   // its owning settlement or a session detach may change the Connect spinner.
+  const wasActive = connectSpinnerActive();
   if (!S.connecting) S.busyPhase = phase || '';
-  render();
+  if (wasActive !== connectSpinnerActive()) render();
 });
 
 // ---------------------------------------------------------------------
@@ -1491,6 +1459,30 @@ function liveScanGate() {
 // the session.
 const SCOPE_FIELDS = new Set(['f-folder', 'f-export', 'excludes-text']);
 
+// Excludes edits invalidate model state on every input, but only a result,
+// navigation choice or action that actually disappears requires a repaint.
+function excludesViewSignature(flow) {
+  const f = flow || {};
+  return JSON.stringify([
+    f.current,
+    !!f.scan,
+    !!f.scanAuthorized,
+    canPreview(f),
+    !!f.preview,
+    !!f.previewReport,
+    !!f.apply,
+    !!f.verify,
+    !!f.applyFinished,
+  ]);
+}
+
+function updateExcludesView(before) {
+  if (excludesViewSignature(S.flow) !== before) S.excludesRenderPending = true;
+  if (!S.excludesRenderPending || S.excludesComposing) return;
+  S.excludesRenderPending = false;
+  render();
+}
+
 main.addEventListener('input', (ev) => {
   const t = ev.target;
   if (!t || !t.dataset) return;
@@ -1522,11 +1514,27 @@ main.addEventListener('input', (ev) => {
     if (t.id === 'f-server' || t.id === 'f-export' || t.id === 'f-uid' || t.id === 'f-gid') liveConnectGate();
     if (SCOPE_FIELDS.has(t.id)) {
       if (t.id === 'f-folder') folderInputChanged(); // model first (may untick whole-export)
-      else scopeChanged();
+      else {
+        const before = t.id === 'excludes-text' ? excludesViewSignature(S.flow) : null;
+        scopeChanged();
+        if (t.id === 'excludes-text') updateExcludesView(before);
+      }
     }
     if (t.id === 'f-folder') liveScanGate(); // then the display follows the model
     return;
   }
+});
+
+main.addEventListener('compositionstart', (ev) => {
+  if (ev.target && ev.target.id === 'excludes-text') S.excludesComposing = true;
+});
+
+main.addEventListener('compositionend', (ev) => {
+  if (!ev.target || ev.target.id !== 'excludes-text') return;
+  S.excludesComposing = false;
+  if (!S.excludesRenderPending) return;
+  S.excludesRenderPending = false;
+  render();
 });
 
 main.addEventListener('change', (ev) => {
@@ -1662,16 +1670,24 @@ main.addEventListener('click', (ev) => {
 // it before the element is ever replaced. Only the logs disclosure carries
 // data-logs. Closing just records the state so a re-render does not silently
 // pop it open again.
+function closeLogs() {
+  S.logs.open = false;
+  S.logs.seq++; // invalidate every reply belonging to the closed disclosure
+  S.logs.loading = false;
+  render();
+}
+
 main.addEventListener('toggle', (ev) => {
   const d = ev.target;
   if (!d || !d.dataset || !('logs' in d.dataset)) return;
-  S.logs.open = !!d.open;
-  if (d.open) {
+  const wasOpen = S.logs.open;
+  const isOpen = !!d.open;
+  if (isOpen === wasOpen) return; // a re-created open disclosure fires toggle too
+  S.logs.open = isOpen;
+  if (isOpen) {
     if (!S.logs.loading) refreshLogs();
   } else {
-    S.logs.seq++; // a late reply belongs to the closed disclosure
-    S.logs.loading = false;
-    render(); // the disclosure's open state is state-backed; repaint it closed
+    closeLogs();
   }
 }, true); // capture — a non-bubbling event is only seen this way (or on the element itself)
 
@@ -1853,6 +1869,8 @@ dialogHost.addEventListener('click', (ev) => {
     // expands it (that is where the operator is clearly heading).
     my.path = actionPath;
     my.pathIsDir = btn.dataset.isdir === '1';
+    // Some pointer engines do not focus a button on click; keep its row key.
+    S.focusId = btn.id || ('row-' + encodeURIComponent(actionPath));
     if (my.pathIsDir) {
       treeNodeAt(my, actionPath).expanded = true;
       loadTreeDir(my, actionPath);
@@ -1992,8 +2010,7 @@ document.addEventListener('keydown', (ev) => {
     if (last.dataset && 'logs' in last.dataset) {
       // The Logs disclosure's open state lives in S.logs (it must survive
       // re-renders); Escape closes it through the state, not just the DOM.
-      S.logs.open = false;
-      render();
+      closeLogs();
     } else {
       last.removeAttribute('open');
     }

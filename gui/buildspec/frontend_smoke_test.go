@@ -426,7 +426,7 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
 // ---- Item 1/3: editing the excludes voids the finished scan ----
 {
   input('excludes-text', '.snapshot');
-  click('to-step', { step: 'apply' }); // must NOT open an authorized apply screen
+  lacks('scope edit immediately removes Apply navigation', 'data-step="apply"');
   has('scope edit voids the scan result', 'Folder to repair'); // back on the pre-scan screen
   lacks('stale mismatch verdict is gone', 'Some objects differ');
   input('excludes-text', '');

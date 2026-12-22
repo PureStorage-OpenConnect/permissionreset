@@ -75,6 +75,8 @@ code, pre { font-family: var(--font-mono); }
 }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+/* Programmatic navigation targets do not need the large keyboard focus ring. */
+#screen-heading:focus, .dialog__title:focus, .dialog:focus { outline: none; }
 
 /* ---------- step bar ---------- */
 .steps { margin: 0 0 26px; }
