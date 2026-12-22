@@ -18,7 +18,7 @@ import {
   initialBrowse,
   browseReduce,
   changedSinceViewed,
-  treeChip,
+  treeTags,
 } from %q;
 
 const owner = { uid: '1001', gid: '2001', uidState: 'ok', gidState: 'ok' };
@@ -264,12 +264,15 @@ eq('file owner uses fileOwner', changedSinceViewed(exFile, {
 }, 'file'), true);
 eq('missing build counts as changed', changedSinceViewed(exDir, null, 'dir'), true);
 
-// Tree chips prioritize a mark, then audit entries, then any cached read.
-eq('chip order: folder example wins over audited', treeChip(marked, dirView.path), 'folder example');
-eq('chip order: file example wins', treeChip(marked, fileView.path), 'file example');
-eq('audited cached read', treeChip(withDir, dirView.path), 'audited');
-eq('plain cached read', treeChip(withFile, fileView.path), 'read');
-eq('unread row has no chip', treeChip(initialBrowse(), '/export/q'), '');
+// Tree tags expose every test/example choice. Ordinary read chips remain only
+// when the row carries no test/example tag, with audit ahead of a plain read.
+eq('tag list: proven test folder plus folder example', treeTags(marked, dirView.path), ['Test folder', 'Folder example']);
+eq('tag list: file example', treeTags(marked, fileView.path), ['File example']);
+eq('test tag requires a live proof', treeTags(ended, dirView.path), ['Folder example']);
+eq('audited cached read', treeTags(withDir, dirView.path), ['audited']);
+eq('plain cached read', treeTags(withFile, fileView.path), ['read']);
+eq('unread row has no tags', treeTags(initialBrowse(), '/export/q'), []);
+eq('example tags suppress audited read chip', treeTags(marked, dirView.path).includes('audited'), false);
 
 // Every transition leaves the complete input state untouched.
 const before = JSON.stringify(marked);

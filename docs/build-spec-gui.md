@@ -71,9 +71,14 @@ and an approximation of the equivalent CLI command).
    locked. Tick "Repair the whole export" only to target the export root itself; that choice asks
    for its own extra confirmation at Apply. Auxiliary gids and timeouts live under Details.
 2. **Build spec.** The step has 3 panes: the tree on the left, the selected object in the wide
-   middle pane, and numbered sections on the right: 1 Test folder, 2 Examples, and 3 Spec. Choose a
-   directory and press "Set Test Folder", or type a test-folder path in section 1 and press "Set
-   Folder". Until the proof passes, the middle pane says "Choose a test folder to show permissions".
+   middle pane, and numbered sections on the right: 1 Test folder, 2 Examples, and 3 Spec. Select a
+   directory on the left and press "Use as test folder" in the middle pane, or type a test-folder
+   path in section 1 and press "Use as test folder" there. Before proof, the middle pane shows the
+   selected folder's name, only that action, and "The app creates 1 temporary folder here to check
+   that it can read permissions, then deletes it." Selecting a file before proof shows "Select a
+   folder first. The test folder must be a folder, not a file." and no action. With nothing selected,
+   the middle pane says "Choose a test folder to show permissions". Selecting a row never starts a
+   proof or a server write.
    The app proves safe reads once in the test folder, then reads one object per selection: stat, ACL,
    owner/group, and an ACL re-read. A tree listing reads no ACL, and symlinks are marked "link, not
    followed".
@@ -99,10 +104,13 @@ and an approximation of the equivalent CLI command).
    The selected-object pane shows the kind, name, path, owner, group, mode, and a plain-language
    summary of who can do what. Entries appear under "Own entries", "Marked inherited", and "Audit
    entries"; the raw ACL stays closed under "Raw ACL (nfs4_getfacl form)". After a read, press "Use
-   for Folders" on a directory or "Use for Files" on a regular file to mark it as an example. The
-   "Folders copy from" and "Files copy from" slots in section 2 show the chosen paths, entry counts,
-   and modes. Selecting another object never clears an example. Tree chips say "read", "audited",
-   "folder example", or "file example"; an unread row has none.
+   as folder example" on a directory or "Use as file example" on a regular file to mark it as an
+   example. These actions sit beside "Use as test folder"; each action is disabled when the selected
+   object's type does not fit, and a chosen action carries "✓". The "Folders copy from" and "Files
+   copy from" slots in section 2 show the chosen paths, entry counts, and modes. Selecting another
+   object never clears an example. Visible tree tags say "Test folder", "Folder example", and "File
+   example"; one row can carry more than one. Rows without those tags can show "read" or "audited";
+   an unread row has none.
 
    The fixed footer contains "Use This Spec" and Back. The primary button needs both examples; until
    then the footer says "Needs a folder example and a file example." "Use This Spec" captures the two

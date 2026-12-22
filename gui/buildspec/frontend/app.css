@@ -330,7 +330,6 @@ body { overflow-x: hidden; }
   background: var(--ep-bg); border-top: 1px solid var(--ep-line);
 }
 .build-footer p { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--ep-text-soft); }
-.browerow__set-folder { flex: none; height: 24px; padding: 0 7px; font-size: 10px; }
 .browerow__name { min-width: 0; flex: 1; }
 .browerow__name > span { pointer-events: none; }
 @media (max-width: 799px) {

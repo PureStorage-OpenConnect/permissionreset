@@ -220,16 +220,21 @@ export function changedSinceViewed(example, built, which) {
   return !samePermissions(example.view, capturePermissions(built, which));
 }
 
-// treeChip reports at most one chip per row. An example mark wins even after a
-// proof ends and its cache is cleared; otherwise an audited read outranks a
-// plain read. Directory listings alone never add a cache entry or a chip.
-export function treeChip(state, path) {
+// treeTags lists every test/example choice for a row. A test-folder tag exists
+// only while that exact path has a live proof. Example marks survive proof end.
+// Rows without a test/example tag keep the single read chip: an audited read
+// outranks a plain read. Directory listings alone never add a cache entry.
+export function treeTags(state, path) {
   const s = state || initialBrowse();
   const examples = s.examples || {};
-  if (examples.dir && examples.dir.path === path) return 'folder example';
-  if (examples.file && examples.file.path === path) return 'file example';
+  const proof = s.proof || {};
+  const tags = [];
+  if (proof.state === 'proven' && proof.dir === path) tags.push('Test folder');
+  if (examples.dir && examples.dir.path === path) tags.push('Folder example');
+  if (examples.file && examples.file.path === path) tags.push('File example');
+  if (tags.length) return tags;
   const cached = s.cache && s.cache[path];
-  if (!cached) return '';
-  if (Array.isArray(cached.sacl) && cached.sacl.length > 0) return 'audited';
-  return 'read';
+  if (!cached) return [];
+  if (Array.isArray(cached.sacl) && cached.sacl.length > 0) return ['audited'];
+  return ['read'];
 }

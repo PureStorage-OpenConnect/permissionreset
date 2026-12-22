@@ -28,7 +28,7 @@ const RULES = [
     name: 'no-safe-read-proof',
     test: /no safe-read proof for this connection/,
     sentence: 'Choose a test folder to show permissions',
-    action: 'Choose a test folder, then Set Folder.',
+    action: 'Select a folder, then choose Use as test folder.',
   },
   // build.go errProbeRequired — probe folder is mandatory in the linear flow.
   {

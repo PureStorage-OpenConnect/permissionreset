@@ -23,8 +23,8 @@ The branch history contains a test string that must not reach the main history. 
 - `ReadObject` refuses a symlink and never writes.
 - Owner ids cross to JS as decimal strings (`OwnerInfo`), states ok/name/unavailable, as today.
 - Arrow keys read after the selection is still for 250 ms; a click reads at once.
-- UI copy, exact: "Choose a test folder to show permissions", "Set Test Folder", "Set Folder", "Use for Folders", "Use for Files", "Use This Spec", "These permissions changed since you viewed them.", "Folders copy from", "Files copy from", "link, not followed", "Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.", "Needs a folder example and a file example.", "Raw ACL (nfs4_getfacl form)", "Marked inherited".
-- Tree chips: "read", "audited", "folder example", "file example"; an unread row has none.
+- UI copy, exact: "Choose a test folder to show permissions", "Use as test folder", "Use as folder example", "Use as file example", "Use This Spec", "These permissions changed since you viewed them.", "Folders copy from", "Files copy from", "link, not followed", "The app creates 1 temporary folder here to check that it can read permissions, then deletes it.", "Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.", "Needs a folder example and a file example.", "Raw ACL (nfs4_getfacl form)", "Marked inherited".
+- Visible tree tags: "Test folder", "Folder example", "File example"; one row can carry several. Without those tags, read chips are "read" or "audited"; an unread row has none.
 - Platform checks stay in `internal/platform` / `internal/cmdflags`; add no `runtime.GOOS` check.
 - Commits: no `Committed-From` trailer on anything pushed (MAINTAINERS.md). Commit only when the maintainer asks; the commit steps below mark the points.
 - Safety-sensitive change: an independent review (Task 7) is required before merge.
@@ -185,7 +185,7 @@ Expected: PASS, `TestFrontendAPIBindings` included (add the 2 bindings to its li
   - `lastDir`: set by `proofPassed`, kept by `proofEnded` and `initialBrowse(prev)`; the default of the test-folder field for the app run only (14.10 item 6). It never skips a proof.
   - `useForFolders` only when `panel.kind === 'dir'`; `useForFiles` only when `panel.kind === 'file'`; each stores `{path, view}` from `panel`.
   - `changedSinceViewed(example, built, which)` -> boolean: compares `dacl`, `sacl`, `mode`, `owner` of `example.view` with the `dir*`/`file*` fields of a `BuildResult`; `true` when `example.view` is missing.
-  - `treeChip(state, path)` -> `''|'read'|'audited'|'folder example'|'file example'` (example wins, then audited when `sacl.length`, then read).
+  - `treeTags(state, path)` -> an array containing any of `'Test folder'`, `'Folder example'`, `'File example'`; without those tags it returns `['audited']` when `sacl.length`, `['read']` after a plain read, or `[]`. The test-folder tag requires a live proof of that exact path.
   - `ARROW_SETTLE_MS = 250`.
 
 - [ ] **Step 1: Write the failing node cases**
@@ -200,8 +200,8 @@ eq('no baseline counts as changed', changedSinceViewed({path:'/x', view:null}, b
 eq('same values not changed', changedSinceViewed(exDir, builtSame, 'dir'), false);
 eq('new ACE is changed', changedSinceViewed(exDir, builtExtraAce, 'dir'), true);
 eq('owner change is changed', changedSinceViewed(exDir, builtOtherUid, 'dir'), true);
-eq('chip order', treeChip(markedAudited, '/export/p'), 'folder example');
-eq('unread row has no chip', treeChip(initialBrowse(), '/export/q'), '');
+eq('test and example tags together', treeTags(markedAudited, '/export/p'), ['Test folder', 'Folder example']);
+eq('unread row has no tags', treeTags(initialBrowse(), '/export/q'), []);
 eq('last dir survives proof end', browseReduce(proven, {type:'proofEnded'}).lastDir, '/export/p');
 eq('last dir is not a proof', browseReduce(proven, {type:'proofEnded'}).proof.state, 'none');
 ```
@@ -239,7 +239,7 @@ eq('no proof: middle pane copy', has(renderBuild(vmNoProof), 'Choose a test fold
 eq('no proof: primary disabled', has(renderBuild(vmNoProof), 'Use This Spec</button>') && has(renderBuild(vmNoProof), 'disabled'), true);
 eq('no proof: footer line', has(renderBuild(vmNoProof), 'Needs a folder example and a file example.'), true);
 eq('symlink row', has(renderBuild(vmTree), 'link, not followed'), true);
-eq('file selected: folders button disabled', /data-action="use-folders"[^>]*disabled/.test(renderBuild(vmFile)), true);
+eq('file selected: folder example action disabled', /data-action="use-as-folder-example"[^>]*disabled/.test(renderBuild(vmFile)), true);
 eq('inherited group', has(renderBuild(vmFileInherited), 'Marked inherited (1)'), true);
 eq('audit tag', has(renderBuild(vmAudit), 'Audit entries (1)'), true);
 eq('changed banner', has(renderBuild(vmStaged), 'These permissions changed since you viewed them.'), true);

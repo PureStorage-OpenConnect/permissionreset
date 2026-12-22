@@ -23,7 +23,7 @@ import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './ve
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
 import { parseAce, modeText, inheritText, ownerText, objectSummary, groupEntries, SMB_STATE_NOTE } from './aclview.mjs';
-import { treeChip, changedSinceViewed } from './browse.mjs';
+import { treeTags, changedSinceViewed } from './browse.mjs';
 import { plainError } from './errors.mjs';
 
 // esc is the ONE escaping helper; every interpolation in this file uses it.
@@ -453,45 +453,72 @@ function buildAceGroup(label, lines, objectWord) {
 
 function buildObjectHtml(browse) {
   const b = browse || {};
+  const selected = b.selected || null;
   const panel = buildObjectPanel(b);
+  const selectedPath = selected ? selected.path : panel && panel.path ? panel.path : '';
+  const basename = String(selectedPath || '').split('/').filter(Boolean).pop() || selectedPath || '';
+  const proven = !!(b.proof && b.proof.state === 'proven');
+  const selectedDir = !!(selected && selected.kind === 'dir');
   const isDir = !!(panel && panel.kind === 'dir' && !panel.error);
   const isFile = !!(panel && panel.kind === 'file' && !panel.error);
-  const dirMarked = !!(b.examples && b.examples.dir && b.selected && b.examples.dir.path === b.selected.path);
-  const fileMarked = !!(b.examples && b.examples.file && b.selected && b.examples.file.path === b.selected.path);
-  const buttons =
-    '<div class="object-panel__actions">' +
-    '<button type="button" class="btn btn--sm" id="use-folders" data-action="use-folders"' + (isDir ? '' : ' disabled') + '>' + (dirMarked ? '✓ ' : '') + 'Use for Folders</button>' +
-    '<button type="button" class="btn btn--sm" id="use-files" data-action="use-files"' + (isFile ? '' : ' disabled') + '>' + (fileMarked ? '✓ ' : '') + 'Use for Files</button>' +
-    '</div>';
+  const testMarked = !!(proven && b.proof.dir === selectedPath);
+  const dirMarked = !!(b.examples && b.examples.dir && selected && b.examples.dir.path === selected.path);
+  const fileMarked = !!(b.examples && b.examples.file && selected && b.examples.file.path === selected.path);
+
+  let buttons = '';
   let body;
-  if (!panel) {
-    body =
-      '<h2>Choose a test folder to show permissions</h2>';
-  } else if (panel.error) {
-    body = '<h2>Selected object</h2><p class="object-panel__path"><code>' + esc(panel.path || '') + '</code></p>' +
-      '<p class="field__msg is-bad">' + esc(panel.error) + '</p>';
+  if (!proven) {
+    // Before a proof, selecting only identifies the folder. The one action is
+    // deliberately in this pane, next to the name of the folder it will prove.
+    if (selectedDir) {
+      buttons = '<div class="object-panel__actions">' +
+        '<button type="button" class="btn btn--sm" id="use-as-test-folder" data-action="use-as-test-folder">Use as test folder</button></div>';
+      body = '<h2>' + esc(basename) + '</h2>' +
+        '<p class="object-panel__path"><code>' + esc(selectedPath) + '</code></p>' +
+        '<p class="field__hint">The app creates 1 temporary folder here to check that it can read permissions, then deletes it.</p>';
+    } else if (selected && selected.kind === 'file') {
+      body = '<h2>' + esc(basename) + '</h2>' +
+        '<p>Select a folder first. The test folder must be a folder, not a file.</p>';
+    } else {
+      body = '<h2>Choose a test folder to show permissions</h2>';
+    }
   } else {
-    const objectWord = panel.kind === 'file' ? 'file' : 'folder';
-    const groups = groupEntries(panel.dacl);
-    const audit = Array.isArray(panel.sacl) ? panel.sacl : [];
-    // ACE order is semantic in NFSv4. The explanatory groups may regroup the
-    // DACL, but the raw view is exactly the server's DACL then SACL order.
-    const rawDacl = Array.isArray(panel.dacl) ? panel.dacl : [];
-    const raw = ([]).concat(rawDacl, audit).join('\n');
-    const basename = String(panel.path || '').split('/').filter(Boolean).pop() || panel.path || '';
-    const auditTag = audit.length ? '<span class="badge">Audit entries (' + audit.length + ')</span>' : '';
-    const auditLine = audit.length
-      ? '<p class="warn-sentence">This object carries audit entries, which this version cannot apply.</p>'
-      : '';
-    const auditGroup = audit.length ? buildAceGroup('Audit entries', audit, objectWord) : '';
-    body =
-      '<div class="object-panel__head"><div><h2>' + esc(basename) + '</h2></div>' + auditTag + '</div>' +
-      '<p class="object-panel__path"><code>' + esc(panel.path || '') + '</code></p>' +
-      '<p class="object-panel__summary">' + esc(objectSummary(panel)) + '</p>' + auditLine +
-      buildAceGroup('Own entries', groups.own, objectWord) +
-      buildAceGroup('Marked inherited', groups.inherited, objectWord) + auditGroup +
-      '<p class="aclpanel__note">' + esc(SMB_STATE_NOTE) + '</p>' +
-      '<details class="object-panel__raw" data-keep="raw-acl:' + escAttr(panel.path || '') + '"><summary id="raw-acl-' + esc(encodeURIComponent(panel.path || '')) + '">Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
+    if (selected) {
+      buttons = '<div class="object-panel__actions">' +
+        '<button type="button" class="btn btn--sm" id="use-as-test-folder" data-action="use-as-test-folder"' + (selectedDir ? '' : ' disabled') + '>' + (testMarked ? '✓ ' : '') + 'Use as test folder</button>' +
+        '<button type="button" class="btn btn--sm" id="use-as-folder-example" data-action="use-as-folder-example"' + (isDir ? '' : ' disabled') + '>' + (dirMarked ? '✓ ' : '') + 'Use as folder example</button>' +
+        '<button type="button" class="btn btn--sm" id="use-as-file-example" data-action="use-as-file-example"' + (isFile ? '' : ' disabled') + '>' + (fileMarked ? '✓ ' : '') + 'Use as file example</button>' +
+        '</div>';
+    }
+    if (!panel) {
+      body = selected
+        ? '<h2>' + esc(basename) + '</h2><p class="object-panel__path"><code>' + esc(selectedPath) + '</code></p><p class="field__hint">Loading…</p>'
+        : '<h2>Choose a test folder to show permissions</h2>';
+    } else if (panel.error) {
+      body = '<h2>Selected object</h2><p class="object-panel__path"><code>' + esc(panel.path || '') + '</code></p>' +
+        '<p class="field__msg is-bad">' + esc(panel.error) + '</p>';
+    } else {
+      const objectWord = panel.kind === 'file' ? 'file' : 'folder';
+      const groups = groupEntries(panel.dacl);
+      const audit = Array.isArray(panel.sacl) ? panel.sacl : [];
+      // ACE order is semantic in NFSv4. The explanatory groups may regroup the
+      // DACL, but the raw view is exactly the server's DACL then SACL order.
+      const rawDacl = Array.isArray(panel.dacl) ? panel.dacl : [];
+      const raw = ([]).concat(rawDacl, audit).join('\n');
+      const auditTag = audit.length ? '<span class="badge">Audit entries (' + audit.length + ')</span>' : '';
+      const auditLine = audit.length
+        ? '<p class="warn-sentence">This object carries audit entries, which this version cannot apply.</p>'
+        : '';
+      const auditGroup = audit.length ? buildAceGroup('Audit entries', audit, objectWord) : '';
+      body =
+        '<div class="object-panel__head"><div><h2>' + esc(basename) + '</h2></div>' + auditTag + '</div>' +
+        '<p class="object-panel__path"><code>' + esc(panel.path || '') + '</code></p>' +
+        '<p class="object-panel__summary">' + esc(objectSummary(panel)) + '</p>' + auditLine +
+        buildAceGroup('Own entries', groups.own, objectWord) +
+        buildAceGroup('Marked inherited', groups.inherited, objectWord) + auditGroup +
+        '<p class="aclpanel__note">' + esc(SMB_STATE_NOTE) + '</p>' +
+        '<details class="object-panel__raw" data-keep="raw-acl:' + escAttr(panel.path || '') + '"><summary id="raw-acl-' + esc(encodeURIComponent(panel.path || '')) + '">Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
+    }
   }
   return '<div class="object-panel"><div class="pane__scroll" data-scroll="build-object-panel" data-focus-pane="build-object">' + buttons + body + '</div></div>';
 }
@@ -620,7 +647,7 @@ export function renderBuild(vm) {
     '<section class="build-section"><h2>' + buildSectionBadge(1, proof.state === 'proven', nextSection === 1) + ' Test folder</h2>' +
     '<label class="field__label" for="test-folder">Test folder</label>' +
     '<div class="field__with-btn"><input class="field__input" id="test-folder" data-field="test-folder" type="text" value="' + esc(v.testFolderInput || b.lastDir || '') + '" />' +
-    '<button type="button" class="btn btn--sm" id="set-test-folder" data-action="set-test-folder">Set Test Folder</button></div>' +
+    '<button type="button" class="btn btn--sm" id="set-test-folder" data-action="set-test-folder">Use as test folder</button></div>' +
     '<code>' + esc(proof.dir || b.lastDir || '') + '</code><p class="field__hint">' + esc(proofText) + '</p>' +
     (proof.state === 'failed' && proof.error ? '<pre class="pre--raw">' + esc(proof.error) + '</pre>' : '') + '</section>' +
     '<section class="build-section"><h2>' + buildSectionBadge(2, marked, nextSection === 2) + ' Examples</h2>' +
@@ -1214,29 +1241,26 @@ function treeRows(v, path, browse, activePath) {
       const selectedPath = readTree && browse.selected ? browse.selected.path : v.path;
       const isSel = e.path === selectedPath;
       const isActive = e.path === activePath;
-      // Build's tree is ONE Tab stop. The active row's name, twist and Set
-      // Folder stay tabbable for keyboard actions; other rows leave Tab order.
-      // The dialog (without browse) keeps every enabled control tabbable.
+      // Build's tree is ONE Tab stop. The active row's name and twist stay
+      // tabbable; other rows leave Tab order. The dialog keeps every enabled
+      // control tabbable.
       const rowTab = isActive ? '0' : '-1';
-      const chip = readTree ? treeChip(browse, e.path) : '';
+      const tags = readTree ? treeTags(browse, e.path) : [];
       const rowText = icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +
         (e.isSymlink ? ' <span class="browerow__tag">link, not followed</span>' : '') +
-        (chip ? ' <span class="browerow__tag">' + esc(chip) + '</span>' : '');
+        tags.map((tag) => ' <span class="browerow__tag">' + esc(tag) + '</span>').join('');
       const nameBtn = e.isSymlink && readTree
         ? '<span id="row-' + esc(treeKey(e.path)) + '" class="browerow__name is-disabled">' + rowText + '</span>'
         : '<button type="button" id="row-' + esc(treeKey(e.path)) + '" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
           '" data-action="tree-select" data-kind="' + esc(kind) + '" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + escAttr(e.path) + '"' +
           (readTree ? ' tabindex="' + rowTab + '"' : '') +
           (selectable ? '' : ' disabled') + '>' + rowText + '</button>';
-      const setFolder = readTree && kind === 'dir'
-        ? '<button type="button" id="set-folder-' + esc(treeKey(e.path)) + '" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + escAttr(e.path) + '" tabindex="' + rowTab + '">Set Folder</button>'
-        : '';
       const kids = expanded
         ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) +
           '<ul class="browlist browlist--tree">' + treeRows(v, e.path, browse, activePath) + '</ul>' +
           (child.truncated ? TREE_TRUNCATED_HINT : '') + '</div>'
         : '';
-      return '<li class="browerow browerow--tree"><div class="browerow__line">' + twist + nameBtn + setFolder + '</div>' + kids + '</li>';
+      return '<li class="browerow browerow--tree"><div class="browerow__line">' + twist + nameBtn + '</div>' + kids + '</li>';
     })
     .join('');
 }

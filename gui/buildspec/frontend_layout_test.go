@@ -152,7 +152,7 @@ const panel = {
 };
 const html = renderBuild({
   tree: { root: '/data', nodes: {} },
-  browse: { selected: { path: panel.path, kind: 'dir' }, panel },
+  browse: { proof: { state: 'proven', dir: '/data' }, selected: { path: panel.path, kind: 'dir' }, panel },
 });
 function count(pattern) { return (html.match(pattern) || []).length; }
 eq('selected object mode appears once', count(/\bmode 0775 \(rwxrwxr-x\)/gi), 1);

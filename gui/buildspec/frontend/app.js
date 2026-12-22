@@ -1705,9 +1705,11 @@ main.addEventListener('click', (ev) => {
     case 'save-spec': doSaveSpec(); break;
     case 'use-spec': useOneScreenSpec(); break;
     case 'set-test-folder': proveTestFolder(); break;
-    case 'set-folder': proveTestFolder(btn.dataset.path); break;
-    case 'use-folders': markExample('dir'); break;
-    case 'use-files': markExample('file'); break;
+    case 'use-as-test-folder':
+      if (S.browse.selected && S.browse.selected.kind === 'dir') proveTestFolder(S.browse.selected.path);
+      break;
+    case 'use-as-folder-example': markExample('dir'); break;
+    case 'use-as-file-example': markExample('file'); break;
     case 'clear-example':
       dispatchBrowse({ type: 'clearExample', which: btn.dataset.which });
       exemplarEdited();

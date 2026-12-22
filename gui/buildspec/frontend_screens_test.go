@@ -37,7 +37,7 @@ func TestFrontendScreens(t *testing.T) {
 	flowURL := frontendModuleURL(t, "flow.mjs")
 	browseURL := frontendModuleURL(t, "browse.mjs")
 	driver := fmt.Sprintf(nodeHarness+`
-import { esc, renderStepBar, renderNotice, renderConnect, renderBuild, renderScan, renderApply, renderVerify, renderError, renderBrowseDialog, renderFatalBackend } from %q;
+import { esc, renderStepBar, renderNotice, renderConnect, renderBuild, renderScan, renderApply, renderVerify, renderError, renderBrowseDialog, renderTreeDialog, renderFatalBackend } from %q;
 import { cliLine, cliBlock, quotePosix, quotePowerShell, APPROXIMATION_NOTE } from %q;
 import { initialFlow, reduce } from %q;
 import { initialBrowse, browseReduce } from %q;
@@ -323,9 +323,20 @@ function oneScreenVm(browse) {
   eq('no proof: middle pane copy', noProof.includes('Choose a test folder to show permissions'), true);
   eq('no proof: primary disabled', /data-action="use-spec"[^>]*disabled/.test(noProof) && noProof.includes('Use This Spec'), true);
   eq('no proof: footer line', noProof.includes('Needs a folder example and a file example.'), true);
-  eq('no proof: both Use-for buttons disabled', (noProof.match(/data-action="use-(?:folders|files)"[^>]*disabled/g) || []).length, 2);
+  eq('no proof: no middle-pane actions yet', noProof.includes('id="use-as-test-folder"'), false);
   eq('no proof: exact read-only footer copy', noProof.includes('Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.'), true);
   eq('test folder field defaults lastDir', renderBuild(oneScreenVm(Object.assign(initialBrowse(), { lastDir: '/data/projects' }))).includes('value="/data/projects"'), true);
+
+  const unprovenDir = browseReduce(initialBrowse(), { type: 'selected', path: '/data/projects', kind: 'dir' });
+  const beforeProof = renderBuild(oneScreenVm(unprovenDir));
+  contains('before proof: selected folder name', beforeProof, '<h2>projects</h2>');
+  contains('before proof: exact temporary-folder explanation', beforeProof, 'The app creates 1 temporary folder here to check that it can read permissions, then deletes it.');
+  eq('before proof: one middle action enabled', /<button[^>]*id="use-as-test-folder"[^>]*>/.test(beforeProof) && !/id="use-as-test-folder"[^>]*disabled/.test(beforeProof), true);
+  eq('before proof: no example actions rendered', /id="use-as-(?:folder|file)-example"/.test(beforeProof), false);
+  const unprovenFile = browseReduce(initialBrowse(), { type: 'selected', path: '/data/file.txt', kind: 'file' });
+  const fileBeforeProof = renderBuild(oneScreenVm(unprovenFile));
+  contains('file before proof: exact instruction', fileBeforeProof, 'Select a folder first. The test folder must be a folder, not a file.');
+  eq('file before proof: no middle actions rendered', /id="use-as-(?:test-folder|folder-example|file-example)"/.test(fileBeforeProof), false);
 
   const vmTree = oneScreenVm();
   eq('symlink row', renderBuild(vmTree).includes('link, not followed'), true);
@@ -333,8 +344,9 @@ function oneScreenVm(browse) {
 
   const vmFile = oneScreenVm(withPanel(objectView()));
   const file = renderBuild(vmFile);
-  eq('file selected: folders button disabled', /data-action="use-folders"[^>]*disabled/.test(file), true);
-  ok('file selected: files button enabled', /data-action="use-files"[^>]*>/.test(file) && !/data-action="use-files"[^>]*disabled/.test(file));
+  eq('file selected: test-folder action disabled', /data-action="use-as-test-folder"[^>]*disabled/.test(file), true);
+  eq('file selected: folder-example action disabled', /data-action="use-as-folder-example"[^>]*disabled/.test(file), true);
+  ok('file selected: file-example action enabled', /data-action="use-as-file-example"[^>]*>/.test(file) && !/data-action="use-as-file-example"[^>]*disabled/.test(file));
   eq('raw ACL closed', /<details[^>]*>\s*<summary[^>]*>Raw ACL \(nfs4_getfacl form\)/.test(file), true);
   eq('read chip', file.includes('>read<'), true);
   eq('only the read row carries a read chip', (file.match(/<span class="browerow__tag">read</g) || []).length, 1);
@@ -356,7 +368,9 @@ function oneScreenVm(browse) {
   const markedHtml = renderBuild(vmMarked);
   eq('slots', markedHtml.includes('Folders copy from') && markedHtml.includes('Files copy from'), true);
   eq('marked paths in slots', markedHtml.includes('/data/projects') && markedHtml.includes('/data/file.txt'), true);
-  eq('example chips', markedHtml.includes('folder example') && markedHtml.includes('file example'), true);
+  eq('example tags use title case', markedHtml.includes('Folder example') && markedHtml.includes('File example'), true);
+  eq('row carries both test-folder and folder-example tags', /<span class="browerow__tag">Test folder<\/span> <span class="browerow__tag">Folder example<\/span>/.test(markedHtml), true);
+  eq('test/example tags are visible text', /<span(?![^>]*aria-hidden)[^>]*class="browerow__tag">(?:Test folder|Folder example|File example)<\/span>/.test(markedHtml), true);
   const useSpecTag = /<button[^>]*data-action="use-spec"[^>]*>/.exec(markedHtml);
   ok('Use This Spec tag exists with both examples and no staging', !!useSpecTag);
   eq('Use This Spec enabled with both examples and no staging', !!useSpecTag && !/\sdisabled(?:\s|>)/.test(useSpecTag[0]), true);
@@ -368,13 +382,24 @@ function oneScreenVm(browse) {
   const vmStaged = oneScreenVm(Object.assign({}, marked, { staged: { yaml: 'protocol: nfsv4', dir: '/data/projects', file: '/data/file.txt', dirAces: ['A::OWNER@:rw'], fileAces: objectView().dacl } }));
   eq('changed banner', renderBuild(vmStaged).includes('These permissions changed since you viewed them.'), true);
   eq('no path fields in main view', markedHtml.includes('id="browse-'), false);
-  eq('Set Test Folder present', markedHtml.includes('Set Test Folder'), true);
-  eq('Set Folder present', markedHtml.includes('Set Folder'), true);
+  eq('typed-path action uses common words', markedHtml.includes('id="set-test-folder" data-action="set-test-folder">Use as test folder</button>'), true);
+  const markedDirOnly = browseReduce(withPanel(objectView({ path: '/data/projects', kind: 'dir' })), { type: 'useForFolders' });
+  const markedDirHtml = renderBuild(oneScreenVm(markedDirOnly));
+  eq('proven test-folder action is checked', /id="use-as-test-folder"[^>]*>✓ Use as test folder<\/button>/.test(markedDirHtml), true);
+  eq('file-example action is checked when chosen', /id="use-as-file-example"[^>]*>✓ Use as file example<\/button>/.test(markedHtml), true);
+  eq('folder-example action is checked when chosen', /id="use-as-folder-example"[^>]*>✓ Use as folder example<\/button>/.test(markedDirHtml), true);
+  const fullTreeDialog = renderTreeDialog(oneScreenTree());
+  eq('full-tree dialog keeps its own Choose action', fullTreeDialog.includes('id="browse-choose"') && fullTreeDialog.includes('data-action="browse-choose"'), true);
+  eq('full-tree dialog has no test-folder action', fullTreeDialog.includes('data-action="use-as-test-folder"'), false);
 }
 
 // ---------- banned wording ----------
-const allHtml = Object.values(screens).join('') + renderStepBar(flowMismatch);
-for (const banned of ['Remaining', 'Read without proof', 'SACL plan']) {
+const allHtml = Object.values(screens).join('') + renderStepBar(flowMismatch) + renderTreeDialog(oneScreenTree());
+const legacyFolderWords = 'Set ' + 'Folder';
+const legacyTypedFolderWords = 'Set Test ' + 'Folder';
+const legacyFolderExampleWords = 'Use for ' + 'Folders';
+const legacyFileExampleWords = 'Use for ' + 'Files';
+for (const banned of ['Remaining', 'Read without proof', 'SACL plan', legacyFolderWords, legacyTypedFolderWords, legacyFolderExampleWords, legacyFileExampleWords]) {
   notContains('banned wording: ' + banned, allHtml, banned);
 }
 

@@ -321,11 +321,11 @@ async function markExamplesJourney() {
   await proveJourney('/data/scratch');
   click('tree-select', { path: '/data/templates', isdir: '1' });
   await waitForHtml('Owner id: 1000', 'folder example read');
-  click('use-folders');
+  click('use-as-folder-example');
   await waitForHtml('data-path="/data/templates/file.txt"', 'folder expanded');
   click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
   await waitForHtml('Group id: 101', 'file example read');
-  click('use-files');
+  click('use-as-file-example');
 }
 
 /*BODY*/
@@ -418,11 +418,11 @@ click('set-test-folder');
 await waitForHtml('Safe reads proven', 'typed proof lands');
 click('tree-select', { path: '/data/templates', isdir: '1' });
 await waitForHtml('Owner id: 1000', 'folder read');
-click('use-folders');
+click('use-as-folder-example');
 await waitForHtml('data-path="/data/templates/file.txt"', 'file listed');
 click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
 await waitForHtml('Group id: 101', 'file read');
-click('use-files');
+click('use-as-file-example');
 click('use-spec');
 await waitForHtml('Folder to repair', 'capture accepted');
 if (reqs.length === 1 && reqs[0].folder === '/data/templates' && reqs[0].file === '/data/templates/file.txt' && reqs[0].probeDir === full) {
@@ -466,7 +466,7 @@ has('Continue is live while marks match the accepted pair', 'data-action="contin
 // Continue. Scan stays locked until a fresh capture is accepted.
 click('tree-select', { path: '/data/projects', isdir: '1' });
 await waitForHtml('Owner id: 1000', 'replacement folder read');
-click('use-folders');
+click('use-as-folder-example');
 lacks('no Continue survives a changed mark', 'data-action="continue-scan"');
 
 // The same rule must hold on the Scan side: reconnect to the SAME target
@@ -488,7 +488,7 @@ await proveJourney('/data/scratch');
 click('tree-toggle', { path: '/data/templates' });
 click('tree-select', { path: '/data/templates', isdir: '1' });
 await waitForHtml('Own entries', 'original folder read');
-click('use-folders');
+click('use-as-folder-example');
 click('use-spec');
 await waitForHtml('These permissions changed since you viewed them.', 'proof-ended baselines require staged capture');
 click('use-spec');
@@ -593,8 +593,8 @@ await waitForHtml('reconnect on the Connect screen', 'loss lands on Connect');
 click('connect');
 await waitForHtml('Build the spec', 'reconnected to Build');
 await waitForHtml('data-path="/data/templates"', 'tree reloaded after reconnect');
-has('old proof ended', 'Choose a test folder to show permissions');
-has('marks survived reconnect', 'folder example');
+has('old proof ended for selected file', 'Select a folder first. The test folder must be a folder, not a file.');
+has('marks survived reconnect', 'Folder example');
 lacks('no old read chip survived', '>read<');
 
 // The old baselines are null, so even an identical fresh capture stages for
@@ -619,7 +619,7 @@ input('test-folder', '/data/scratch');
 has('typed test folder stays exact before proof', 'value="/data/scratch"');
 click('set-test-folder');
 await waitForHtml('Safe reads proven', 'proof used complete value');
-eq('one proof per Set Test Folder press', proofs, 1);
+eq('one proof per typed-path action press', proofs, 1);
 lacks('no obsolete probe field', 'id="f-probe"');
 
 // Padded names still reach the backend, which drops the old proof before
@@ -648,10 +648,11 @@ await connectJourney();
 lacks('Build has no probe field in the one-screen layout', 'id="f-probe"');
 lacks('Build opens no example tree dialog', 'data-action="browse-tree"');
 
-// Set Folder on a directory proves there without marking that example.
-click('set-folder', { path: '/data/projects' });
-await waitForHtml('Safe reads proven', 'tree Set Folder proof passed');
-lacks('Set Test Folder does not mark the folder example', '>folder example<');
+// The middle action proves the selected directory without marking an example.
+click('tree-select', { path: '/data/projects', isdir: '1' });
+click('use-as-test-folder');
+await waitForHtml('Safe reads proven', 'selected-folder proof passed');
+lacks('test-folder action does not mark the folder example', '>Folder example<');
 await markExamplesJourney();
 click('use-spec');
 await waitForHtml('Folder to repair', 'on Scan');

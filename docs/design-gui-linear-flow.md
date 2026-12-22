@@ -728,9 +728,10 @@ operator browses.
 
 ### 14.2 Goal
 
-Build spec is one screen. The file tree is in the center. The operator selects any object in
-the tree and sees its ACL, mode, and owner/group beside the tree, then marks one folder and one
-file as the examples. The permissions inform the choice; they are not a check after it.
+Build spec is one screen. The file tree is on the left. The operator selects any object in
+the tree and acts on that selection in the middle pane. After a proof, the middle pane shows its
+ACL, mode, and owner/group beside the tree; separate actions mark the test folder, one folder
+example, and one file example. The permissions inform the choice; they are not a check after it.
 
 The proof covers reads only on the probe folder's filesystem, not the whole connection. It records
 the full NFS fsid4 (major and minor) and a userspace server key that changes on every redial. The
@@ -755,12 +756,12 @@ no proof yet, changed since viewed, audit entries).
 ```
 build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        uid 1001  server:/export
 ┌ Tree ─────────────────┬ Selected object ─────────────────────────┬ 1 ✓ Test folder ──────────┐
-│ [/export/projects][Open]│ plan.xlsx  file  file example            │   /export/projects        │
-│ [Filter names       ] │ /export/projects/plan.xlsx               │   Safe reads proven. Change│
-│ ▾ projects  folder ex.│        [Use for Folders] [✓ Use for Files]│ 2 ✓ Examples              │
-│   ▸ archive           │ The owner, 1001, can read and change ... │   Folders copy from  [..] │
-│   ▸ contracts audited │ Owner 1001  Group 2001  Mode 0660  Audit │   Files copy from    [..] │
-│     plan.xlsx file ex.│ Own entries (3)      Allow owner@ ...    │ 3 Spec                    │
+│ [/export/projects][Open]│ plan.xlsx                     File example│   /export/projects        │
+│ [Filter names       ] │ /export/projects/plan.xlsx               │   Safe reads proven.       │
+│ ▾ projects  Folder example│ [Use as test folder]                 │ 2 ✓ Examples              │
+│   ▸ archive           │ [Use as folder example] [✓ Use as file example]│ Folders copy from  [..] │
+│   ▸ contracts audited │ The owner, 1001, can read and change ... │   Files copy from    [..] │
+│     plan.xlsx File example│ Owner 1001  Group 2001  Mode 0660    │ 3 Spec                    │
 │     notes.txt  read   │ Marked inherited (1) Allow 3005 ...      │   command for these examples│
 │     link  not followed│ > Raw ACL (nfs4_getfacl form)            ├───────────────────────────┤
 │                       │                                          │ [Use This Spec]  [Back]   │
@@ -770,20 +771,22 @@ build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        u
 - **Tree (left pane).** The tree, filter box, and a "Go to path" field with Open move onto the
   screen from the section 13.3 dialog. It opens at the export root. Symlinks are listed and
   marked "link, not followed"; they cannot be selected for a read. The existing list limit and
-  its truncated hint stay. A row carries a chip only after the app has read it in this proof:
-  "read", "audited", "folder example", or "file example". An unread row has no chip; the listing
-  reads no ACL, and there is no batch read.
+  its truncated hint stay. Chosen rows carry visible-text tags: "Test folder", "Folder example",
+  and "File example". One row can carry more than one. A row without one of those tags can carry
+  "read" or "audited" after a read in this proof; "audited" wins over "read". An unread row has
+  no chip, the listing reads no ACL, and there is no batch read.
 - **Selected object (middle pane).** Kind, name, and path; a plain-language summary of who can
   do what; Owner, Group, Mode ("read from the server"), and Audit as a list; the entries in
   groups: "Own entries", "Marked inherited" (the inherited flag; NFS does not record the parent),
   and "Audit entries". The raw ACL is closed under "Raw ACL (nfs4_getfacl form)". It shows the
   most recently selected object only. The entry words come from the section 13.2 formatter.
-- **Example buttons.** "Use for Folders" and "Use for Files" sit in the middle pane header.
-  "Use for Folders" is enabled for a directory, "Use for Files" for a regular file. A set
-  example shows "✓" on its button and a chip in the tree. Selecting another object never clears
-  an example.
-- **Right pane.** Section 1, Test folder: the path, the proof state, and Change (or a path field
-  and "Set Folder" before a proof). Section 2, Examples: the "Folders copy from" and "Files copy
+- **Object actions.** "Use as test folder", "Use as folder example", and "Use as file example"
+  sit together in the middle pane after a proof. The first two need a directory; the last needs
+  a regular file. The example actions also need that object's completed read. A chosen action
+  shows "✓" and its tree row shows the matching tag. Selecting another object never clears a
+  choice.
+- **Right pane.** Section 1, Test folder: a typed-path field, "Use as test folder", and the proof
+  state. Section 2, Examples: the "Folders copy from" and "Files copy
   from" slots with the path, a short count of entries and the mode, and Clear. Section 3, Spec:
   what "Use This Spec" does, and the equivalent `build-spec` command line. The badge of each
   section shows ✓ when done and the number in orange for the next section to do.
@@ -795,9 +798,11 @@ build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        u
 - **Narrow window.** The right pane moves under the middle pane, then the middle pane under the
   tree. No horizontal scroll. Each pane has one scroll region.
 - **Keyboard.** Arrow keys move the selection in the tree. The read for the new selection
-  starts when the selection has been still for 250 ms. Enter on a folder expands it. Tab
-  reaches the tree, then the panel buttons, then the primary action. Enter stays a non-page-wide
-  key (section 10).
+  starts when the selection has been still for 250 ms. Enter on a folder expands it. The tree
+  has one row Tab stop plus the active row's expand button; then Tab reaches the middle-pane
+  actions and the primary action. Focus remains on a clicked action after a redraw, or moves to
+  another enabled control in the object pane if that action becomes disabled. Enter stays a
+  non-page-wide key (section 10).
 - **Removed from this step:** the two path fields with Browse in the main view, the one-level
   Browse dialog for the examples, and the separate phase 2 screen ("These are the permissions
   you marked").
@@ -810,9 +815,13 @@ follows the precedent of a `--compare` run, which proves once and then reads man
 
 1. On entry to Build spec, the tree lists names at once (a directory listing reads no ACL).
    The middle pane says: "Choose a test folder to show permissions."
-2. The operator chooses the test folder: "Set Test Folder" in the middle pane for the selected
-   directory, or a typed path and "Set Folder" in right-pane section 1. The export root is
-   refused, as today (`session.checkPath`).
+2. The operator chooses the test folder: select a directory on the left and press "Use as test
+   folder" in the middle pane, or type its path in right-pane section 1 and press the same words
+   there. Before proof, the middle pane shows the selected folder's name, only that one action,
+   and "The app creates 1 temporary folder here to check that it can read permissions, then
+   deletes it." The example actions do not render. Selecting a file shows "Select a folder first.
+   The test folder must be a folder, not a file." and no action. The export root is refused, as
+   today (`session.checkPath`). A row selection by itself never starts a proof or any server write.
 3. The app runs the proof in that folder: create the probe, write an audit entry, read it
    back, remove the probe. Right-pane section 1 shows "Proving safe reads…", then
    "Safe reads proven", or the section 8 example 1 sentence for the failed stage.
@@ -922,7 +931,7 @@ such, for the maintainer to check.
    the staged result.
 3. **Marks and the proof (design call).** The example buttons appear only in the middle pane
    after a read, so an object can be set as an example only after a read of it under a live
-   proof. "Set Test Folder" does not set the folder example. When a proof ends, the marks stay, and the panel cache is
+   proof. "Use as test folder" does not set the folder example. When a proof ends, the marks stay, and the panel cache is
    cleared. If "Use this spec" has no panel read to compare with, it treats each example as
    changed, so the operator sees the captured values before the second press.
 4. **Concurrency (builder call, with these rules).** Session calls already serialize on the

@@ -201,7 +201,7 @@ const asDir = renderBuild(Object.assign({}, vm, { tree: { root: '/data', path, n
   '/data': { entries: [{ name: 'a\rb\nc\td', isDir: true, path }], expanded: true, loading: false },
 } } }));
 ok('toggle data-path encodes controls', asDir.includes('data-action="tree-toggle" data-path="/data/a&#13;b&#10;c&#9;d"'));
-ok('Set Folder data-path encodes controls', asDir.includes('data-action="set-folder" data-path="/data/a&#13;b&#10;c&#9;d"'));
+ok('Build directory select data-path encodes controls', asDir.includes('data-action="tree-select" data-kind="dir" data-isdir="1" data-path="/data/a&#13;b&#10;c&#9;d"'));
 report();
 `, url)
 	runNodeDriver(t, "attribute_control_escaping.mjs", driver)
@@ -293,7 +293,7 @@ m.api.buildSpec = (req) => new Promise((resolve, reject) => {
 click('use-spec');
 has('capture disables Use This Spec', 'data-action="use-spec" disabled');
 click('clear-example', { which: 'file' });
-click('use-files');
+click('use-as-file-example');
 releaseBuild();
 await sleep(450);
 const button = findControl(main, 'use-spec');
@@ -571,4 +571,30 @@ eq('failed replacement blocks readObject client-side', reads, 0);
 			runReviewDriver(t, "replacement_proof_"+tc.name+".mjs", body)
 		})
 	}
+}
+
+// TestFrontendBuildObjectActionsKeepFocus pins the three stable middle-pane
+// action ids through the real controller's checked-state redraws.
+func TestFrontendBuildObjectActionsKeepFocus(t *testing.T) {
+	runReviewDriver(t, "build_object_actions_keep_focus.mjs", `
+await connectJourney();
+click('tree-select', { path: '/data/templates', isdir: '1' });
+findControl(main, 'use-as-test-folder').focus();
+click('use-as-test-folder');
+await waitForHtml('Safe reads proven', 'middle action proof passed');
+eq('test-folder action keeps focus after becoming checked', document.activeElement && document.activeElement.id, 'use-as-test-folder');
+
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await waitForHtml('Owner id: 1000', 'folder read for focus case');
+findControl(main, 'use-as-folder-example').focus();
+click('use-as-folder-example');
+eq('folder-example action keeps focus after becoming checked', document.activeElement && document.activeElement.id, 'use-as-folder-example');
+
+await waitForHtml('data-path="/data/templates/file.txt"', 'file listed for focus case');
+click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+await waitForHtml('Group id: 101', 'file read for focus case');
+findControl(main, 'use-as-file-example').focus();
+click('use-as-file-example');
+eq('file-example action keeps focus after becoming checked', document.activeElement && document.activeElement.id, 'use-as-file-example');
+`)
 }

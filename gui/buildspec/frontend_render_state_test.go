@@ -213,6 +213,30 @@ for (const mode of ['disabled', 'hidden', 'closed-details']) {
   restoreRenderState(state, next, doc, { screenChanged: false });
   eq(mode + ' target is rejected in favor of a visible pane control', doc.activeElement, near);
 }
+
+// Each Build action keeps focus by stable id after its checked text redraws.
+// If that action becomes disabled, focus stays inside the object pane.
+for (const id of ['use-as-test-folder', 'use-as-folder-example', 'use-as-file-example']) {
+  const oldAction = node(id, { control: true, pane: 'build-object' });
+  const oldRoots = [root([oldAction], [], []), root([], [], [])];
+  doc.roots = oldRoots;
+  doc.activeElement = oldAction;
+  const actionSnapshot = captureRenderState(oldRoots, doc);
+  const checkedAction = node(id, { control: true, pane: 'build-object', checked: true });
+  const checkedRoots = [root([checkedAction], [], []), root([], [], [])];
+  doc.roots = checkedRoots;
+  doc.activeElement = null;
+  restoreRenderState(actionSnapshot, checkedRoots, doc, { screenChanged: false });
+  eq(id + ' checked redraw preserves focus', doc.activeElement, checkedAction);
+
+  const disabledAction = node(id, { control: true, pane: 'build-object', disabled: true });
+  const paneFallback = node('object-pane-fallback', { control: true, pane: 'build-object' });
+  const disabledRoots = [root([disabledAction, paneFallback], [], []), root([], [], [])];
+  doc.roots = disabledRoots;
+  doc.activeElement = null;
+  restoreRenderState(actionSnapshot, disabledRoots, doc, { screenChanged: false });
+  eq(id + ' disabled redraw falls back within its pane', doc.activeElement, paneFallback);
+}
 {
   const oldSummary = node('logs-summary', { summary: true, tagName: 'SUMMARY', pane: 'sections' });
   const rs = [root([oldSummary], [], []), root([], [], [])];
@@ -577,8 +601,8 @@ eq('Build tree has exactly one active name button', buildNames.filter((tag) => /
 eq('Build tree removes other names from Tab order', buildNames.filter((tag) => /tabindex="-1"/.test(tag)).length, buildNames.length - 1);
 ok('Build selected row owns the zero stop', /id="row-%%2Fdata%%2Fb"[^>]*tabindex="0"/.test(buildHtml));
 eq('Build only active twist stays tabbable', (buildHtml.match(/browerow__twist"[^>]*tabindex="0"/g) || []).length, 1);
-eq('Build only active Set Folder stays tabbable', (buildHtml.match(/browerow__set-folder"[^>]*tabindex="0"/g) || []).length, 1);
-eq('Build other Set Folder buttons leave Tab order', (buildHtml.match(/browerow__set-folder"[^>]*tabindex="-1"/g) || []).length, 1);
+const rowLines = [...buildHtml.matchAll(/<div class="browerow__line">([\s\S]*?)<\/div>/g)].map((match) => match[1]);
+eq('Build rows contain only name and twist buttons', rowLines.map((line) => (line.match(/<button\b/g) || []).length), [2, 2]);
 const dialogHtml = renderTreeDialog(tree);
 const dialogNames = [...dialogHtml.matchAll(/<button\b[^>]*class="browerow__name[^>]*>/g)].map((m) => m[0]);
 eq('dialog keeps every enabled row tabbable', dialogNames.filter((tag) => !/tabindex=/.test(tag)).length, dialogNames.length);
@@ -606,7 +630,7 @@ import { renderBuild } from %q;
 function rawFor(path) {
   return renderBuild({
     tree: { root: '/data', path: '', nodes: { '/data': { entries: [], expanded: true } } },
-    browse: { selected: { path, kind: 'file' }, panel: { path, kind: 'file', dacl: [], sacl: [], owner: null } },
+    browse: { proof: { state: 'proven', dir: '/data' }, selected: { path, kind: 'file' }, panel: { path, kind: 'file', dacl: [], sacl: [], owner: null } },
   });
 }
 ok('Raw ACL disclosure is keyed by selected path', rawFor('/data/a').includes('data-keep="raw-acl:/data/a"'));

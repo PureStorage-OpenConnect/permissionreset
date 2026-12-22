@@ -899,16 +899,27 @@ func TestFrontendFlowOneScreenReads(t *testing.T) {
 await connectJourney();
 await waitForHtml('data-path="/data/templates"', 'Build tree lists immediately');
 has('no-proof middle-pane copy', 'Choose a test folder to show permissions');
-ok('both Use-for buttons start disabled', (main._html.match(/data-action="use-(?:folders|files)"[^>]*disabled/g) || []).length === 2);
+ok('no example actions render before proof', !/id="use-as-(?:folder|file)-example"/.test(main._html));
 ok('symlink row is not readable', !/<button[^>]*data-action="tree-select"[^>]*data-path="\/data\/shortcut-to-projects"/.test(main._html));
 has('symlink says not followed', 'link, not followed');
 
-// A row's Set Folder starts the proof. Wrapping the binding records attempts:
-// only the NEWEST proof may settle the state.
+// Selecting a row never proves or captures. Only the explicit middle-pane
+// action starts a proof, and only the NEWEST proof may settle the state.
+const realReadBeforeProof = m.api.readObject;
+let preProofReads = 0;
+m.api.readObject = (path) => { preProofReads++; return realReadBeforeProof(path); };
+const realBuildBeforeProof = m.api.buildSpec;
+let preProofCaptures = 0;
+m.api.buildSpec = (req) => { preProofCaptures++; return realBuildBeforeProof(req); };
 const realProve = m.api.proveReads;
 const pendingProofs = [];
 m.api.proveReads = (dir) => new Promise((resolve, reject) => { pendingProofs.push({ dir, resolve, reject }); });
-click('set-folder', { path: '/data/templates' });
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await sleep(30);
+eq('row click starts no proof', pendingProofs.length, 0);
+eq('row click starts no ACL read before proof', preProofReads, 0);
+eq('row click starts no capture', preProofCaptures, 0);
+click('use-as-test-folder');
 input('test-folder', '/data/scratch');
 click('set-test-folder');
 ok('two proof calls made', pendingProofs.length === 2 && pendingProofs[0].dir === '/data/templates' && pendingProofs[1].dir === '/data/scratch');
@@ -917,6 +928,9 @@ await waitForHtml('Safe reads proven', 'new proof passes');
 pendingProofs[0].reject(new Error('old proof failed'));
 await sleep(30);
 has('old proofFailed cannot replace new attempt', 'Safe reads proven');
+// The explicit pre-proof selection expanded its folder; collapse it so the
+// later toggle still exercises the expansion path used by this read test.
+click('tree-toggle', { path: '/data/templates' });
 
 // Fast reselect: the earlier read resolves last and must not draw.
 const realRead = m.api.readObject;
@@ -986,13 +1000,13 @@ click('set-test-folder');
 await waitForHtml('Safe reads proven', 'proof passed');
 click('tree-select', { path: '/data/templates', isdir: '1' });
 await waitForHtml('Owner id: 1000', 'folder read');
-click('use-folders');
-has('folder example chip', 'folder example');
+click('use-as-folder-example');
+has('folder example tag', 'Folder example');
 await waitForHtml('data-path="/data/templates/file.txt"', 'file listed after folder select');
 click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
 await waitForHtml('Group id: 101', 'file read');
-click('use-files');
-has('file example chip', 'file example');
+click('use-as-file-example');
+has('file example tag', 'File example');
 has('both slots filled', 'Folders copy from');
 has('file slot filled', 'Files copy from');
 
@@ -1029,11 +1043,11 @@ click('set-test-folder');
 await waitForHtml('Safe reads proven', 'proof passed');
 click('tree-select', { path: '/data/templates', isdir: '1' });
 await waitForHtml('Owner id: 1000', 'folder read');
-click('use-folders');
+click('use-as-folder-example');
 await waitForHtml('data-path="/data/templates/file.txt"', 'file listed');
 click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
 await waitForHtml('Group id: 101', 'file read');
-click('use-files');
+click('use-as-file-example');
 
 // End proof at the backend, then force a selection read. App maps the exact
 // no-proof sentence to proofEnded and drops both comparison baselines.
@@ -1047,7 +1061,7 @@ await m.api.proveReads('/data/scratch');
 const oldRead = m.api.readObject;
 m.api.readObject = () => Promise.reject(new Error('no safe-read proof for this connection: choose a test folder'));
 click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
-await waitForHtml('Choose a test folder to show permissions', 'no-proof read ends proof in UI');
+await waitForHtml('Select a folder first. The test folder must be a folder, not a file.', 'no-proof read ends proof in UI');
 m.api.readObject = oldRead;
 
 let calls = 0;
