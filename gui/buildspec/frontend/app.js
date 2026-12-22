@@ -54,7 +54,7 @@ import { scanHeadline, applyHeadline } from './verdicts.mjs';
 import { acksFor, ackKey } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
 import { cliBlock } from './cli.mjs';
-import { initialBrowse, browseReduce, changedSinceViewed, readDiffersFromView, ARROW_SETTLE_MS } from './browse.mjs';
+import { initialBrowse, browseReduce, changedSinceViewed, samePermissions, capturePermissions, ARROW_SETTLE_MS } from './browse.mjs';
 import { captureRenderState, restoreRenderState, renderScreenKey, renderViewKey } from './renderkeep.mjs';
 
 const S = {
@@ -91,6 +91,10 @@ const S = {
   tree: null,
   testFolderInput: '',
   arrowTimer: null,
+  // Only reads that can contradict an example gate downstream launches.
+  // Tokens make settlement idempotent across selection and proof changes.
+  exampleReadSeq: 0,
+  pendingExampleReads: new Set(),
   // tree is Build's permanent listing model; dialog.tree remains Scan's
   // optional full-folder browser (design 13.3).
   // Session log behind every Details block (13.3): fetched on open and on
@@ -308,6 +312,33 @@ function invalidateAcceptedSpec() {
 
 const SPEC_STALE_SENTENCE =
   'The examples changed since this spec was accepted: read them again on the Build spec screen.';
+const PERMISSION_READ_PENDING_SENTENCE = 'Wait for the permission read to finish, then try again';
+
+// isExamplePath covers current marks plus the frozen paths in staged and
+// accepted captures. Those reads can change downstream authorization.
+function isExamplePath(path) {
+  const b = S.browse;
+  for (const which of ['dir', 'file']) {
+    if (b && b.examples[which] && b.examples[which].path === path) return true;
+    if (b && b.staged && b.staged[which] === path) return true;
+    const accepted = S.build.accepted;
+    if (accepted && accepted[which] && accepted[which].path === path) return true;
+  }
+  return false;
+}
+
+function permissionReadPending() {
+  if (S.pendingExampleReads.size > 0) return true;
+  const b = S.browse;
+  return !!(S.arrowTimer && b && b.selected && isExamplePath(b.selected.path));
+}
+
+function refusePendingPermissionRead(stage) {
+  if (!permissionReadPending()) return false;
+  showError(stage, PERMISSION_READ_PENDING_SENTENCE);
+  render();
+  return true;
+}
 
 function buildVm() {
   const b = S.browse || initialBrowse();
@@ -380,7 +411,7 @@ function scanVm() {
     // spec still matches its exemplars (review round 2, item 1: a scan
     // launched on contradicted bytes could re-arm Preview apply from an old
     // spec read).
-    canRun: !!S.flow.spec && acceptedSpecIsFresh() && !S.build.busy && c.ok,
+    canRun: !!S.flow.spec && acceptedSpecIsFresh() && !S.build.busy && !permissionReadPending() && c.ok,
     specStale: !!S.flow.spec && !acceptedSpecIsFresh(),
     busy: S.build.busy,
     hasResult: !!(S.flow.scan && S.flow.scan.report),
@@ -710,6 +741,7 @@ function dispatchBrowse(event) {
 
 function endProof() {
   invalidateAcceptedSpec();
+  S.pendingExampleReads.clear();
   dispatchBrowse({ type: 'proofEnded' });
 }
 
@@ -768,20 +800,36 @@ function loadBuildTreeDir(path) {
   });
 }
 
-// readRetiresSpec answers before readDone replaces an example's comparison
-// baseline. The fresh read may contradict either the accepted capture (through
-// that baseline) or the staged capture awaiting its second click. Ignore a
-// reply that browseReduce would reject as stale; it owns no current screen.
-function readRetiresSpec(seq, result) {
+// readRetiresSpec compares every marked-path reply with the capture that owns
+// authorization, never with the last panel read. Selection and sequence affect
+// only panel placement: a reply remains authoritative for freshness while its
+// proof attempt and connection generation still match the request.
+function readRetiresSpec(attempt, generation, result) {
   const b = S.browse;
-  if (!b || seq !== b.seq || !b.selected || !result || result.path !== b.selected.path) return false;
+  if (!b || !result || b.proof.attempt !== attempt || S.sessionGen !== generation) return false;
+  const accepted = S.build.accepted;
+  if (acceptedSpecIsFresh()) {
+    for (const which of ['dir', 'file']) {
+      if (accepted[which] && accepted[which].path === result.path) {
+        return !samePermissions(accepted[which], result);
+      }
+    }
+  }
+  const staged = b.staged;
   for (const which of ['dir', 'file']) {
-    const example = b.examples[which];
-    if (!example || example.path !== result.path) continue;
-    if (readDiffersFromView(example, result)) return true;
-    const staged = b.staged;
-    if (staged && staged[which] === result.path && changedSinceViewed({ view: result }, staged, which)) {
-      return true;
+    if (staged && staged[which] === result.path) {
+      return !samePermissions(capturePermissions(staged, which), result);
+    }
+  }
+  // Starting a new capture retires the old acceptance before its replacement
+  // exists. Until BuildSpec returns a snapshot, a changed marked-path read
+  // still retires that in-flight request; its own reply cannot mint authority.
+  if (S.build.busy) {
+    for (const which of ['dir', 'file']) {
+      const example = b.examples[which];
+      if (example && example.path === result.path && example.view) {
+        return !samePermissions(example.view, result);
+      }
     }
   }
   return false;
@@ -792,15 +840,24 @@ function readSelectedObject() {
   if (!b || !b.selected || b.proof.state !== 'proven') return;
   const seq = b.seq;
   const attempt = b.proof.attempt;
+  const generation = S.sessionGen;
   const path = b.selected.path;
+  let pendingToken = 0;
+  if (isExamplePath(path)) {
+    pendingToken = ++S.exampleReadSeq;
+    S.pendingExampleReads.add(pendingToken);
+  }
+  const settlePending = () => pendingToken && S.pendingExampleReads.delete(pendingToken);
   api.readObject(path).then((result) => {
-    if (readRetiresSpec(seq, result)) {
+    const settled = settlePending();
+    if (readRetiresSpec(attempt, generation, result)) {
       exemplarEdited();
       if (S.flow.current === 'build' && S.flow.spec) showError('build', SPEC_STALE_SENTENCE);
     }
     dispatchBrowse({ type: 'readDone', seq, result });
-    if (S.flow.current === 'build') render();
+    if (S.flow.current === 'build' || settled) render();
   }).catch((e) => {
+    const settled = settlePending();
     const raw = (e && e.message) || String(e);
     if (plainError(raw).sentence === 'Choose a test folder to show permissions') {
       // The backend refusal belongs to the proof under which this read was
@@ -810,7 +867,7 @@ function readSelectedObject() {
     } else {
       dispatchBrowse({ type: 'readFailed', seq, error: raw });
     }
-    if (S.flow.current === 'build') render();
+    if (S.flow.current === 'build' || settled) render();
   });
 }
 
@@ -911,7 +968,17 @@ function acceptBuiltSpec(build) {
     specYaml: build.yaml || '',
     exemplar: { dir: build.dir || examples.dir.path, file: build.file || examples.file.path },
   });
-  S.build.accepted = { revision: S.build.revision };
+  S.build.accepted = {
+    revision: S.build.revision,
+    dir: {
+      path: build.dir || examples.dir.path,
+      ...capturePermissions(build, 'dir'),
+    },
+    file: {
+      path: build.file || examples.file.path,
+      ...capturePermissions(build, 'file'),
+    },
+  };
   S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
   S.build.busy = false;
   S.build.frozen = null;
@@ -1028,6 +1095,7 @@ async function doSaveSpec() {
 function startScanCommon(asVerify) {
   if (S.scan.running) return;
   if (S.preview.running || S.applyOp.running) return;
+  if (refusePendingPermissionRead(asVerify ? 'verify' : 'scan')) return;
   // Any launched scan replaces the "Edit folder" view with its own running
   // screen; the edit view is no longer on screen.
   S.scanEdit = false;
@@ -1126,6 +1194,7 @@ async function doCancel() {
 
 function launchPreview() {
   if (S.preview.running || S.applyOp.running || S.scan.running) return;
+  if (refusePendingPermissionRead('apply')) return;
   if (S.flow.spec && !acceptedSpecIsFresh()) {
     showError('apply', SPEC_STALE_SENTENCE);
     render();
@@ -1188,6 +1257,7 @@ function handlePreviewExpired() {
 }
 
 function doApplyNow() {
+  if (refusePendingPermissionRead('apply')) return;
   if (S.flow.spec && !acceptedSpecIsFresh()) {
     showError('apply', SPEC_STALE_SENTENCE);
     render();
@@ -1442,14 +1512,15 @@ function liveConnectGate() {
 // results, staged decision and any pending capture all die together; a reply
 // already in flight is retired by the new input revision and build sequence.
 function exemplarEdited() {
+  // Invalidate the backend handshake before flow reduction clears the local
+  // preview state. The backend revision also stops an in-flight scan or
+  // preview from publishing fresh authorization for the contradicted capture.
+  api.invalidatePreview().catch(() => {});
   S.inputRev++;
   invalidateAcceptedSpec();
   S.flow = reduce(S.flow, { type: 'specChanged' });
   dispatchBrowse({ type: 'stageDropped' });
   if (S.build.busy) discardPendingBuild();
-  if (S.flow.preview || S.preview.running) {
-    api.invalidatePreview().catch(() => {});
-  }
 }
 
 function liveScanGate() {
@@ -1629,6 +1700,7 @@ main.addEventListener('click', (ev) => {
       }
       break;
     case 'continue-scan':
+      if (refusePendingPermissionRead('build')) break;
       if (S.build.busy) break; // item 3: no downstream action mid-rebuild
       S.scanEdit = false;
       S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });

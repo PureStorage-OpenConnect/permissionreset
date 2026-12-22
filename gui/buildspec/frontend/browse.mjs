@@ -181,7 +181,10 @@ function sameOwner(a, b) {
   );
 }
 
-function samePermissions(a, b) {
+// samePermissions is the one byte-level comparison for panel reads, staged
+// captures and accepted captures. Owner ids stay strings and retain their
+// independent uid/gid states.
+export function samePermissions(a, b) {
   const left = a || {};
   const right = b || {};
   return (
@@ -192,28 +195,29 @@ function samePermissions(a, b) {
   );
 }
 
-// readDiffersFromView compares a fresh object read with the exact read that a
-// marked example currently owns. A missing old view has no bytes to contradict;
-// proof/reconnect transitions invalidate acceptance when they retire it.
-export function readDiffersFromView(example, result) {
-  return !!(example && example.view && result && !samePermissions(example.view, result));
+// capturePermissions maps CaptureResult's dir/file-prefixed JSON into the same
+// shape as ReadObject. Clone arrays and owner so an accepted snapshot cannot
+// move if a caller later reuses its capture result.
+export function capturePermissions(build, which) {
+  if (!build || (which !== 'dir' && which !== 'file')) return null;
+  const copy = (value) => Array.isArray(value) ? value.slice() : value;
+  const owner = build[which + 'Owner'];
+  return {
+    dacl: copy(build[which === 'dir' ? 'dirAces' : 'fileAces']),
+    sacl: copy(build[which + 'Sacl']),
+    mode: build[which + 'Mode'],
+    owner: owner && typeof owner === 'object' ? { ...owner } : owner,
+  };
 }
 
 // changedSinceViewed compares the panel read used to mark an example with the
 // fresh BuildSpec result. CaptureResult's JSON calls the DACL fields dirAces /
 // fileAces (not dirDacl / fileDacl); SACL, mode and owner use the dir/file
-// prefix directly. Owner ids stay strings and are compared without numeric
-// coercion, alongside their independent uid/gid states.
+// prefix directly.
 export function changedSinceViewed(example, built, which) {
   if (!example || !example.view || !built) return true;
   if (which !== 'dir' && which !== 'file') return true;
-  const acesField = which === 'dir' ? 'dirAces' : 'fileAces';
-  return !samePermissions(example.view, {
-    dacl: built[acesField],
-    sacl: built[which + 'Sacl'],
-    mode: built[which + 'Mode'],
-    owner: built[which + 'Owner'],
-  });
+  return !samePermissions(example.view, capturePermissions(built, which));
 }
 
 // treeChip reports at most one chip per row. An example mark wins even after a
