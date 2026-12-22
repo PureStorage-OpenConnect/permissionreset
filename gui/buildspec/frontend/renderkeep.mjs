@@ -4,13 +4,15 @@
 
 // View position and focus destination are different clocks. Dialog changes
 // alter focus destination without invalidating the underlying view's scroll.
-export function renderViewKey(state) {
+export function renderViewKey(state, applyPhase) {
   const s = state || {};
+  const current = s.flow && s.flow.current;
   return JSON.stringify([
     s.fatal ? 'fatal' : '',
-    s.flow && s.flow.current,
+    current,
     !!s.scanEdit,
     s.applySub || '',
+    current === 'apply' ? applyPhase || '' : '',
     s.err ? 'error' : '',
   ]);
 }

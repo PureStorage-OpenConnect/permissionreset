@@ -548,7 +548,7 @@ function connectVm() {
 
 function render() {
   const key = renderScreenKey(S);
-  const viewKey = renderViewKey(S);
+  const viewKey = renderViewKey(S, S.flow.current === 'apply' ? applyPhase() : '');
   const screenChanged = lastRenderKey !== key;
   const viewChanged = lastViewKey !== viewKey;
   const state = captureRenderState([main, dialogHost], document);
@@ -1578,7 +1578,22 @@ function excludesViewSignature(flow) {
   ]);
 }
 
+function updateScanCliText() {
+  if (S.flow.current !== 'scan') return;
+  const cli = cliBlock('scan', cliVm());
+  const lines = main.querySelectorAll('[data-cli-shell]') || [];
+  for (const line of lines) {
+    const shell = typeof line.getAttribute === 'function' ? line.getAttribute('data-cli-shell') : '';
+    if ((shell === 'posix' || shell === 'powershell') && line.textContent !== cli[shell]) {
+      line.textContent = cli[shell];
+    }
+  }
+}
+
 function updateExcludesView(before) {
+  // Extra excludes changes the visible command even when the logical view
+  // stays mounted. Update only the two CLI text nodes, never the textarea.
+  updateScanCliText();
   if (excludesViewSignature(S.flow) !== before) S.excludesRenderPending = true;
   if (!S.excludesRenderPending || S.excludesComposing) return;
   S.excludesRenderPending = false;

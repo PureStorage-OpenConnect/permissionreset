@@ -122,8 +122,9 @@ function warningsList(report, errorText) {
 function details(inner, label, keepKey) {
   if (!inner) return '';
   const lab = label || 'Details';
+  const key = keepKey || lab;
   return (
-    '<details class="details" data-keep="' + esc(keepKey || lab) + '"><summary class="details__summary">' + esc(lab) + '</summary>' +
+    '<details class="details" data-keep="' + esc(key) + '"><summary class="details__summary" id="details-' + esc(encodeURIComponent(key)) + '">' + esc(lab) + '</summary>' +
     '<div class="details__body">' + inner + '</div></details>'
   );
 }
@@ -137,10 +138,10 @@ function cliBlock(cli) {
   if (!cli.posix && !cli.command) return '';
   const lines = cli.posix
     ? '<p class="cli__label">CLI equivalent — POSIX sh</p>' +
-      '<pre class="cli__line">' + esc(cli.posix) + '</pre>' +
+      '<pre class="cli__line" data-cli-shell="posix">' + esc(cli.posix) + '</pre>' +
       '<p class="cli__label">CLI equivalent — PowerShell</p>' +
-      '<pre class="cli__line">' + esc(cli.powershell || '') + '</pre>'
-    : '<p class="cli__label">CLI equivalent</p>' + '<pre class="cli__line">' + esc(cli.command) + '</pre>';
+      '<pre class="cli__line" data-cli-shell="powershell">' + esc(cli.powershell || '') + '</pre>'
+    : '<p class="cli__label">CLI equivalent</p>' + '<pre class="cli__line" data-cli-shell="command">' + esc(cli.command) + '</pre>';
   return (
     '<div class="cli">' +
     lines +
@@ -173,7 +174,7 @@ export function logsBlock(logs) {
     '<details class="logs" data-logs' + (L.open ? ' open' : '') + '>' +
     '<summary class="details__summary" id="logs-summary">Logs</summary>' +
     '<div class="logs__body">' + body +
-    '<button type="button" class="btn btn--sm" data-action="logs-refresh"' + (L.loading ? ' disabled' : '') + '>' +
+    '<button type="button" class="btn btn--sm" id="logs-refresh" data-action="logs-refresh"' + (L.loading ? ' disabled' : '') + '>' +
     icon('i-refresh') + ' Refresh</button>' +
     '</div></details>'
   );
@@ -230,15 +231,29 @@ function actionRow(items) {
   return html ? '<div class="actions">' + html + '</div>' : '';
 }
 
+function actionFocusId(action, attrs) {
+  if (attrs.includes('id="')) return '';
+  let suffix = '';
+  for (const name of ['step', 'which', 'path']) {
+    const match = new RegExp('\\sdata-' + name + '="([^"]*)"').exec(attrs);
+    if (match) suffix += '-' + name + '-' + encodeURIComponent(match[1]);
+  }
+  return ' id="action-' + esc(action + suffix) + '"';
+}
+
 function primary(label, action, disabled, attrs) {
+  const extra = attrs || '';
+  const focusId = actionFocusId(action, extra);
   return (
-    '<button type="button" class="btn btn--primary" data-action="' + esc(action) + '"' +
-    (disabled ? ' disabled' : '') + (attrs || '') + '>' + esc(label) + '</button>'
+    '<button type="button" class="btn btn--primary"' + focusId + ' data-action="' + esc(action) + '"' +
+    (disabled ? ' disabled' : '') + extra + '>' + esc(label) + '</button>'
   );
 }
 
 function ghost(label, action, attrs) {
-  return '<button type="button" class="btn btn--ghost" data-action="' + esc(action) + '"' + (attrs || '') + '>' + esc(label) + '</button>';
+  const extra = attrs || '';
+  const focusId = actionFocusId(action, extra);
+  return '<button type="button" class="btn btn--ghost"' + focusId + ' data-action="' + esc(action) + '"' + extra + '>' + esc(label) + '</button>';
 }
 
 function backBtn(to) {
@@ -444,8 +459,8 @@ function buildObjectHtml(browse) {
   const fileMarked = !!(b.examples && b.examples.file && b.selected && b.examples.file.path === b.selected.path);
   const buttons =
     '<div class="object-panel__actions">' +
-    '<button type="button" class="btn btn--sm" data-action="use-folders"' + (isDir ? '' : ' disabled') + '>' + (dirMarked ? '✓ ' : '') + 'Use for Folders</button>' +
-    '<button type="button" class="btn btn--sm" data-action="use-files"' + (isFile ? '' : ' disabled') + '>' + (fileMarked ? '✓ ' : '') + 'Use for Files</button>' +
+    '<button type="button" class="btn btn--sm" id="use-folders" data-action="use-folders"' + (isDir ? '' : ' disabled') + '>' + (dirMarked ? '✓ ' : '') + 'Use for Folders</button>' +
+    '<button type="button" class="btn btn--sm" id="use-files" data-action="use-files"' + (isFile ? '' : ' disabled') + '>' + (fileMarked ? '✓ ' : '') + 'Use for Files</button>' +
     '</div>';
   let body;
   if (!panel) {
@@ -475,7 +490,7 @@ function buildObjectHtml(browse) {
       buildAceGroup('Own entries', groups.own, objectWord) +
       buildAceGroup('Marked inherited', groups.inherited, objectWord) + auditGroup +
       '<p class="aclpanel__note">' + esc(SMB_STATE_NOTE) + '</p>' +
-      '<details class="object-panel__raw" data-keep="raw-acl:' + escAttr(panel.path || '') + '"><summary>Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
+      '<details class="object-panel__raw" data-keep="raw-acl:' + escAttr(panel.path || '') + '"><summary id="raw-acl-' + esc(encodeURIComponent(panel.path || '')) + '">Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
   }
   return '<div class="object-panel"><div class="pane__scroll" data-scroll="build-object-panel" data-focus-pane="build-object">' + buttons + body + '</div></div>';
 }
@@ -539,7 +554,7 @@ function buildExampleSlot(which, example, build) {
       (example.view ? '<p class="field__hint">' + esc(count + ' entries' + (mt ? '; mode ' + mt : '')) + '</p>' : '<p class="field__hint">Changed view needed.</p>');
   }
   return '<div class="example-slot"><span class="field__label">' + esc(label) + (changed ? ' <span class="badge">changed</span>' : '') + '</span>' + detail +
-    '<button type="button" class="btn btn--sm" data-action="clear-example" data-which="' + esc(which) + '"' + (example ? '' : ' disabled') + '>Clear</button></div>';
+    '<button type="button" class="btn btn--sm" id="clear-example-' + esc(which) + '" data-action="clear-example" data-which="' + esc(which) + '"' + (example ? '' : ' disabled') + '>Clear</button></div>';
 }
 
 function buildTreeHtml(tree, browse) {
@@ -558,7 +573,7 @@ function buildTreeHtml(tree, browse) {
     '<h2>Tree</h2>' +
     '<label class="field__label" for="build-tree-path">Go to path</label>' +
     '<div class="field__with-btn"><input class="field__input" id="build-tree-path" data-field="build-tree-path" type="text" value="' + esc(t.goToPath || root) + '" />' +
-    '<button type="button" class="btn btn--sm" data-action="tree-open">Open</button></div>' +
+    '<button type="button" class="btn btn--sm" id="tree-open" data-action="tree-open">Open</button></div>' +
     '<label class="field__label" for="build-tree-filter">Filter names</label>' +
     '<input class="field__input" id="build-tree-filter" data-field="build-tree-filter" type="text" value="' + esc(t.filter || '') + '" />' +
     '<nav class="crumbs" aria-label="Path">' + treeCrumbs(t) + '</nav>' + listing + '</div></div>';
@@ -584,7 +599,7 @@ export function renderBuild(vm) {
       '<p class="verdict__head">' + icon('i-alert') + '<span class="verdict__tone">Attention</span></p>' +
       '<h2 class="verdict__title">' + esc(refusal.sentence) + '</h2>' +
       '<p class="verdict__line" aria-live="polite">' + esc(refusal.action) + '</p>' +
-      '<button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button></div>'
+      '<button type="button" class="btn btn--sm" id="save-spec-refusal" data-action="save-spec">Save spec for CLI</button></div>'
     : '';
   const proofText = proof.state === 'proving'
     ? 'Proving safe reads…'
@@ -596,15 +611,15 @@ export function renderBuild(vm) {
   const rightDetails =
     '<div class="check"><input type="checkbox" id="f-dacl" disabled /><label for="f-dacl">Also write the DACL</label></div>' +
     '<p class="field__hint">Audit entries are not supported in this version, so this switch is off.</p>' +
-    (build && build.yaml ? '<pre class="spec__pre">' + esc(build.yaml) + '</pre><button type="button" class="btn btn--sm" data-action="save-spec">Save spec for CLI</button>' : '') +
-    (!build && v.specText ? '<pre class="spec__pre">' + esc(v.specText) + '</pre><button type="button" class="btn btn--sm" data-action="save-spec">Save spec</button>' : '') +
+    (build && build.yaml ? '<pre class="spec__pre">' + esc(build.yaml) + '</pre><button type="button" class="btn btn--sm" id="save-spec-details" data-action="save-spec">Save spec for CLI</button>' : '') +
+    (!build && v.specText ? '<pre class="spec__pre">' + esc(v.specText) + '</pre><button type="button" class="btn btn--sm" id="save-spec-details" data-action="save-spec">Save spec</button>' : '') +
     (v.cli ? cliBlock(v.cli) : '') + logsBlock(v.logs);
   const right =
     '<div class="build-sections"><div class="pane__scroll" data-scroll="build-sections" data-focus-pane="build-sections">' +
     '<section class="build-section"><h2>' + buildSectionBadge(1, proof.state === 'proven', nextSection === 1) + ' Test folder</h2>' +
     '<label class="field__label" for="test-folder">Test folder</label>' +
     '<div class="field__with-btn"><input class="field__input" id="test-folder" data-field="test-folder" type="text" value="' + esc(v.testFolderInput || b.lastDir || '') + '" />' +
-    '<button type="button" class="btn btn--sm" data-action="set-test-folder">Set Test Folder</button></div>' +
+    '<button type="button" class="btn btn--sm" id="set-test-folder" data-action="set-test-folder">Set Test Folder</button></div>' +
     '<code>' + esc(proof.dir || b.lastDir || '') + '</code><p class="field__hint">' + esc(proofText) + '</p>' +
     (proof.state === 'failed' && proof.error ? '<pre class="pre--raw">' + esc(proof.error) + '</pre>' : '') + '</section>' +
     '<section class="build-section"><h2>' + buildSectionBadge(2, marked, nextSection === 2) + ' Examples</h2>' +
@@ -615,9 +630,9 @@ export function renderBuild(vm) {
     details(rightDetails, 'Details — DACL switch, spec text, CLI equivalent, logs') + '</section></div></div>';
   const status = marked ? 'Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.' : 'Needs a folder example and a file example.';
   const footer =
-    '<footer class="build-footer"><div><button type="button" class="btn btn--primary" data-action="use-spec"' +
+    '<footer class="build-footer"><div><button type="button" class="btn btn--primary" id="use-spec" data-action="use-spec"' +
     (!marked || busy || (build && build.error) ? ' disabled' : '') + '>Use This Spec</button>' +
-    (v.specReady ? ' <button type="button" class="btn btn--sm" data-action="continue-scan">Continue to Scan</button>' : '') +
+    (v.specReady ? ' <button type="button" class="btn btn--sm" id="continue-scan" data-action="continue-scan">Continue to Scan</button>' : '') +
     backBtn('connect') + '</div><p>' + esc(status) + '</p>' +
     (marked ? '<p>Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' : '') + '</footer>';
   return screen(
@@ -860,7 +875,7 @@ export function renderApply(vm) {
         : '') +
       reasons +
       actionRow([
-        '<button type="button" class="btn btn--primary" data-action="apply-now"' + (cs.canApply ? '' : ' disabled') + '>Apply to this folder</button>',
+        '<button type="button" class="btn btn--primary" id="apply-now" data-action="apply-now"' + (cs.canApply ? '' : ' disabled') + '>Apply to this folder</button>',
         backBtn('scan'),
       ])
     );
@@ -997,7 +1012,7 @@ export function renderError(vm) {
     (v.stage ? '<p class="badge badge--stage">Stage: ' + esc(v.stage) + '</p>' : '') +
     details(
       '<pre class="pre--raw">' + esc(err.details || '(no further text)') + '</pre>' +
-      '<button type="button" class="btn btn--sm" data-action="open-runbook">Open runbook</button>' +
+      '<button type="button" class="btn btn--sm" id="open-runbook" data-action="open-runbook">Open runbook</button>' +
       logsBlock(v.logs),
       'Details — full technical message, runbook, logs'
     ) +
@@ -1046,7 +1061,7 @@ export function renderBrowseDialog(vm) {
       const act = kind === 'dir' ? 'browse-enter' : 'browse-pick';
       return (
         '<li class="browerow">' +
-        '<button type="button" class="browerow__name' + (selectable ? '' : ' is-disabled') + '" data-action="' + esc(act) + '" data-path="' + escAttr(e.path) + '"' +
+        '<button type="button" id="browse-row-' + esc(treeKey(e.path)) + '" class="browerow__name' + (selectable ? '' : ' is-disabled') + '" data-action="' + esc(act) + '" data-path="' + escAttr(e.path) + '"' +
         (selectable ? '' : ' disabled') + '>' +
         icon(kind === 'dir' ? 'i-folder' : 'i-file') + ' ' + esc(e.name) +
         (e.isSymlink ? ' <span class="browerow__tag">symlink</span>' : '') +
@@ -1070,9 +1085,9 @@ export function renderBrowseDialog(vm) {
     '<p class="dialog__path"><code>' + esc(v.path || '') + '</code></p>' +
     body +
     actionRow([
-      primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close', canChoose ? chooseOff : false),
-      v.path && v.path !== '/' ? ghost('Up', 'browse-up', chooseOff ? ' disabled' : '') : '',
-      ghost('Cancel', 'browse-close'),
+      primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close', canChoose ? chooseOff : false, canChoose ? ' id="browse-choose"' : ' id="browse-close-primary"'),
+      v.path && v.path !== '/' ? ghost('Up', 'browse-up', (chooseOff ? ' disabled' : '') + ' id="browse-up"') : '',
+      ghost('Cancel', 'browse-close', ' id="browse-cancel"'),
     ])
   );
 }
@@ -1213,7 +1228,7 @@ function treeRows(v, path, browse, activePath) {
           (readTree ? ' tabindex="' + rowTab + '"' : '') +
           (selectable ? '' : ' disabled') + '>' + rowText + '</button>';
       const setFolder = readTree && kind === 'dir'
-        ? '<button type="button" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + escAttr(e.path) + '" tabindex="' + rowTab + '">Set Folder</button>'
+        ? '<button type="button" id="set-folder-' + esc(treeKey(e.path)) + '" class="btn btn--sm browerow__set-folder" data-action="set-folder" data-path="' + escAttr(e.path) + '" tabindex="' + rowTab + '">Set Folder</button>'
         : '';
       const kids = expanded
         ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) +
@@ -1256,8 +1271,8 @@ export function renderTreeDialog(vm) {
   return dialogShell('browse-title', v.title || 'Browse the full tree',
     filterBox + crumbLine + pathLine + tree +
     actionRow([
-      primary(fileKind ? 'Choose this file' : 'Choose this folder', 'browse-choose', !havePick || chooseOff),
-      ghost('Cancel', 'browse-close'),
+      primary(fileKind ? 'Choose this file' : 'Choose this folder', 'browse-choose', !havePick || chooseOff, ' id="browse-choose"'),
+      ghost('Cancel', 'browse-close', ' id="browse-cancel"'),
     ])
   );
 }

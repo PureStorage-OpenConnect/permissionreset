@@ -221,7 +221,7 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   contains('file owner stated as a name', out, 'Owner: a name, not a numeric id');
   contains('file group numeric beside name owner', out, 'Group id: 101');
   notContains('the -1 sentinel never shows as an id', out, 'id: -1');
-  contains('one primary', out, 'btn--primary" data-action="use-spec"');
+  contains('one primary', out, 'btn--primary" id="use-spec" data-action="use-spec"');
   eq('one primary on object view', primaries(out), 1);
   contains('raw ACE lines present under closed Details', dirOut, 'A:fd:OWNER@:rwaDxtTcCoy');
 

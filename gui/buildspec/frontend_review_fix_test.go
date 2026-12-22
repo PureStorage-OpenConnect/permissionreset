@@ -165,7 +165,7 @@ const browse = reviewBrowse(dir, file);
 browse.selected = { path: file.path, kind: 'file' };
 browse.panel = file;
 const html = renderBuild(reviewVm(browse));
-const raw = /<details class="object-panel__raw"[^>]*><summary>Raw ACL \(nfs4_getfacl form\)<\/summary><pre class="pre--raw">([\s\S]*?)<\/pre><\/details>/.exec(html);
+const raw = /<details class="object-panel__raw"[^>]*><summary[^>]*>Raw ACL \(nfs4_getfacl form\)<\/summary><pre class="pre--raw">([\s\S]*?)<\/pre><\/details>/.exec(html);
 eq('raw view found', !!raw, true);
 eq('raw view keeps server DACL order', raw && raw[1], 'D:I:EVERYONE@:r\nA::OWNER@:rwaTcCoy');
 const ownAt = html.indexOf('<section class="acl-group"><h3>Own entries (1)</h3>');

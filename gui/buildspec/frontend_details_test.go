@@ -150,7 +150,7 @@ function primaries(html) { return (String(html).match(/btn--primary/g) || []).le
 	contains('tree: filter box present', out, 'id="tree-filter"');
 	contains('tree: filter box wired as a dialog field', out, 'data-field="tree-filter"');
 	contains('tree: Choose names the folder', out, '>Choose this folder');
-	contains('tree: Cancel exits', out, 'data-action="browse-close">Cancel');
+	contains('tree: Cancel exits', out, 'data-action="browse-close" id="browse-cancel">Cancel');
 	contains('tree: modal + labelled like the one-level dialog', out, 'aria-modal="true"');
 	contains('tree: truncated listing says so', out, 'Listing truncated here');
 	ok('tree: one primary only', primaries(out) === 1);
