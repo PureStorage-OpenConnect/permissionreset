@@ -84,6 +84,8 @@ const S = {
   acksStored: null,
   applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
   err: null, // {error, stage, action:{id,label}}
+  // inlineNote reports a refused launch without replacing the current screen.
+  inlineNote: '',
   banner: '',
   closeBlocked: '',
   dialog: null, // Scan's folder Browse dialog: {field, kind, path, entries, ...}
@@ -105,9 +107,6 @@ const S = {
   finished: false,
   announce: '',
   focusId: null,
-  // focusCaret: the field whose caret render() restores after a read-
-  // discarding keystroke (see the render focus block).
-  focusCaret: null,
   // Selection actions request one nearest-block reveal after their redraw.
   revealSelected: false,
   excludesComposing: false,
@@ -333,9 +332,9 @@ function permissionReadPending() {
   return !!(S.arrowTimer && b && b.selected && isExamplePath(b.selected.path));
 }
 
-function refusePendingPermissionRead(stage) {
+function refusePendingPermissionRead() {
   if (!permissionReadPending()) return false;
-  showError(stage, PERMISSION_READ_PENDING_SENTENCE);
+  S.inlineNote = PERMISSION_READ_PENDING_SENTENCE;
   render();
   return true;
 }
@@ -553,10 +552,8 @@ function render() {
   const viewChanged = lastViewKey !== viewKey;
   const state = captureRenderState([main, dialogHost], document);
   const requestedFocus = S.focusId;
-  const requestedCaret = S.focusCaret;
   const revealSelected = !!S.revealSelected;
   S.focusId = null;
-  S.focusCaret = null;
   S.revealSelected = false;
   lastRenderKey = key;
   lastViewKey = viewKey;
@@ -568,13 +565,14 @@ function render() {
     if (live) live.textContent = scr.announce;
     dialogHost.innerHTML = '';
     restoreRenderState(state, [main, dialogHost], document, {
-      screenChanged, viewChanged, focusId: requestedFocus, focusCaretId: requestedCaret, revealSelected,
+      screenChanged, viewChanged, focusId: requestedFocus, revealSelected,
     });
     return;
   }
   const notices = [];
   if (S.banner) notices.push({ text: S.banner, kind: 'warn' });
   if (S.closeBlocked) notices.push({ text: S.closeBlocked, kind: 'bad' });
+  if (S.inlineNote) notices.push({ text: S.inlineNote, kind: 'info', inlineNote: 'permission-read' });
 
   main.className = S.flow.current === 'build' ? 'shell__main shell__main--build' : 'shell__main';
   main.innerHTML = screens.renderStepBar(S.flow, { connecting: S.busyPhase === 'connecting' }) + screens.renderNotice({ items: notices }) + scr.html;
@@ -601,7 +599,7 @@ function render() {
   }
 
   restoreRenderState(state, [main, dialogHost], document, {
-    screenChanged, viewChanged, focusId: requestedFocus, focusCaretId: requestedCaret, revealSelected,
+    screenChanged, viewChanged, focusId: requestedFocus, revealSelected,
   });
 }
 
@@ -742,6 +740,7 @@ function dispatchBrowse(event) {
 function endProof() {
   invalidateAcceptedSpec();
   S.pendingExampleReads.clear();
+  S.inlineNote = '';
   dispatchBrowse({ type: 'proofEnded' });
 }
 
@@ -847,7 +846,11 @@ function readSelectedObject() {
     pendingToken = ++S.exampleReadSeq;
     S.pendingExampleReads.add(pendingToken);
   }
-  const settlePending = () => pendingToken && S.pendingExampleReads.delete(pendingToken);
+  const settlePending = () => {
+    const settled = pendingToken && S.pendingExampleReads.delete(pendingToken);
+    if (settled && !permissionReadPending()) S.inlineNote = '';
+    return settled;
+  };
   api.readObject(path).then((result) => {
     const settled = settlePending();
     if (readRetiresSpec(attempt, generation, result)) {
@@ -963,6 +966,7 @@ function markExample(which) {
 function acceptBuiltSpec(build) {
   const examples = S.browse.examples;
   S.scanEdit = false;
+  S.inlineNote = '';
   S.flow = reduce(S.flow, {
     type: 'specBuilt',
     specYaml: build.yaml || '',
@@ -1095,7 +1099,7 @@ async function doSaveSpec() {
 function startScanCommon(asVerify) {
   if (S.scan.running) return;
   if (S.preview.running || S.applyOp.running) return;
-  if (refusePendingPermissionRead(asVerify ? 'verify' : 'scan')) return;
+  if (refusePendingPermissionRead()) return;
   // Any launched scan replaces the "Edit folder" view with its own running
   // screen; the edit view is no longer on screen.
   S.scanEdit = false;
@@ -1194,7 +1198,7 @@ async function doCancel() {
 
 function launchPreview() {
   if (S.preview.running || S.applyOp.running || S.scan.running) return;
-  if (refusePendingPermissionRead('apply')) return;
+  if (refusePendingPermissionRead()) return;
   if (S.flow.spec && !acceptedSpecIsFresh()) {
     showError('apply', SPEC_STALE_SENTENCE);
     render();
@@ -1257,7 +1261,7 @@ function handlePreviewExpired() {
 }
 
 function doApplyNow() {
-  if (refusePendingPermissionRead('apply')) return;
+  if (refusePendingPermissionRead()) return;
   if (S.flow.spec && !acceptedSpecIsFresh()) {
     showError('apply', SPEC_STALE_SENTENCE);
     render();
@@ -1312,6 +1316,7 @@ function doApplyNow() {
 
 function enterApplyFresh() {
   S.scanEdit = false;
+  S.inlineNote = '';
   S.flow = reduce(S.flow, { type: 'enter', step: 'apply' });
   S.applySub = 'summary';
   if (canPreview(S.flow)) launchPreview();
@@ -1321,6 +1326,7 @@ function enterApplyFresh() {
 
 function doBack(to) {
   S.scanEdit = false;
+  S.inlineNote = '';
   // Back mid-read discards the pending read (stale-capture review): the
   // operator has left the screen that result belongs to, so its reply must
   // not land a result "Use this spec" could take on the way back.
@@ -1620,7 +1626,6 @@ main.addEventListener('input', (ev) => {
         ? S.browse.selected.path
         : parentPath(S.tree.path || S.tree.root);
       S.focusId = t.id;
-      S.focusCaret = t.id;
     }
     render();
     return;
@@ -1715,7 +1720,8 @@ main.addEventListener('click', (ev) => {
       }
       break;
     case 'continue-scan':
-      if (refusePendingPermissionRead('build')) break;
+      S.inlineNote = '';
+      if (refusePendingPermissionRead()) break;
       if (S.build.busy) break; // item 3: no downstream action mid-rebuild
       S.scanEdit = false;
       S.flow = reduce(S.flow, { type: 'enter', step: 'scan' });
@@ -1723,6 +1729,7 @@ main.addEventListener('click', (ev) => {
       render();
       break;
     case 'edit-folder':
+      S.inlineNote = '';
       // Review item 5: show the pre-scan folder inputs WITHOUT launching a
       // scan. The finished result stays in the flow untouched — editing the
       // folder from here invalidates downstream as usual (folderInputChanged),
@@ -1738,6 +1745,7 @@ main.addEventListener('click', (ev) => {
     case 'preview': launchPreview(); break;
     case 'preview-again': enterApplyFresh(); break;
     case 'to-step':
+      S.inlineNote = '';
       if (S.build.busy && (step === 'scan' || step === 'verify' || step === 'apply')) break; // item 3
       S.scanEdit = false;
       if (step === 'apply') enterApplyFresh();
@@ -1746,6 +1754,7 @@ main.addEventListener('click', (ev) => {
       else if (step === 'verify') { S.flow = reduce(S.flow, { type: 'enter', step: 'verify' }); render(); }
       break;
     case 'enter-confirm':
+      S.inlineNote = '';
       // Item 9: entering Confirm re-reads the deadline at the transition —
       // an id that aged out between screens never shows its confirm form.
       if (previewExpired()) { handlePreviewExpired(); break; }
@@ -2042,7 +2051,6 @@ dialogHost.addEventListener('input', (ev) => {
   if (!S.dialog || !S.dialog.tree) return;
   S.dialog.filter = String(t.value || '');
   S.focusId = 'tree-filter';
-  S.focusCaret = 'tree-filter';
   render();
 });
 

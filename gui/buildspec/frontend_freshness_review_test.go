@@ -161,11 +161,10 @@ eq('contradiction invalidates the backend handshake', backendInvalidations, 1);
 `)
 }
 
-// TestPendingExampleReadBlocksEveryLaunch holds a marked read while trying
-// Continue, Scan, Verify, Preview and Apply. The Scan view model must disable
-// its button until the same read settles.
-func TestPendingExampleReadBlocksEveryLaunch(t *testing.T) {
-	runReviewDriver(t, "pending_example_read_blocks_launches.mjs", freshnessFixtures+`
+// TestPendingContinueStaysOnBuild pins the inline-refusal boundary before the
+// all-launch journey below: a pending read must not replace Build with S.err.
+func TestPendingContinueStaysOnBuild(t *testing.T) {
+	runReviewDriver(t, "pending_continue_inline.mjs", freshnessFixtures+`
 await connectJourney();
 await markExamplesJourney();
 click('use-spec');
@@ -175,31 +174,122 @@ await waitForHtml('Continue to Scan', 'accepted spec offers Continue');
 let resolveRead;
 m.api.readObject = () => new Promise((resolve) => { resolveRead = resolve; });
 click('tree-select', { path: fileA.path, isdir: '0' });
-const calls = [];
-m.api.startScan = (req) => { calls.push('scan'); return Promise.resolve({ id: 1 }); };
-m.api.previewApply = (req) => { calls.push('preview'); return Promise.resolve({ id: 2 }); };
-m.api.startApply = (req) => { calls.push('apply'); return Promise.resolve({ id: 3 }); };
-input('f-folder', '/data/projects');
 click('continue-scan');
-has('pending read blocks Continue', 'Wait for the permission read to finish, then try again');
-delegated('preview');
-has('pending read blocks Preview', 'Wait for the permission read to finish, then try again');
-delegated('apply-now');
-has('pending read blocks Apply', 'Wait for the permission read to finish, then try again');
-delegated('start-verify');
-has('pending read blocks Verify', 'Wait for the permission read to finish, then try again');
-delegated('to-step', { step: 'scan' });
-has('pending read blocks Scan', 'Wait for the permission read to finish, then try again');
-eq('no pending-read launch reaches the backend', calls, []);
-click('dismiss-error');
-const waitingButton = findControl(main, 'start-scan');
-ok('pending read disables the Scan button', waitingButton && waitingButton.disabled);
+lacks('pending Continue does not show the full error screen', 'Something went wrong');
+has('pending Continue stays on Build', 'Build the spec');
+ok('pending Continue is a polite inline status', /<div class="notice notice--info" data-inline-note="permission-read" role="status" aria-live="polite">Wait for the permission read to finish, then try again<\/div>/.test(main._html));
+ok('Build remains usable', !!findControl(main, 'continue-scan'));
 resolveRead(fileA);
 await sleep(50);
+lacks('settling the read clears the inline status', 'Wait for the permission read to finish, then try again');
+`)
+}
+
+// TestPendingExampleReadBlocksEveryLaunch holds a marked read while trying
+// Continue, Scan, Verify, Preview and Apply. Every refusal stays inline on the
+// launching screen, no backend call escapes, and settlement clears the note.
+func TestPendingExampleReadBlocksEveryLaunch(t *testing.T) {
+	runReviewDriver(t, "pending_example_read_blocks_launches.mjs", freshnessFixtures+`
+await connectJourney();
+await markExamplesJourney();
+click('use-spec');
+await waitForHtml('Folder to repair', 'original capture accepted');
+const waitSentence = 'Wait for the permission read to finish, then try again';
+const readReplies = [];
+m.api.readObject = () => new Promise((resolve) => { readReplies.push(resolve); });
+const calls = [];
+const realStartScan = m.api.startScan;
+const realPreview = m.api.previewApply;
+const realStartApply = m.api.startApply;
+m.api.startScan = (req) => { calls.push('scan'); return realStartScan(req); };
+m.api.previewApply = (req) => { calls.push('preview'); return realPreview(req); };
+m.api.startApply = (req) => { calls.push('apply'); return realStartApply(req); };
+function beginPendingRead() {
+  delegated('tree-select', { path: fileA.path, kind: 'file', isdir: '0' });
+  eq('selection starts one marked permission read', readReplies.length, 1);
+}
+async function settlePendingRead(label) {
+  readReplies.shift()(fileA);
+  await sleep(50);
+  lacks(label + ': settlement clears the inline note', waitSentence);
+  lacks(label + ': settlement does not expose an error screen', 'Something went wrong');
+  eq(label + ': all replies consumed', readReplies.length, 0);
+}
+function assertInline(label, screenText) {
+  has(label + ': wait sentence is visible', waitSentence);
+  has(label + ': launching screen remains rendered', screenText);
+  lacks(label + ': no generic error screen', 'Something went wrong');
+  lacks(label + ': no error-screen dismissal control', 'data-action="dismiss-error"');
+  ok(label + ': polite live status', /<div class="notice notice--info" data-inline-note="permission-read" role="status" aria-live="polite">/.test(main._html));
+}
+
+click('back', { step: 'build' });
+await waitForHtml('Continue to Scan', 'accepted spec offers Continue');
+beginPendingRead();
+click('continue-scan');
+assertInline('Continue', 'Build the spec');
+ok('Continue leaves Build usable', !!findControl(main, 'continue-scan'));
+eq('Continue makes no backend launch', calls, []);
+await settlePendingRead('Continue');
+
+input('f-folder', '/data/projects');
+beginPendingRead();
+delegated('to-step', { step: 'scan' });
+assertInline('Scan', 'Folder to repair');
+const waitingButton = findControl(main, 'start-scan');
+ok('pending read disables the Scan button', waitingButton && waitingButton.disabled);
+eq('Scan makes no backend launch', calls, []);
+await settlePendingRead('Scan');
 const readyButton = findControl(main, 'start-scan');
 ok('settled read enables the Scan button', readyButton && !readyButton.disabled);
+const scanDone = new Promise((resolve) => m.onScanDone(resolve));
 click('start-scan');
+await scanDone;
+await waitForHtml('Some objects differ', 'Scan result ready');
 eq('settled read permits Scan', calls, ['scan']);
+
+// A direct Preview refusal on the Scan result stays there. Ordinary Edit
+// folder navigation clears the note without settling the global read.
+beginPendingRead();
+delegated('preview');
+assertInline('Preview on Scan result', 'Some objects differ');
+ok('Scan result actions remain usable', !!findControl(main, 'edit-folder'));
+eq('Preview on Scan result makes no backend launch', calls, ['scan']);
+click('edit-folder');
+await waitForHtml('Folder to repair', 'Edit folder navigation');
+lacks('operator navigation clears the inline note', waitSentence);
+delegated('to-step', { step: 'apply' });
+assertInline('Preview on Apply', 'Preview the apply');
+ok('Preview remains usable after refusal', !!findControl(main, 'back', { step: 'scan' }));
+eq('Preview on Apply makes no backend launch', calls, ['scan']);
+await settlePendingRead('Preview on Apply');
+click('preview');
+await waitForHtml('Continue to confirm', 'preview armed after settlement');
+eq('settled read permits Preview', calls, ['scan', 'preview']);
+
+click('enter-confirm');
+change('ack-recovery', true);
+change('ack-canary', true);
+beginPendingRead();
+click('apply-now');
+assertInline('Apply', 'Apply to this folder');
+ok('Apply confirmations remain usable', !!main.querySelector('[id="ack-recovery"]'));
+eq('Apply makes no backend launch', calls, ['scan', 'preview']);
+await settlePendingRead('Apply');
+const applyDone = new Promise((resolve) => m.onApplyDone(resolve));
+click('apply-now');
+await applyDone;
+await waitForHtml('data-action="to-step" data-step="verify"', 'Apply finished');
+eq('settled read permits Apply', calls, ['scan', 'preview', 'apply']);
+
+click('to-step', { step: 'verify' });
+await waitForHtml('Verify the repair', 'Verify ready');
+beginPendingRead();
+click('start-verify');
+assertInline('Verify', 'Verify the repair');
+ok('Verify remains usable after refusal', !!findControl(main, 'start-verify'));
+eq('Verify makes no backend launch', calls, ['scan', 'preview', 'apply']);
+await settlePendingRead('Verify');
 `)
 }
 
@@ -222,10 +312,11 @@ const row = findControl(main, 'tree-select', { path: '/data/templates/readme.md'
 fire(row, { type: 'keydown', key: 'ArrowUp' });
 eq('arrow settle has not read the marked file yet', markedReads, 0);
 click('continue-scan');
-has('arrow-settle marked read blocks Continue', 'Wait for the permission read to finish, then try again');
+has('arrow-settle marked read blocks Continue inline', 'Wait for the permission read to finish, then try again');
+lacks('arrow-settle refusal stays off the full error screen', 'Something went wrong');
 await sleep(320);
 eq('arrow settle issued the marked read', markedReads, 1);
-click('dismiss-error');
+lacks('settled arrow read clears the inline refusal', 'Wait for the permission read to finish, then try again');
 click('continue-scan');
 await waitForHtml('Folder to repair', 'settled arrow read permits Continue');
 `)

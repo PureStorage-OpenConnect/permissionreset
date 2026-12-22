@@ -260,16 +260,17 @@ function backBtn(to) {
   return ghost('Back', 'back', ' data-step="' + esc(to) + '"');
 }
 
-function notice(text, kind) {
+function notice(text, kind, inlineNote) {
   if (!text) return '';
-  return '<div class="notice notice--' + esc(kind || 'info') + '" role="status">' + esc(text) + '</div>';
+  const key = inlineNote ? ' data-inline-note="' + esc(inlineNote) + '"' : '';
+  return '<div class="notice notice--' + esc(kind || 'info') + '"' + key + ' role="status" aria-live="polite">' + esc(text) + '</div>';
 }
 
-// renderNotice stacks the app-level banners (session lost, close blocked)
-// above the step's own screen. vm.items: [{text, kind}]
+// renderNotice stacks app-level banners and same-screen launch refusals above
+// the step's own screen. vm.items: [{text, kind, inlineNote}]
 export function renderNotice(vm) {
   const items = (vm && vm.items) || [];
-  return items.filter((i) => i && i.text).map((i) => notice(i.text, i.kind)).join('');
+  return items.filter((i) => i && i.text).map((i) => notice(i.text, i.kind, i.inlineNote)).join('');
 }
 
 export function renderStepBar(flowState, busy) {

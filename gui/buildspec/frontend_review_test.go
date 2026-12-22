@@ -136,6 +136,16 @@ class ProxyEl {
   scrollIntoView(options) { this.revealCalls.push(options); revealLog.push(options); }
   closest(sel) {
     if (sel === '[data-action]') return this.dataset.action !== undefined ? this : null;
+    if (sel === '[data-scroll]') {
+      // Model the selected row's nearest scrolling ancestor. The real DOM
+      // walks the tree; this tag-level fake uses Build's stable pane bounds.
+      const treeAt = this.owner._html.indexOf('<div class="build-tree">');
+      const objectAt = this.owner._html.indexOf('<div class="build-object">');
+      if (treeAt >= 0 && this.start > treeAt && (objectAt < 0 || this.start < objectAt)) {
+        return this.owner.querySelector('[data-scroll="build-tree"]');
+      }
+      return null;
+    }
     if (sel === '.build-tree') {
       // Proxy tags are not a full DOM tree. Build's tree occupies the markup
       // between these two pane roots, which is enough to model closest() for

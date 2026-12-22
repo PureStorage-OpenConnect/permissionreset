@@ -93,8 +93,9 @@ export function captureRenderState(roots, doc) {
   return snapshot;
 }
 
-function restoreScroll(snapshot, roots, doc, viewChanged) {
+function restoreScroll(snapshot, roots, doc, viewChanged, skipName) {
   for (const saved of snapshot.scroll) {
+    if (saved.name === skipName) continue;
     // Main pane positions belong to the underlying view. Dialog scroll has
     // its own lifecycle and is restored independently of that view change.
     if (viewChanged && saved.name !== 'dialog-list') continue;
@@ -181,13 +182,9 @@ export function restoreRenderState(snapshot, roots, doc, options) {
 
   const saved = snapshot.focus;
   let target = null;
-  let explicit = false;
   if (opts.focusId && doc && typeof doc.getElementById === 'function') {
     const requested = doc.getElementById(opts.focusId);
-    if (canFocus(requested)) {
-      target = requested;
-      explicit = true;
-    }
+    if (canFocus(requested)) target = requested;
   }
   if (!target && !opts.screenChanged && saved && saved.id && doc) {
     const replacement = doc.getElementById(saved.id);
@@ -207,16 +204,20 @@ export function restoreRenderState(snapshot, roots, doc, options) {
 
   if (target) {
     focusTarget(target, !opts.viewChanged);
-    if (explicit && opts.focusCaretId && target.id === opts.focusCaretId && typeof target.setSelectionRange === 'function') {
-      const length = String(target.value || '').length;
-      try { target.setSelectionRange(length, length); } catch (e) { /* non-text inputs */ }
-    } else if (!opts.viewChanged && saved && saved.id === target.id) {
-      restoreCaret(target, saved.selection);
+    if (!opts.viewChanged && saved && saved.id === target.id) restoreCaret(target, saved.selection);
+  }
+
+  let revealedScroll = '';
+  if (opts.revealSelected) {
+    const selected = findSelected(rootList);
+    if (selected && typeof selected.scrollIntoView === 'function') {
+      const scroller = typeof selected.closest === 'function' ? selected.closest('[data-scroll]') : null;
+      revealedScroll = attr(scroller, 'data-scroll') || '';
+      selected.scrollIntoView({ block: 'nearest' });
     }
   }
 
-  if (opts.revealSelected) {
-    const selected = findSelected(rootList);
-    if (selected && typeof selected.scrollIntoView === 'function') selected.scrollIntoView({ block: 'nearest' });
-  }
+  // Repair focus/reveal side effects without undoing the selected row's own
+  // reveal. With no reveal, every saved position is restored again.
+  restoreScroll(snapshot, rootList, doc, !!opts.viewChanged, revealedScroll);
 }

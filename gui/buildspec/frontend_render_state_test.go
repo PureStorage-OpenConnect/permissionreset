@@ -277,6 +277,41 @@ has('typed field text remains rendered', 'value="/data/scratch"');
 `)
 }
 
+func TestFrontendBuildFilterMiddleEditKeepsCaret(t *testing.T) {
+	runReviewDriver(t, "build_filter_middle_caret.mjs", `
+await connectJourney();
+const field = main.querySelector('[id="build-tree-filter"]');
+field.value = 'abcd';
+field.focus();
+field.setSelectionRange(2, 2, 'backward');
+field.value = 'abXcd';
+field.setSelectionRange(3, 3, 'backward');
+fire(field, { type: 'input' });
+const kept = document.activeElement;
+eq('Build filter keeps the middle-edit caret and direction', kept && [kept.id, kept.value, kept.selectionStart, kept.selectionEnd, kept.selectionDirection], ['build-tree-filter', 'abXcd', 3, 3, 'backward']);
+`)
+}
+
+func TestFrontendDialogFilterMiddleEditKeepsCaret(t *testing.T) {
+	runReviewDriver(t, "dialog_filter_middle_caret.mjs", `
+await connectJourney();
+await markExamplesJourney();
+click('use-spec');
+await waitForHtml('Folder to repair', 'Scan ready');
+click('browse-tree');
+await waitForHtml('data-action="tree-select" data-kind=', 'dialog listing');
+const field = dialog.querySelector('[id="tree-filter"]');
+field.value = 'abcd';
+field.focus();
+field.setSelectionRange(2, 2, 'backward');
+field.value = 'abXcd';
+field.setSelectionRange(3, 3, 'backward');
+fire(field, { type: 'input' });
+const kept = document.activeElement;
+eq('dialog filter keeps the middle-edit caret and direction', kept && [kept.id, kept.value, kept.selectionStart, kept.selectionEnd, kept.selectionDirection], ['tree-filter', 'abXcd', 3, 3, 'backward']);
+`)
+}
+
 func TestFrontendSelectedRowReveal(t *testing.T) {
 	runReviewDriver(t, "selected_row_reveal.mjs", `
 await connectJourney();
@@ -291,6 +326,44 @@ input('build-tree-path', '/data/projects');
 click('tree-open');
 row = findControl(main, 'tree-select', { path: '/data/projects' });
 eq('Open also reveals its selected row', row && row.revealCalls, [{ block: 'nearest' }]);
+`)
+}
+
+func TestFrontendBuildSectionsScrollSurvivesSelection(t *testing.T) {
+	runReviewDriver(t, "build_sections_scroll_selection.mjs", `
+await connectJourney();
+await proveJourney();
+const sections = main.querySelector('[data-scroll="build-sections"]');
+const tree = main.querySelector('[data-scroll="build-tree"]');
+const object = main.querySelector('[data-scroll="build-object"]');
+ok('Build sections has a named scroll container', !!sections);
+sections.scrollTop = 230;
+tree.scrollTop = 40;
+object.scrollTop = 70;
+// Native reveal moves the selected row's scroller to keep that row visible;
+// the same pass must repair unrelated panes without undoing this new position.
+const originalReveal = ProxyEl.prototype.scrollIntoView;
+ProxyEl.prototype.scrollIntoView = function(options) {
+  const currentTree = main.querySelector('[data-scroll="build-tree"]');
+  const currentSections = main.querySelector('[data-scroll="build-sections"]');
+  if (currentTree) currentTree.scrollTop = 120;
+  if (currentSections) currentSections.scrollTop = 0;
+  originalReveal.call(this, options);
+};
+click('tree-select', { path: '/data/templates', isdir: '1' });
+let keptTree = main.querySelector('[data-scroll="build-tree"]');
+let keptSections = main.querySelector('[data-scroll="build-sections"]');
+let keptObject = main.querySelector('[data-scroll="build-object"]');
+eq('selected-row reveal keeps the new tree position', keptTree && keptTree.scrollTop, 120);
+eq('selected-row reveal restores the sections pane', keptSections && keptSections.scrollTop, 230);
+eq('selected-row reveal restores the object pane', keptObject && keptObject.scrollTop, 70);
+await waitForHtml('Owner id: 1000', 'selection read completed');
+keptTree = main.querySelector('[data-scroll="build-tree"]');
+keptSections = main.querySelector('[data-scroll="build-sections"]');
+keptObject = main.querySelector('[data-scroll="build-object"]');
+eq('no-reveal redraw keeps every saved tree position', keptTree && keptTree.scrollTop, 120);
+eq('no-reveal redraw keeps every saved sections position', keptSections && keptSections.scrollTop, 230);
+eq('no-reveal redraw keeps every saved object position', keptObject && keptObject.scrollTop, 70);
 `)
 }
 
