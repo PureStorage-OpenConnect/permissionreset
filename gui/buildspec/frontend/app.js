@@ -54,7 +54,7 @@ import { scanHeadline, applyHeadline } from './verdicts.mjs';
 import { acksFor, ackKey } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
 import { cliBlock } from './cli.mjs';
-import { initialBrowse, browseReduce, changedSinceViewed, ARROW_SETTLE_MS } from './browse.mjs';
+import { initialBrowse, browseReduce, changedSinceViewed, readDiffersFromView, ARROW_SETTLE_MS } from './browse.mjs';
 import { captureRenderState, restoreRenderState, renderScreenKey, renderViewKey } from './renderkeep.mjs';
 
 const S = {
@@ -768,6 +768,25 @@ function loadBuildTreeDir(path) {
   });
 }
 
+// readRetiresSpec answers before readDone replaces an example's comparison
+// baseline. The fresh read may contradict either the accepted capture (through
+// that baseline) or the staged capture awaiting its second click. Ignore a
+// reply that browseReduce would reject as stale; it owns no current screen.
+function readRetiresSpec(seq, result) {
+  const b = S.browse;
+  if (!b || seq !== b.seq || !b.selected || !result || result.path !== b.selected.path) return false;
+  for (const which of ['dir', 'file']) {
+    const example = b.examples[which];
+    if (!example || example.path !== result.path) continue;
+    if (readDiffersFromView(example, result)) return true;
+    const staged = b.staged;
+    if (staged && staged[which] === result.path && changedSinceViewed({ view: result }, staged, which)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function readSelectedObject() {
   const b = S.browse;
   if (!b || !b.selected || b.proof.state !== 'proven') return;
@@ -775,6 +794,10 @@ function readSelectedObject() {
   const attempt = b.proof.attempt;
   const path = b.selected.path;
   api.readObject(path).then((result) => {
+    if (readRetiresSpec(seq, result)) {
+      exemplarEdited();
+      if (S.flow.current === 'build' && S.flow.spec) showError('build', SPEC_STALE_SENTENCE);
+    }
     dispatchBrowse({ type: 'readDone', seq, result });
     if (S.flow.current === 'build') render();
   }).catch((e) => {
@@ -1103,6 +1126,11 @@ async function doCancel() {
 
 function launchPreview() {
   if (S.preview.running || S.applyOp.running || S.scan.running) return;
+  if (S.flow.spec && !acceptedSpecIsFresh()) {
+    showError('apply', SPEC_STALE_SENTENCE);
+    render();
+    return;
+  }
   if (!canPreview(S.flow)) {
     showError('apply', 'scan first: only a complete scan that finds differences can be previewed');
     render();
@@ -1160,6 +1188,11 @@ function handlePreviewExpired() {
 }
 
 function doApplyNow() {
+  if (S.flow.spec && !acceptedSpecIsFresh()) {
+    showError('apply', SPEC_STALE_SENTENCE);
+    render();
+    return;
+  }
   const p = S.flow.preview;
   if (!p) return;
   // Item 9: the Apply button re-checks the BACKEND's deadline at click time,
@@ -1404,18 +1437,16 @@ function liveConnectGate() {
   if (btn) btn.disabled = !connectVm().canConnect || !!S.connecting;
 }
 
-// exemplarEdited is review item 4's invalidation: an example path moved
-// after a scan result, so the scan result, the apply gate, the preview and
-// the verify — all of which stand under the spec these examples produced —
-// are void. It reduces specChanged (the flow keeps the spec bytes and the
-// session, and drops everything downstream), stamps a new input revision so
-// any in-flight scan/preview result is dropped when it lands, and releases
-// an outstanding backend preview id. A fresh read + "Use this spec" is then
-// required before Preview apply can be offered again.
+// exemplarEdited is the single invalidation for moved examples and fresh
+// reads that contradict their old capture. The old acceptance, downstream
+// results, staged decision and any pending capture all die together; a reply
+// already in flight is retired by the new input revision and build sequence.
 function exemplarEdited() {
   S.inputRev++;
   invalidateAcceptedSpec();
   S.flow = reduce(S.flow, { type: 'specChanged' });
+  dispatchBrowse({ type: 'stageDropped' });
+  if (S.build.busy) discardPendingBuild();
   if (S.flow.preview || S.preview.running) {
     api.invalidatePreview().catch(() => {});
   }

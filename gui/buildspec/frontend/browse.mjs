@@ -181,6 +181,24 @@ function sameOwner(a, b) {
   );
 }
 
+function samePermissions(a, b) {
+  const left = a || {};
+  const right = b || {};
+  return (
+    JSON.stringify(left.dacl) === JSON.stringify(right.dacl) &&
+    JSON.stringify(left.sacl) === JSON.stringify(right.sacl) &&
+    left.mode === right.mode &&
+    sameOwner(left.owner, right.owner)
+  );
+}
+
+// readDiffersFromView compares a fresh object read with the exact read that a
+// marked example currently owns. A missing old view has no bytes to contradict;
+// proof/reconnect transitions invalidate acceptance when they retire it.
+export function readDiffersFromView(example, result) {
+  return !!(example && example.view && result && !samePermissions(example.view, result));
+}
+
 // changedSinceViewed compares the panel read used to mark an example with the
 // fresh BuildSpec result. CaptureResult's JSON calls the DACL fields dirAces /
 // fileAces (not dirDacl / fileDacl); SACL, mode and owner use the dir/file
@@ -189,17 +207,13 @@ function sameOwner(a, b) {
 export function changedSinceViewed(example, built, which) {
   if (!example || !example.view || !built) return true;
   if (which !== 'dir' && which !== 'file') return true;
-  const view = example.view;
   const acesField = which === 'dir' ? 'dirAces' : 'fileAces';
-  const saclField = which + 'Sacl';
-  const modeField = which + 'Mode';
-  const ownerField = which + 'Owner';
-  return (
-    JSON.stringify(view.dacl) !== JSON.stringify(built[acesField]) ||
-    JSON.stringify(view.sacl) !== JSON.stringify(built[saclField]) ||
-    view.mode !== built[modeField] ||
-    !sameOwner(view.owner, built[ownerField])
-  );
+  return !samePermissions(example.view, {
+    dacl: built[acesField],
+    sacl: built[which + 'Sacl'],
+    mode: built[which + 'Mode'],
+    owner: built[which + 'Owner'],
+  });
 }
 
 // treeChip reports at most one chip per row. An example mark wins even after a

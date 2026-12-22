@@ -341,6 +341,8 @@ Object.defineProperty(main, 'innerHTML', {
 click('tree-select', { path: freshFile.path, isdir: '0' });
 for (let i = 0; i < 100 && renders < 2; i++) await sleep(10);
 eq('fresh read completed and rendered', renders >= 2, true);
+await waitForHtml('The examples changed since this spec was accepted', 'differing fresh read retires the accepted spec');
+click('dismiss-error');
 let freshCalls = 0;
 m.api.buildSpec = () => { freshCalls++; return Promise.resolve({
   yaml: 'protocol: nfsv4\\n',

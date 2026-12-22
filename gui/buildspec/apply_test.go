@@ -669,6 +669,71 @@ func TestApplyRequestHasOnlyFourFields(t *testing.T) {
 	}
 }
 
+// TestApplyBoundToLatestScanSpec runs two live scans with different spec
+// bytes. The first scan's preview cannot cross the second scan's generation +
+// digest boundary. A fresh preview and apply then use only the second scan's
+// frozen bytes; StartApply has no field through which a frontend can override
+// them.
+func TestApplyBoundToLatestScanSpec(t *testing.T) {
+	useAlwaysFreeLock(t)
+	rt := &fakeRuntime{}
+	a := gateApp(t, rt)
+	fake := &repairFake{}
+	fake.install(t)
+
+	if _, err := a.PreviewApply(PreviewRequest{}); err != nil {
+		t.Fatalf("first PreviewApply: %v", err)
+	}
+	oldPreview := waitForPreviewDone(t, rt)
+	oldGate := a.gateSnapshot()
+	if oldGate == nil || oldGate.specDigest != specSHA256([]byte(strings.TrimSpace(scanSpecYAML))) {
+		t.Fatalf("first gate does not own the first scan's spec: %+v", oldGate)
+	}
+
+	const newSpec = scanSpecYAML + "\n# different capture\n"
+	if _, err := a.StartScan(ScanRequest{SpecYAML: newSpec, Root: "/root"}); err != nil {
+		t.Fatalf("second StartScan: %v", err)
+	}
+	waitForEvents(t, rt, "scan:done", 2)
+	newGate := a.gateSnapshot()
+	trimmedNewSpec := strings.TrimSpace(newSpec)
+	if newGate == nil || newGate.scanID == oldGate.scanID || newGate.specDigest != specSHA256([]byte(trimmedNewSpec)) {
+		t.Fatalf("second gate is not bound to the second scan and spec: %+v", newGate)
+	}
+	if _, err := a.StartApply(ApplyRequest{
+		PreviewID: oldPreview.PreviewID, AckRecovery: true, AckCanary: true,
+	}); !errors.Is(err, errPreviewInvalid) {
+		t.Fatalf("old spec preview applied after a different scan = %v, want errPreviewInvalid", err)
+	}
+	if got := len(fake.recorded()); got != 1 {
+		t.Fatalf("rejected old preview reached the engine %d times, want only the first preview", got)
+	}
+
+	if _, err := a.PreviewApply(PreviewRequest{}); err != nil {
+		t.Fatalf("second PreviewApply: %v", err)
+	}
+	waitForEvents(t, rt, "apply:preview-done", 2)
+	newPreview, ok := rt.lastPayload(t, "apply:preview-done").(PreviewDone)
+	if !ok || newPreview.PreviewID == "" {
+		t.Fatal("second scan's preview did not mint an id")
+	}
+	if _, err := a.StartApply(ApplyRequest{
+		PreviewID: newPreview.PreviewID, AckRecovery: true, AckCanary: true,
+	}); err != nil {
+		t.Fatalf("fresh preview StartApply: %v", err)
+	}
+	waitForApplyDone(t, rt)
+	recorded := fake.recorded()
+	if len(recorded) != 3 {
+		t.Fatalf("engine calls = %d, want old preview, new preview, new apply", len(recorded))
+	}
+	for i, want := range []string{strings.TrimSpace(scanSpecYAML), trimmedNewSpec, trimmedNewSpec} {
+		if string(recorded[i].SpecYAML) != want {
+			t.Errorf("engine call %d spec = %q, want the frozen scan spec %q", i, recorded[i].SpecYAML, want)
+		}
+	}
+}
+
 func TestStartApplyAcksRequired(t *testing.T) {
 	useAlwaysFreeLock(t)
 	rt := &fakeRuntime{}
