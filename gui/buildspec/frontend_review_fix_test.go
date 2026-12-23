@@ -270,7 +270,7 @@ fire(disconnectButton, { type: 'click' });
 await sleep(300);
 eq('Disconnect adds no arrow-settle read after the proof-selection read', readPaths.length, beforeDisconnectArrow);
 releaseDisconnect();
-await waitForHtml('Connect to your FlashBlade', 'Disconnect finishes');
+await waitForHtml('Disconnected. Nothing was changed on the server.', 'Disconnect finishes');
 m.api.disconnect = realDisconnect;
 click('connect');
 await waitForHtml('Build the spec', 'connected for session-loss case');

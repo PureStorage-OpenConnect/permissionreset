@@ -172,22 +172,22 @@ const button = control('disconnect');
 ok('unknown Apply leaves Disconnect enabled', button && !button.disabled);
 holdApi('disconnect');
 click('disconnect');
-await rejectApi(apiCalls('disconnect')[0], 'an apply is already running; wait for it to finish');
-has('Go Apply refusal is shown inline', 'an apply is already running; wait for it to finish');
+await rejectApi(apiCalls('disconnect')[0], 'an apply is running; wait for it to finish');
+has('Go Apply refusal is shown inline', 'an apply is running; wait for it to finish');
 has('unknown Apply state survives refused Disconnect', 'The connection was lost while applying. The outcome is not known yet.');
 lacks('refused Disconnect shows no success notice', 'Disconnected. Nothing was changed on the server.');
 `)
 }
 
-func TestRefusedDisconnectKeepsConnectedState(t *testing.T) {
-	runScheduledDriver(t, "refused_disconnect_keeps_connected.mjs", "", `
+func TestDisconnectApplyRefusalKeepsConnectedState(t *testing.T) {
+	runScheduledDriver(t, "disconnect_apply_refusal_keeps_connected.mjs", "", `
 await bootReady();
 await connectFlow();
 holdApi('disconnect');
 click('disconnect');
-await rejectApi(apiCalls('disconnect')[0], 'disconnect refused by test');
+await rejectApi(apiCalls('disconnect')[0], 'an apply is running; wait for it to finish');
 assertScreen('refused Disconnect stays on Build', 'Build the spec');
-has('refusal is visible', 'disconnect refused by test');
+has('refusal is visible', 'an apply is running; wait for it to finish');
 has('connected shell still offers Disconnect', 'data-action="disconnect"');
 lacks('refusal never prints success', 'Disconnected. Nothing was changed on the server.');
 `)
@@ -230,7 +230,7 @@ directAction('back', { step: 'connect' });
 holdApi('connect');
 directAction('connect');
 await drain();
-await rejectApi(apiCalls('connect')[0], 'an apply is already running; wait for it to finish');
+await rejectApi(apiCalls('connect')[0], 'an apply is running; wait for it to finish');
 click('dismiss-error');
 has('Apply refusal keeps connected identity', 'Connected to <code>fb.example</code>');
 ok('Apply refusal keeps Disconnect disabled for the same writer', control('disconnect') && control('disconnect').disabled);

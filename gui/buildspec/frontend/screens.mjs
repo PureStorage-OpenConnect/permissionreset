@@ -51,7 +51,9 @@ export function withActions(vm, html) {
     const id = actionId(actionMatch[1], extra);
     const state = actionState(vm, id, extra);
     if (state.render === false) return '';
-    const reasonId = (id === 'back' ? 'back-' + (extra.step || 'previous') : id) + '-reason';
+    const controlMatch = /\sid="([^"]+)"/.exec(tag);
+    const reasonBase = id === 'save-spec' && controlMatch ? controlMatch[1] : id === 'back' ? 'back-' + (extra.step || 'previous') : id;
+    const reasonId = reasonBase + '-reason';
     const refusal = vm.actionReason && vm.actionReason.id === id ? vm.actionReason.reason : '';
     const reason = refusal || state.reason;
     let next = tag.replace(/\sdisabled(?=[\s>])/g, '').replace(/\saria-describedby="[^"]*"/g, '');
@@ -963,7 +965,9 @@ export function renderApply(vm) {
   if (phase === 'unknown') {
     return screen(
       heading('Apply outcome unknown') +
-      '<p class="warn-sentence">The connection was lost while applying. The outcome is not known yet.</p>' +
+      '<p class="warn-sentence">' + (v.disconnectUnknown
+        ? 'Disconnected while Apply was unfinished. The outcome is not known yet.'
+        : 'The connection was lost while applying. The outcome is not known yet.') + '</p>' +
       '<p class="screen__line">Reconnect only after the backend reports the old Apply Done or refuses the new connection.</p>' +
       actionRow([backBtn('connect')])
     );

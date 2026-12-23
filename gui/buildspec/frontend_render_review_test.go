@@ -58,7 +58,7 @@ func TestFrontendEveryRenderedStateHasUniqueIDs(t *testing.T) {
 	driver := fmt.Sprintf(nodeHarness+`
 import {
   renderConnect, renderBuild, renderScan, renderApply, renderVerify,
-  renderError, renderFatalBackend, renderBrowseDialog, renderTreeDialog,
+  renderError, renderFatalBackend, renderBrowseDialog, renderTreeDialog, withActions,
 } from %q;
 const target = { server: 'fb.example', export: '/data', folder: '/data/projects', excludes: ['.snapshot'] };
 const cli = { posix: 'posix', powershell: 'powershell', note: 'Approximate.' };
@@ -115,10 +115,14 @@ for (const verdict of ['applied', 'partly-applied', 'failed', '']) {
   pages['main/apply-result-' + (verdict || 'no-result')] = renderApply({ phase: 'result', target, report: { verdict, counts: { written: 1 } }, cli });
 }
 for (const [name, html] of Object.entries(pages)) {
-  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]);
   const duplicates = [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))];
   eq(name + ': duplicate id attributes', duplicates, []);
 }
+const actionProcessedRefusal = withActions({ flow: { current: 'build' }, ops: {}, saveAvailable: false }, pages['main/build-refusal']);
+const actionIds = [...actionProcessedRefusal.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]);
+const duplicateActionIds = [...new Set(actionIds.filter((id, index) => actionIds.indexOf(id) !== index))];
+eq('selector-processed refused Build: duplicate reason/control ids', duplicateActionIds, []);
 report();
 `, url)
 	runNodeDriver(t, "every_rendered_state_unique_ids.mjs", driver)

@@ -85,7 +85,7 @@ export function browseReduce(state, event) {
       if (event.attempt !== s.proofAttempt || s.proof.state !== 'proving') return s;
       return {
         ...s,
-        proof: { state: 'proven', dir: event.dir || '', error: '', attempt: s.proofAttempt, at: event.at || 0 },
+        proof: { state: 'proven', dir: event.dir || '', error: '', attempt: s.proofAttempt, at: event.at || 0, deadline: event.deadline || (event.at || 0) + 900000 },
         lastDir: event.dir || '',
       };
     case 'proofExpired': {
@@ -93,10 +93,11 @@ export function browseReduce(state, event) {
       const proofAttempt = s.proofAttempt + 1;
       return {
         ...retireReads(s),
+        staged: s.staged,
         proofAttempt,
         proof: {
           state: 'expired', dir: s.proof.dir || '',
-          error: 'Safe-read proof expired. Choose the test folder again.', attempt: proofAttempt, at: s.proof.at || 0,
+          error: 'Safe-read proof expired. Choose the test folder again.', attempt: proofAttempt, at: s.proof.at || 0, deadline: s.proof.deadline || 0,
         },
       };
     }

@@ -933,6 +933,7 @@ function mockApi() {
       ),
     logs: () => delay(60).then(() => mockLog.slice()),
     disconnect: () => {
+      if (mockApplyOp) return Promise.reject(new Error('an apply is running; wait for it to finish'));
       if (mockScan && mockScan.running) mockFinish('cancelled');
       mockGate = null;
       mockPendingPreview = null;

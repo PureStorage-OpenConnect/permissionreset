@@ -86,6 +86,7 @@ const S = {
   scan: { progress: null, errorText: '', saveError: '' },
   preview: { progress: null, errorText: '', expiresAt: 0 },
   applyOp: { progress: null, errorText: '', saveError: '', shownResult: false },
+  applyDisconnectUnknown: false,
   acksStored: null,
   applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
   err: null, // {error, stage, action:{id,label}}
@@ -161,6 +162,17 @@ function id32(s) {
   const t = String(s === undefined || s === null ? '' : s).trim();
   if (!/^\d+$/.test(t)) return false;
   return Number(t) <= 4294967295;
+}
+
+function auxGidsValid(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return true;
+  return raw.split(',').every((part) => {
+    const value = part.trim();
+    if (!/^\+?\d+$/.test(value)) return false;
+    const numeric = Number(value);
+    return Number.isSafeInteger(numeric) && numeric >= 0;
+  });
 }
 
 // folderCheck validates the SCAN-input folder against the CONNECTED export
@@ -475,6 +487,7 @@ function applyVm() {
     phase,
     target: t,
     connected: !!S.flow.connected,
+    disconnectUnknown: S.applyDisconnectUnknown,
     progress: phase === 'running' ? S.applyOp.progress : S.preview.progress,
     cancelling: operation('preview').cancelling,
     newSpecBusy: anyOperationRunning(),
@@ -753,28 +766,9 @@ async function loadExports() {
   }
 }
 
-async function doDisconnect() {
-  if (S.disconnecting) return;
-  if (S.arrowTimer) {
-    clearTimeout(S.arrowTimer);
-    S.arrowTimer = null;
-  }
-  S.disconnecting = true;
-  S.disconnectPendingReason = operationRunning('scan') || operationRunning('preview') || operationRunning('capture')
-    ? 'Stopping the running scan, then disconnecting.'
-    : 'Disconnecting…';
-  S.actionReason = null;
-  render();
-  try {
-    await api.disconnect();
-  } catch (e) {
-    S.disconnecting = false;
-    S.disconnectPendingReason = '';
-    S.actionReason = { id: 'disconnect', reason: (e && e.message) || String(e) };
-    render();
-    return;
-  }
+function finishDisconnected(applyRecord, teardownError) {
   connectionEstablished(S.ops);
+  if (applyRecord) S.ops.slots.apply = { ...applyRecord, phase: 'unknown' };
   endProof();
   invalidateBackendPreview();
   S.browse = initialBrowse(S.browse);
@@ -788,24 +782,75 @@ async function doDisconnect() {
   S.connectRes = null;
   S.sessionGen = null;
   S.tree = null;
+  S.dialog = null;
   S.form.folder = '';
   S.form.wholeExport = false;
   S.form.excludesText = '';
-    S.folderAttempted = false;
+  S.folderAttempted = false;
   S.flow = reduce(S.flow, { type: 'newSpec' });
   S.flow = reduce(S.flow, { type: 'disconnected' });
   S.disconnecting = false;
   S.disconnectPendingReason = '';
   S.actionReason = null;
-  S.banner = 'Disconnected. Nothing was changed on the server.';
+  S.applyDisconnectUnknown = !!applyRecord;
+  if (applyRecord) {
+    S.flow = { ...S.flow, applyRunning: true, current: 'apply' };
+    S.banner = teardownError ? 'Disconnected, but teardown reported an error.' : '';
+  } else {
+    S.banner = teardownError ? 'Disconnected, but teardown reported an error.' : 'Disconnected. Nothing was changed on the server.';
+  }
+  S.actionNotice = teardownError || '';
   render();
 }
 
+async function doDisconnect() {
+  if (S.disconnecting || S.connecting) return;
+  if (S.arrowTimer) {
+    clearTimeout(S.arrowTimer);
+    S.arrowTimer = null;
+  }
+  const applyRecord = operation('apply').phase === 'running' || operation('apply').phase === 'unknown'
+    ? { ...operation('apply') }
+    : null;
+  S.disconnecting = true;
+  S.disconnectPendingReason = operationRunning('capture')
+    ? 'Waiting for the capture to finish, then disconnecting.'
+    : operationRunning('scan') || operationRunning('preview')
+      ? 'Stopping the running scan, then disconnecting.'
+      : 'Disconnecting…';
+  S.actionReason = null;
+  render();
+  try {
+    await api.disconnect();
+  } catch (e) {
+    const raw = (e && e.message) || String(e);
+    if (raw === 'an apply is running; wait for it to finish') {
+      S.disconnecting = false;
+      S.disconnectPendingReason = '';
+      S.actionReason = { id: 'disconnect', reason: raw };
+      render();
+      return;
+    }
+    // Drain/close errors happen after Go detached. Only the exact Apply refusal
+    // proves preservation; every other failure disconnects explicitly.
+    finishDisconnected(applyRecord, raw);
+    return;
+  }
+  finishDisconnected(applyRecord, '');
+}
+
 async function doConnect() {
-  if (S.connecting) return;
+  if (S.connecting || S.disconnecting) return;
   // No folder gate here (design section 13.1): Connect needs only server,
   // export and identity; the folder to repair is validated on the Scan screen.
   if (!connectVm().canConnect) return;
+  if (!auxGidsValid(S.form.gids)) {
+    // cmdflags.ParseGIDList runs before Go detaches. Reject the same malformed
+    // list here so an existing session, proof and operations are untouched.
+    showError('connect', '--auth-gids: each entry must be a non-negative number');
+    render();
+    return;
+  }
   const attempt = ++S.connectAttempt;
   const replacing = !!(S.flow.connected && S.connectRes);
   const applyRefusalCouldPreserve = operation('apply').phase === 'running' || operation('apply').phase === 'unknown';
@@ -843,6 +888,8 @@ async function doConnect() {
     S.banner = '';
     S.closeBlocked = '';
     connectionEstablished(S.ops);
+    S.applyDisconnectUnknown = false;
+    S.dialog = null;
     S.inputRev++;
     S.browse = initialBrowse(S.browse);
     S.testFolderInput = '';
@@ -877,7 +924,8 @@ async function doConnect() {
   } catch (e) {
     if (S.connectAttempt === attempt) {
       const raw = (e && e.message) || String(e);
-      if (replacing && raw !== 'an apply is already running; wait for it to finish') {
+      const preservesSession = raw === 'an apply is running; wait for it to finish' || raw.startsWith('--auth-gids:');
+      if (replacing && !preservesSession) {
         // Go has already detached the old session before a replacement dial.
         // Fail closed except for the exact refusal that proves the old Apply
         // and its connection were left alone.
@@ -932,15 +980,16 @@ function clearProofTimer() {
   S.proofTimer = null;
 }
 
-function scheduleProofExpiry(attempt, at) {
+function scheduleProofExpiry(at) {
   clearProofTimer();
   const generation = S.sessionGen;
-  const delay = Math.max(0, at + 15 * 60 * 1000 - Date.now());
+  const deadline = at + 15 * 60 * 1000;
+  const delay = Math.max(0, deadline - Date.now());
   S.proofTimer = setTimeout(() => {
     S.proofTimer = null;
     const proof = S.browse && S.browse.proof;
-    if (!proof || proof.attempt !== attempt || proof.state !== 'proven' || generation !== S.sessionGen) return;
-    dispatchBrowse({ type: 'proofExpired', attempt });
+    if (!proof || proof.deadline !== deadline || proof.state !== 'proven' || generation !== S.sessionGen) return;
+    dispatchBrowse({ type: 'proofExpired', attempt: proof.attempt });
     render();
   }, delay);
 }
@@ -1145,7 +1194,7 @@ async function proveTestFolder(dir) {
     const provenAt = Date.now();
     dispatchBrowse({ type: 'proofPassed', dir: target, attempt, at: provenAt });
     if (S.browse.proof.state === 'proven' && S.browse.proof.attempt === attempt) {
-      scheduleProofExpiry(attempt, provenAt);
+      scheduleProofExpiry(provenAt);
       readSelectedObject();
     }
   } catch (e) {
@@ -1694,6 +1743,7 @@ function handleApplyDone(d) {
   S.applyOp.errorText = (d && d.error) || '';
   S.applyOp.saveError = (d && d.saveError) || '';
   S.applyOp.shownResult = true;
+  S.applyDisconnectUnknown = false;
   S.closeBlocked = '';
   S.flow = reduce(S.flow, { type: 'applyDone', report: d ? d.report : null, historical });
   renderAfterRun();
@@ -2100,6 +2150,12 @@ main.addEventListener('focusin', (ev) => {
   const id = ev.target && ev.target.id;
   if (PATH_FIELDS.indexOf(id) >= 0) S.lastPathField = id;
 });
+main.addEventListener('focusout', (ev) => {
+  if (!ev.target || ev.target.id !== 'f-folder') return;
+  if (!folderCheck().ok) S.folderAttempted = true;
+  S.focusId = 'f-folder';
+  render();
+});
 
 // ---------------------------------------------------------------------
 // browse dialog (one-level list via listDir — not a tree; the default per Q7)
@@ -2108,13 +2164,14 @@ main.addEventListener('focusin', (ev) => {
 async function refreshBrowse() {
   const my = S.dialog;
   if (!my) return;
+  const generation = S.sessionGen;
   my.loading = true;
   my.error = '';
   const req = ++my.reqSeq; // item 19: only the newest navigation may land
   render(); // item 19: the loading state shows IMMEDIATELY on navigation
   try {
     const res = await api.listDir(my.path, 500);
-    if (S.dialog !== my || my.reqSeq !== req) return; // closed, re-pointed, or superseded
+    if (generation !== S.sessionGen || S.dialog !== my || my.reqSeq !== req) return; // closed, re-pointed, or superseded
     my.entries = ((res && res.entries) || []).map((e) => ({
       name: e.name,
       isDir: !!e.isDir,
@@ -2124,7 +2181,7 @@ async function refreshBrowse() {
     my.truncated = !!(res && res.truncated);
     my.loading = false;
   } catch (e) {
-    if (S.dialog !== my || my.reqSeq !== req) return;
+    if (generation !== S.sessionGen || S.dialog !== my || my.reqSeq !== req) return;
     my.loading = false;
     my.error = ((e && e.message) || 'could not list this folder');
   }
@@ -2173,9 +2230,10 @@ function loadTreeDir(my, path) {
   n.loading = true;
   n.error = '';
   const req = ++n.seq;
+  const generation = S.sessionGen;
   render(); // the folder's own Loading line shows immediately (item 19)
   api.listDir(path, 500).then((res) => {
-    if (S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return; // closed/re-pointed/superseded
+    if (generation !== S.sessionGen || S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return; // closed/re-pointed/superseded
     n.entries = ((res && res.entries) || []).map((e) => ({
       name: e.name,
       isDir: !!e.isDir,
@@ -2186,7 +2244,7 @@ function loadTreeDir(my, path) {
     n.loading = false;
     render();
   }).catch((e) => {
-    if (S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return;
+    if (generation !== S.sessionGen || S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return;
     n.loading = false;
     n.error = ((e && e.message) || 'could not list this folder');
     render();

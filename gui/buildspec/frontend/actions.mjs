@@ -47,6 +47,7 @@ export function actionState(vm, id, extra = {}) {
   const ops = vm.ops || {};
   switch (id) {
     case 'connect':
+      if (vm.disconnecting) return result(false, 'Disconnecting. Wait before reconnecting.');
       return result(!!vm.canConnect && !vm.connecting, vm.connecting ? 'Connecting…' : 'Enter server, export, uid and gid.');
     case 'use-as-test-folder':
       return result(flow.connected && vm.selectionKind === 'dir' && vm.selectedDirConfirmed && !vm.pendingRead,
@@ -119,7 +120,10 @@ export function actionState(vm, id, extra = {}) {
       return result(!vm.logsLoading, 'Loading logs…');
     case 'browse-choose':
       return result(!extra.disabled, 'The selected listing is still loading or cannot be chosen.');
+    case 'tree-select':
+      return result(!extra.disabled, 'This object cannot be chosen here.');
     case 'disconnect':
+      if (vm.connecting) return result(false, 'Connecting. Wait before disconnecting.');
       if (ops.apply === 'running') return result(false, APPLY_WRITING_WAIT);
       if (vm.disconnecting) return result(false, vm.disconnectPendingReason || 'Disconnecting…');
       return result(!!flow.connected || ops.apply === 'unknown', 'Not connected.');

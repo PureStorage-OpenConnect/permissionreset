@@ -176,8 +176,14 @@ function restoreCaret(node, selection) {
 function revealRowWithMargin(selected, scroller) {
   if (!scroller || typeof scroller.scrollTop !== 'number' || typeof scroller.clientHeight !== 'number') return false;
   const margin = 16;
-  const top = typeof selected.offsetTop === 'number' ? selected.offsetTop : 0;
-  const height = typeof selected.offsetHeight === 'number' ? selected.offsetHeight : 0;
+  let top = typeof selected.offsetTop === 'number' ? selected.offsetTop : 0;
+  let height = typeof selected.offsetHeight === 'number' ? selected.offsetHeight : 0;
+  if (typeof selected.getBoundingClientRect === 'function' && typeof scroller.getBoundingClientRect === 'function') {
+    const rowRect = selected.getBoundingClientRect();
+    const paneRect = scroller.getBoundingClientRect();
+    top = rowRect.top - paneRect.top + scroller.scrollTop;
+    height = typeof rowRect.height === 'number' ? rowRect.height : height;
+  }
   if (top - margin < scroller.scrollTop) {
     scroller.scrollTop = Math.max(0, top - margin);
   } else if (top + height + margin > scroller.scrollTop + scroller.clientHeight) {
