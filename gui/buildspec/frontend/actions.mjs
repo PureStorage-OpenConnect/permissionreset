@@ -121,7 +121,8 @@ export function actionState(vm, id, extra = {}) {
     case 'logs-refresh':
       return result(!vm.logsLoading, 'Loading logs…');
     case 'browse-choose':
-      return result(!extra.disabled, 'The selected listing is still loading or cannot be chosen.');
+    case 'browse-pick':
+      return result(!extra.disabled, 'This object cannot be chosen here.');
     case 'tree-select':
       return result(!extra.disabled, 'This object cannot be chosen here.');
     case 'disconnect':

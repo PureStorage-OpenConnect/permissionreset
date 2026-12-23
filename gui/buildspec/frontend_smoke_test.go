@@ -132,6 +132,18 @@ class El {
       return {
         get disabled() { return /\sdisabled(\s|>|$)/.test(self._html.slice(start, end)); },
         set disabled(v) { self._html = setDisabledOnTag(self._html, start, end, !!v); },
+        getAttribute(name) {
+          const match = new RegExp('\\s' + name + '(?:="([^"]*)")?').exec(self._html.slice(start, end));
+          return match ? (match[1] || '') : null;
+        },
+        setAttribute(name, value) {
+          const raw = self._html.slice(start, end);
+          self._html = self._html.slice(0, start) + raw.replace('>', ' ' + name + '="' + value + '">') + self._html.slice(end);
+        },
+        removeAttribute(name) {
+          const raw = self._html.slice(start, end);
+          self._html = self._html.slice(0, start) + raw.replace(new RegExp('\\s' + name + '(?:="[^"]*")?'), '') + self._html.slice(end);
+        },
         focus() {},
       };
     }
@@ -447,7 +459,7 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
   await waitForHtml('Folder to repair', 'verify Edit folder shows the pre-scan inputs');
   lacks('Edit folder launched no scan', 'found so far');
   lacks('edit view shows no verdict block', 'verdict--');
-  has('the edit view backs to Apply (Build is locked post-apply)', 'data-action="back" data-step="apply">Back');
+  has('the edit view names Apply result', 'data-action="back" data-step="apply">Apply result');
   click('back', { step: 'apply' });
   click('to-step', { step: 'verify' });
   await waitForHtml('Preview apply again', 'the verify result survived the folder detour');

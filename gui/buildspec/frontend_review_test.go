@@ -137,6 +137,17 @@ class ProxyEl {
     const close = this.owner._html.indexOf('</', this.end);
     return close < 0 ? '' : this.owner._html.slice(this.end, close);
   }
+  get innerHTML() {
+    this.refresh();
+    const close = this.owner._html.indexOf('</', this.end);
+    return close < 0 ? '' : this.owner._html.slice(this.end, close);
+  }
+  set innerHTML(value) {
+    this.refresh();
+    const close = this.owner._html.indexOf('</', this.end);
+    if (!this.owner || close < 0) return;
+    this.owner._html = this.owner._html.slice(0, this.end) + String(value) + this.owner._html.slice(close);
+  }
   set textContent(value) {
     this.refresh();
     const close = this.owner._html.indexOf('</', this.end);

@@ -78,11 +78,13 @@ export function withActions(vm, html) {
     let next = token.open.replace(/\sdisabled(?=[\s>])/g, '').replace(/\saria-describedby="[^"]*"/g, '');
     if (!token.state.enabled) next = next.replace(' data-action="' + /\sdata-action="([^"]+)"/.exec(token.open)[1] + '"', ' data-action="' + /\sdata-action="([^"]+)"/.exec(token.open)[1] + '" disabled');
     token.next = next;
-    const base = token.id === 'save-spec' && token.controlId
+    const base = token.id === 'tree-select' && token.controlId
       ? token.controlId
-      : token.id === 'back'
-        ? 'back-' + (token.extra.step || 'previous')
-        : token.id;
+      : token.id === 'save-spec' && token.controlId
+        ? token.controlId
+        : token.id === 'back'
+          ? 'back-' + (token.extra.step || 'previous')
+          : token.id;
     let reasonId = '';
     if (token.reason) {
       const key = token.scope + '\n' + token.reason;
@@ -825,7 +827,7 @@ export function renderScan(vm) {
         ? ghost(head.secondaryAction.label, 'to-step', ' data-step="' + esc(head.secondaryAction.step) + '"')
         : '';
     const fullReport = v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '';
-    const backControl = v.outdated ? ghost('Apply result', 'back', ' data-step="apply"') : backBtn(v.backTo || 'build');
+    const backControl = v.applyFinished ? ghost('Apply result', 'back', ' data-step="apply"') : backBtn(v.backTo || 'build');
     return screen(
       heading(head.headline.replace(/\.$/, '')) +
       verdictBlock(head) +
@@ -874,6 +876,7 @@ export function renderScan(vm) {
     : '<p class="field__hint">Available when the folder to repair is the export root itself.</p>';
   const sdis = v.busy ? ' disabled' : '';
   const again = v.hasResult ? 'Scan again' : 'Scan';
+  const backControl = v.applyFinished ? ghost('Apply result', 'back', ' data-step="apply"') : backBtn(v.backTo || 'build');
   // Review round 2, item 1: a spec whose exemplar fields have moved off the
   // pair it was built from authorizes nothing — a scan run on it could
   // re-arm Preview apply from bytes the operator has already contradicted.
@@ -907,7 +910,7 @@ export function renderScan(vm) {
     // When this ready view is the "Edit folder" escape opened from a finished
     // apply/verify (Build is locked then), Back exits to Verify; otherwise it
     // is the ordinary pre-scan screen and Back is Build.
-    actionRow([primary(again, 'start-scan', v.busy || !v.canRun), backBtn(v.backTo || 'build')])
+    actionRow([primary(again, 'start-scan', v.busy || !v.canRun), backControl])
   );
 }
 
@@ -1349,13 +1352,12 @@ function activeTreePath(v, browse) {
 function treeRows(v, path, browse, activePath) {
   const n = (v.nodes || {})[path];
   if (!n || !Array.isArray(n.entries)) return '';
-  let entries = n.entries;
-  if (v.filter && path === v.filterAt) {
-    const needle = String(v.filter).toLowerCase();
-    entries = entries.filter((e) => String(e.name || '').toLowerCase().indexOf(needle) >= 0);
-    if (!entries.length) return '<p class="field__hint">No name here matches the filter.</p>';
-  }
-  return entries
+  const entries = n.entries || [];
+  const needle = v.filter && path === v.filterAt ? String(v.filter).toLowerCase() : '';
+  const matches = (e) => !needle || String(e.name || '').toLowerCase().includes(needle);
+  const hasMatch = entries.some(matches);
+  const emptyNote = '<p class="field__hint" data-tree-filter-empty' + (hasMatch ? ' hidden' : '') + '>No name here matches the filter.</p>';
+  return emptyNote + entries
     .map(function (e) {
       const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
       const child = (v.nodes || {})[e.path];
@@ -1383,13 +1385,13 @@ function treeRows(v, path, browse, activePath) {
         : '<button type="button" id="row-' + esc(treeKey(e.path)) + '" class="browerow__name' + (selectable ? '' : ' is-disabled') + (isSel ? ' is-selected' : '') +
           '" data-action="tree-select" data-kind="' + esc(kind) + '" data-isdir="' + (kind === 'dir' ? '1' : '0') + '" data-path="' + escAttr(e.path) + '"' +
           (readTree ? ' tabindex="' + rowTab + '"' : '') +
-          (selectable ? '' : ' disabled') + '>' + rowText + '</button>';
+          (selectable ? '' : ' disabled') + (matches(e) ? '' : ' hidden') + '>' + rowText + '</button>';
       const kids = expanded
         ? '<div class="browerow__kids">' + treeStatus(v.nodes, e.path) +
           '<ul class="browlist browlist--tree">' + treeRows(v, e.path, browse, activePath) + '</ul>' +
           (child.truncated ? TREE_TRUNCATED_HINT : '') + '</div>'
         : '';
-      return '<li class="browerow browerow--tree"><div class="browerow__line">' + twist + nameBtn + '</div>' + kids + '</li>';
+      return '<li class="browerow browerow--tree"' + (matches(e) ? '' : ' hidden') + '><div class="browerow__line">' + twist + nameBtn + '</div>' + kids + '</li>';
     })
     .join('');
 }

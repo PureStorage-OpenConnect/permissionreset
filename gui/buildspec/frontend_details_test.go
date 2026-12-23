@@ -160,8 +160,8 @@ function primaries(html) { return (String(html).match(/btn--primary/g) || []).le
 	// Filter: only the selected folder's entries are filtered (case-insensitive).
 	const filt = renderTreeDialog(Object.assign({}, folderVm, { filter: 'READ' }));
 	contains('filter keeps the case-insensitive match', filt, 'readme.md');
-	notContains('filter drops the non-matching entry row', filt, 'data-action="tree-select" data-kind="dir" data-isdir="1" data-path="/data/templates/&lt;img onerror=1&gt;"');
-	notContains('filter drops the non-matching entry name', filt, '&lt;img onerror=1&gt;</button>');
+	ok('filter hides the non-matching entry row without removing it', /data-action="tree-select" data-kind="dir" data-isdir="1" data-path="\/data\/templates\/&lt;img onerror=1&gt;"[^>]*hidden/.test(filt));
+	ok('filter hides the non-matching entry name', /&lt;img onerror=1&gt;<\/button>/.test(filt) && /data-path="\/data\/templates\/&lt;img onerror=1&gt;"[^>]*hidden/.test(filt));
 	contains('filter leaves the root listing alone', filt, 'notes.txt');
 	const filtNone = renderTreeDialog(Object.assign({}, folderVm, { filter: 'zzz-none' }));
 	contains('filter with no matches says so', filtNone, 'No name here matches the filter.');

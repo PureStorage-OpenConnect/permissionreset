@@ -48,7 +48,7 @@ import {
 import { plainError, isAuditProofFailure } from './errors.mjs';
 import { validateFolder, cleanPosix, hasPaddedSegment, PADDED_PATH_MESSAGE } from './folder.mjs';
 import { scanHeadline, applyHeadline } from './verdicts.mjs';
-import { acksFor, ackKey } from './apply-gate-ui.mjs';
+import { acksFor, ackKey, confirmState } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
 import { actionId, actionState } from './actions.mjs';
 import { cliBlock } from './cli.mjs';
@@ -87,6 +87,10 @@ const S = {
   preview: { progress: null, errorText: '', expiresAt: 0 },
   applyOp: { progress: null, errorText: '', saveError: '', shownResult: false },
   applyDisconnectUnknown: false,
+  pointerDown: false,
+  pointerTimer: null,
+  renderPending: false,
+  expiryShown: '',
   acksStored: null,
   applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
   err: null, // {error, stage, action:{id,label}}
@@ -101,6 +105,7 @@ const S = {
   arrowTimer: null,
   proofTimer: null,
   proofInFlight: false,
+  proofFlight: null,
   // A typed Open path cannot be proved until its directory listing succeeds.
   // Rows and crumbs already name directories known by the tree.
   selectedDirConfirmed: false,
@@ -473,6 +478,7 @@ function scanVm() {
     specStale: !!S.flow.spec && !acceptedSpecIsFresh(),
     busy: S.build.busy,
     hasResult: !!(S.flow.scan && S.flow.scan.report),
+    applyFinished: !!S.flow.applyFinished,
     // The "Edit folder" view opened from a finished VERIFY must be able to
     // back out: Build is locked after a completed apply, so the honest exit
     // there is the Verify result. Everywhere else Back goes to Build.
@@ -658,6 +664,15 @@ function disconnectHtml() {
 }
 
 function render() {
+  if (S.pointerDown) {
+    S.renderPending = true;
+    return;
+  }
+  S.renderPending = false;
+  paint();
+}
+
+function paint() {
   if (!permissionReadPending()) S.inlineNote = '';
   const key = renderScreenKey(S);
   const viewKey = renderViewKey(S, S.flow.current === 'apply' ? applyPhase() : '');
@@ -762,6 +777,7 @@ async function loadExports() {
     if (!settleOp(S.ops, 'exports', token, 'done', res)) return;
     S.exports = (res && res.exports) || [];
     if (S.flow.current === 'connect' && !S.err) render();
+    else syncActionControls(main);
   } catch (e) {
     settleOp(S.ops, 'exports', token, 'failed', e);
     /* export discovery is optional; the field always accepts a typed path */
@@ -770,6 +786,7 @@ async function loadExports() {
 
 function finishDisconnected(applyRecord, teardownError) {
   S.proofInFlight = false;
+  S.proofFlight = null;
   connectionEstablished(S.ops);
   if (applyRecord) S.ops.slots.apply = { ...applyRecord, phase: 'unknown' };
   endProof();
@@ -857,6 +874,7 @@ async function doConnect() {
   const attempt = ++S.connectAttempt;
   const replacing = !!(S.flow.connected && S.connectRes);
   S.proofInFlight = false;
+  S.proofFlight = null;
   const applyRefusalCouldPreserve = operation('apply').phase === 'running' || operation('apply').phase === 'unknown';
   if (!applyRefusalCouldPreserve) {
     retireAll(S.ops, 'replaced by a new Connect');
@@ -1060,7 +1078,10 @@ function loadBuildTreeDir(path) {
     n.loading = false;
     n.error = ((e && e.message) || 'could not list this folder');
   }).then(() => {
-    if (S.flow.current === 'build') render();
+    if (S.flow.current === 'build') {
+      render();
+      filterTreeRows(main);
+    }
   });
 }
 
@@ -1197,6 +1218,8 @@ async function proveTestFolder(dir) {
   dispatchBrowse({ type: 'proofStarted', dir: target });
   const attempt = S.browse.proof.attempt;
   const generation = S.sessionGen;
+  const flight = { attempt, generation };
+  S.proofFlight = flight;
   render();
   try {
     await api.proveReads(target);
@@ -1211,7 +1234,10 @@ async function proveTestFolder(dir) {
     if (generation !== S.sessionGen) return;
     dispatchBrowse({ type: 'proofFailed', dir: target, attempt, error: (e && e.message) || String(e) });
   } finally {
-    S.proofInFlight = false;
+    if (S.proofFlight === flight) {
+      S.proofInFlight = false;
+      S.proofFlight = null;
+    }
   }
   render();
 }
@@ -1655,6 +1681,7 @@ function doBack(to) {
   S.flow = reduce(S.flow, { type: 'back', to });
   if (dropId) invalidateBackendPreview();
   if (to !== 'apply') S.applySub = 'summary';
+  if (to === 'apply') S.applyOp.shownResult = !!S.flow.apply;
   if (to === 'build') initBuildTree();
   render();
 }
@@ -1781,6 +1808,7 @@ onSessionLost((payload) => {
   S.closeBlocked = '';
   retireAll(S.ops, err.sentence);
   S.proofInFlight = false;
+  S.proofFlight = null;
   S.dialog = null; // item 20: a dialog browsing a dead session has nothing left to list
   endProof();
   // A capture in flight dialed the dead session; retire its reply. The
@@ -1833,6 +1861,7 @@ function liveConnectGate() {
   // Connect opens on server, export and identity alone.
   const btn = main.querySelector('[data-action="connect"]');
   if (btn) btn.disabled = !actionState(actionView(), 'connect').enabled;
+  syncActionControls(main);
 }
 
 // exemplarEdited is the single invalidation for moved examples and fresh
@@ -1883,9 +1912,18 @@ function filterTreeRows(root) {
   for (const row of rows) {
     const path = String(row.dataset.path || '');
     const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
-    if (!needle || name.includes(needle)) row.removeAttribute('hidden');
-    else row.setAttribute('hidden', '');
+    const matches = !needle || name.includes(needle);
+    row.hidden = !matches;
+    const container = typeof row.closest === 'function' ? row.closest('li') : null;
+    if (container) container.hidden = !matches;
   }
+  const emptyNotices = root.querySelectorAll('[data-tree-filter-empty]') || [];
+  const anyMatch = rows.some((row) => {
+    const path = String(row.dataset.path || '');
+    const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+    return !needle || name.includes(needle);
+  });
+  for (const notice of emptyNotices) notice.hidden = anyMatch;
 }
 
 function liveScanGate() {
@@ -1903,7 +1941,13 @@ function liveScanGate() {
     if (typeof fb.setAttribute === 'function') fb.setAttribute('class', fb.className);
   }
   const box = main.querySelector('[data-field="f-whole"]');
-  if (box) box.disabled = !wholeExportAvailable(c);
+  if (box) {
+    const checked = S.form.wholeExport && wholeExportAvailable(c);
+    box.disabled = !wholeExportAvailable(c);
+    box.checked = checked;
+    if (checked) box.setAttribute('checked', '');
+    else box.removeAttribute('checked');
+  }
   // Review round 2, item 7: a folder keystroke here can INVALIDATE the
   // verify/apply that made Back lead to Verify (the "Edit folder" escape
   // opened from a finished Verify). Navigation refreshes with the results:
@@ -1965,6 +2009,24 @@ function updateExcludesView(before) {
   setTimeout(render, 0);
 }
 
+function pointerPressed() {
+  S.pointerDown = true;
+  if (S.pointerTimer) clearTimeout(S.pointerTimer);
+  S.pointerTimer = setTimeout(pointerReleased, 500);
+}
+function pointerReleased() {
+  if (S.pointerTimer) clearTimeout(S.pointerTimer);
+  S.pointerTimer = null;
+  S.pointerDown = false;
+  if (S.renderPending) setTimeout(render, 0);
+}
+// Async replies may land during a native pointer sequence. Keep the pressed
+// node alive until mouseup/click/cancel (or a bounded safety timeout).
+document.addEventListener('mousedown', pointerPressed, true);
+document.addEventListener('mouseup', pointerReleased, true);
+document.addEventListener('click', pointerReleased, true);
+document.addEventListener('pointercancel', pointerReleased, true);
+
 main.addEventListener('input', (ev) => {
   S.actionNotice = '';
   const t = ev.target;
@@ -2020,6 +2082,26 @@ main.addEventListener('compositionend', (ev) => {
   setTimeout(render, 0);
 });
 
+function syncConfirmReasons() {
+  const list = main.querySelector('.reasons');
+  const p = S.flow.preview;
+  if (!list || !p) return;
+  const target = applyTarget();
+  const wholeExportRoot = !!(target.export && target.folder && cleanPosix(target.folder) === cleanPosix(target.export));
+  const acks = acksFor(S.acksStored, p.previewId);
+  const state = confirmState({
+    previewId: p.previewId,
+    previewExpired: previewExpired(),
+    ackRecovery: !!acks.ackRecovery,
+    ackCanary: !!acks.ackCanary,
+    wholeExportRoot,
+    ackWholeExport: !!acks.ackWholeExport,
+  });
+  list.innerHTML = state.reasons.map((reason) => '<li class="reasons__item">' + screens.esc(reason) + '</li>').join('');
+  if (state.reasons.length) list.removeAttribute('hidden');
+  else list.setAttribute('hidden', '');
+}
+
 main.addEventListener('change', (ev) => {
   const t = ev.target;
   if (!t || !t.dataset) return;
@@ -2044,11 +2126,7 @@ main.addEventListener('change', (ev) => {
       ackWholeExport: t.id === 'ack-whole' ? !!t.checked : cur.ackWholeExport,
     };
     S.acksStored = next;
-    const reasons = main.querySelector('.reasons');
-    if (reasons) {
-      if (actionState(actionView(), 'apply-now').enabled) reasons.setAttribute('hidden', '');
-      else reasons.removeAttribute('hidden');
-    }
+    syncConfirmReasons();
     syncActionControls(main);
   }
 });
@@ -2295,11 +2373,13 @@ function loadTreeDir(my, path) {
     n.truncated = !!(res && res.truncated);
     n.loading = false;
     render();
+    filterTreeRows(dialogHost);
   }).catch((e) => {
     if (generation !== S.sessionGen || S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return;
     n.loading = false;
     n.error = ((e && e.message) || 'could not list this folder');
     render();
+    filterTreeRows(dialogHost);
   });
 }
 
@@ -2535,7 +2615,13 @@ document.addEventListener('keydown', (ev) => {
 // renders; every decision point (enter-confirm, apply-now) re-checks at its
 // own instant.
 setInterval(() => {
-  if (S.flow.preview && S.preview.expiresAt > 0 && applyPhase() === 'confirm' && Date.now() > S.preview.expiresAt) {
+  const p = S.flow.preview;
+  if (!p) {
+    S.expiryShown = '';
+    return;
+  }
+  if (p.previewId && S.preview.expiresAt > 0 && applyPhase() === 'confirm' && Date.now() > S.preview.expiresAt && S.expiryShown !== p.previewId) {
+    S.expiryShown = p.previewId;
     render();
   }
 }, 30000);
