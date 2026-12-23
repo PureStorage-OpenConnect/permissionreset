@@ -113,7 +113,7 @@ click('disconnect');
 has('scan-stop explanation while Disconnect pends', 'Stopping the running scan, then disconnecting.');
 await replyApi(apiCalls('disconnect')[0], {});
 assertScreen('successful Disconnect returns to Connect', 'Connect to your FlashBlade');
-has('successful Disconnect notice', 'Disconnected. Nothing was changed on the server.');
+has('successful Disconnect notice', 'Disconnected.');
 lacks('running Scan state cleared', 'Scanning /data/projects');
 `)
 }
@@ -131,7 +131,7 @@ click('disconnect');
 has('preview-stop explanation while Disconnect pends', 'Stopping the running scan, then disconnecting.');
 await replyApi(apiCalls('disconnect')[0], {});
 assertScreen('successful preview Disconnect returns to Connect', 'Connect to your FlashBlade');
-has('disconnect success notice', 'Disconnected. Nothing was changed on the server.');
+has('disconnect success notice', 'Disconnected.');
 `)
 }
 
@@ -175,7 +175,7 @@ click('disconnect');
 await rejectApi(apiCalls('disconnect')[0], 'an apply is running; wait for it to finish');
 has('Go Apply refusal is shown inline', 'an apply is running; wait for it to finish');
 has('unknown Apply state survives refused Disconnect', 'The connection was lost while applying. The outcome is not known yet.');
-lacks('refused Disconnect shows no success notice', 'Disconnected. Nothing was changed on the server.');
+lacks('refused Disconnect shows no success notice', 'Disconnected.');
 `)
 }
 
@@ -189,7 +189,7 @@ await rejectApi(apiCalls('disconnect')[0], 'an apply is running; wait for it to 
 assertScreen('refused Disconnect stays on Build', 'Build the spec');
 has('refusal is visible', 'an apply is running; wait for it to finish');
 has('connected shell still offers Disconnect', 'data-action="disconnect"');
-lacks('refusal never prints success', 'Disconnected. Nothing was changed on the server.');
+lacks('refusal never prints success', 'Disconnected.');
 `)
 }
 
@@ -201,7 +201,7 @@ holdApi('disconnect');
 click('disconnect');
 await replyApi(apiCalls('disconnect')[0], {});
 assertScreen('Disconnect lands on Connect', 'Connect to your FlashBlade');
-has('disconnect notice', 'Disconnected. Nothing was changed on the server.');
+has('disconnect notice', 'Disconnected.');
 lacks('old Apply result cleared', 'Objects updated');
 lacks('old connection identity cleared', 'Running as uid');
 await connectFlow();

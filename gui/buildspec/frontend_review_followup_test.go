@@ -24,7 +24,7 @@ click('disconnect');
 queueWails('apply:done', applyDone(61));
 await replyApi(apiCalls('disconnect')[0], {});
 has('unfinished Apply Disconnect is explicitly unknown', 'Disconnected while Apply was unfinished. The outcome is not known yet.');
-lacks('unfinished Apply never claims no change', 'Disconnected. Nothing was changed on the server.');
+lacks('unfinished Apply never claims no change', 'Disconnected.');
 await fireNextEvent();
 has('late Apply Done still settles as history', 'This report is history from a previous run.');
 `)
@@ -189,4 +189,18 @@ eq('reveal uses bounds when offsetParent differs', scroller.scrollTop, 640);
 report();
 `, url)
 	runNodeDriver(t, "selected_row_reveal_pane_relative_bounds.mjs", driver)
+}
+
+func TestDisconnectNeverClaimsNothingChanged(t *testing.T) {
+	runScheduledDriver(t, "disconnect_no_unchanged_claim.mjs", "", `
+await bootReady();
+await fullApplyJourney();
+holdApi('disconnect');
+click('disconnect');
+await replyApi(apiCalls('disconnect')[0], {});
+assertScreen('Disconnect lands on Connect', 'Connect to your FlashBlade');
+has('plain disconnect banner', 'Disconnected.');
+lacks('no claim about server state after a finished Apply', 'Nothing was changed');
+lacks('no claim about server state, any wording', 'changed on the server');
+`)
 }

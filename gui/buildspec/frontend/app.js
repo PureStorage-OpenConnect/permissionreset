@@ -797,7 +797,7 @@ function finishDisconnected(applyRecord, teardownError) {
     S.flow = { ...S.flow, applyRunning: true, current: 'apply' };
     S.banner = teardownError ? 'Disconnected, but teardown reported an error.' : '';
   } else {
-    S.banner = teardownError ? 'Disconnected, but teardown reported an error.' : 'Disconnected. Nothing was changed on the server.';
+    S.banner = teardownError ? 'Disconnected, but teardown reported an error.' : 'Disconnected.';
   }
   S.actionNotice = teardownError || '';
   render();
