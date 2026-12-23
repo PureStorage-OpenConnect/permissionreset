@@ -9,11 +9,9 @@ import (
 	"testing"
 )
 
-// TestFrontendScanIDGuard exercises frontend/scanid.mjs -- the pure scan-id
-// guard behind the Scan and Cancel buttons and the scan, preview and apply
-// event streams -- with node, including the gated-promise sequence where a
-// scan's own done event is delivered before its StartScan reply and a later
-// reply must not overwrite the scan now on screen. It also syntax-checks every
+// TestFrontendScanIDGuard exercises the legacy pure scan-id helpers with node.
+// Live helpers reject null/undefined wildcards; app.js now uses ops.mjs for
+// early-event buffering, generation ownership and cancellation. It also syntax-checks every
 // frontend script (node --check, per the GUI review) and checks the wiring
 // the linear-flow UI relies on: app.js still routes every scan/preview/apply
 // event and reply through the scanid guards, and neither the controller nor
@@ -32,13 +30,15 @@ func TestFrontendScanIDGuard(t *testing.T) {
 	}
 	appStr := string(appJS)
 	for _, want := range []string{
-		// Every guard from scanid.mjs is imported and called by the
-		// controller: a late event or reply must never move the screen.
-		"scanEventIsCurrent",
-		"opEventIsCurrent",
-		"launchReplyIsCurrent",
-		"opReplyIsCurrent",
-		"cancelReplyIsCurrent",
+		// The operation owner, not the legacy null-wildcard helpers,
+		// controls every live event and launch/cancel reply.
+		"beginOp",
+		"launchReply",
+		"opEvent",
+		"settleOp",
+		"beginCancel",
+		"finishCancel",
+		"retireAll",
 		// Plain-language errors and the flow machine the UI is driven by.
 		"plainError",
 		"reduce(",
@@ -68,7 +68,7 @@ func TestFrontendScanIDGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"app.js", "api.js", "screens.mjs", "cli.mjs", "scanid.mjs", "reportlines.mjs", "flow.mjs", "verdicts.mjs", "errors.mjs", "folder.mjs", "apply-gate-ui.mjs", "aclview.mjs", "renderkeep.mjs"} {
+	for _, f := range []string{"app.js", "api.js", "screens.mjs", "cli.mjs", "scanid.mjs", "reportlines.mjs", "flow.mjs", "verdicts.mjs", "errors.mjs", "folder.mjs", "apply-gate-ui.mjs", "aclview.mjs", "renderkeep.mjs", "ops.mjs"} {
 		out, err := exec.Command(node, "--check", filepath.Join(frontend, f)).CombinedOutput()
 		if err != nil {
 			t.Fatalf("node --check %s: %v\n%s", f, err, out)
@@ -82,8 +82,8 @@ import { scanEventIsCurrent, cancelReplyIsCurrent, launchReplyIsCurrent } from %
 const cases = [
   ["event for the tracked scan passes", scanEventIsCurrent(7, 7), true],
   ["event for an older scan is dropped", scanEventIsCurrent(8, 7), false],
-  ["untagged report (restart restore) passes", scanEventIsCurrent(7, undefined), true],
-  ["event before the launch reply lands passes", scanEventIsCurrent(null, 5), true],
+  ["untagged live event is dropped", scanEventIsCurrent(7, undefined), false],
+  ["event before the launch reply is not accepted by a wildcard", scanEventIsCurrent(null, 5), false],
   ["cancel reply for the clicked scan applies", cancelReplyIsCurrent(7, 7), true],
   ["cancel reply after a newer scan started is dropped", cancelReplyIsCurrent(7, 8), false],
   ["cancel reply once its scan finished is dropped", cancelReplyIsCurrent(7, null), false],
@@ -92,13 +92,9 @@ const cases = [
   ["launch reply after a newer launch is dropped", launchReplyIsCurrent(1, 2), false],
 ];
 
-// The gated-promise sequence app.js guards against, driven the way the panel
-// is actually driven: a launch numbers itself (doStartScan), a settled StartScan
-// reply fills in the tracked id only while its number is still the latest
-// (launchReplyIsCurrent), and a scan event moves the panel only when its id
-// matches the tracked one (scanEventIsCurrent). Here scan A's done event is
-// delivered BEFORE A's StartScan reply, the operator launches B in between, and
-// A's reply arrives last -- it must not take B's id away.
+// Legacy sequence model: concrete-id checks plus a latest-launch token keep a
+// late A reply from taking B's slot. The early event is rejected here; the
+// controller's ops.mjs buffer/replay behavior has separate property tests.
 let latestSeq = 0;
 const panel = { id: null, running: false, done: null };
 function launch() { // the click: state reset, StartScan promise now in flight
@@ -127,7 +123,7 @@ launchReply(seqA, 1); // A's late reply: dropped by the launch token
 const tookBDone = doneEvent(2); // B finishes
 
 cases.push(
-  ["A's early completion is accepted", tookADone, true],
+  ["A's early completion is not accepted by the legacy wildcard", tookADone, false],
   ["B's completion survives A's late reply", tookBDone, true],
   ["B is the report on screen", panel.done, 2],
   ["the panel is not stuck on Scanning", panel.running, false],

@@ -217,16 +217,17 @@ eq('folder change keeps the session', fb.connected, true);
 eq('folder change keeps the connected server/export', [fb.target.server, fb.target.export], ['a.example', '/data']);
 eq('folder change lands on the scan step to rescan', fb.current, 'scan');
 
-// Session rules: losing it kills authorizations but not results; a
-// reconnect to the SAME target keeps results but its confirmation is fresh;
-// a reconnect to a DIFFERENT target clears from step 1.
+// Session loss keeps results only until the next successful Connect. Every
+// new connection generation, same or different target, starts fresh at Build.
 let sess = reduce(sm, { type: 'sessionLost' });
 eq('session lost drops the unlock', sess.scanAuthorized, false);
 eq('session lost clamps to connect', sess.current, 'connect');
 eq('session lost keeps the spec', sess.spec && sess.spec.specYaml, 'protocol: nfsv4');
 eq('session lost keeps the scan report', sess.scan && sess.scan.report.verdict, 'mismatches');
 sess = reduce(sess, { type: 'connected', server: 'a.example', export: '/data' });
-eq('same-target reconnect keeps the scan report', sess.scan && sess.scan.report.verdict, 'mismatches');
+eq('same-target reconnect clears the scan report', sess.scan, null);
+eq('same-target reconnect clears the accepted spec', sess.spec, null);
+eq('same-target reconnect lands on Build', sess.current, 'build');
 eq('same-target reconnect does not unlock apply', canPreview(sess), false);
 let disc = reduce(sm, { type: 'disconnected' });
 eq('disconnect behaves like a session loss for the unlock', disc.scanAuthorized, false);
@@ -293,7 +294,7 @@ eq('a failed preview stores no frozen scope', [fz.preview, fz.previewReport !== 
 let rl = reduce(sm, { type: 'sessionLost' });
 eq('session loss clamps to connect', rl.current, 'connect');
 rl = reduce(rl, { type: 'connected', server: 'a.example', export: '/data' });
-eq('same-target reconnect moves to Scan (spec exists)', rl.current, 'scan');
+eq('same-target reconnect moves to Build with no old spec', rl.current, 'build');
 eq('reconnect does not restore the unlock', canPreview(rl), false);
 eq('reconnect keeps Apply locked', canEnter(rl, 'apply'), false);
 const rl2 = reduce({ ...rl, spec: null, current: 'connect' }, { type: 'connected', server: 'a.example', export: '/data' });
@@ -314,8 +315,8 @@ import { opEventIsCurrent, opReplyIsCurrent } from %q;
 
 eq('preview event for the tracked op passes', opEventIsCurrent(7, 7), true);
 eq('preview event for an older op is dropped', opEventIsCurrent(8, 7), false);
-eq('untagged event passes', opEventIsCurrent(7, undefined), true);
-eq('event before the launch reply lands passes', opEventIsCurrent(null, 5), true);
+eq('untagged live event is dropped', opEventIsCurrent(7, undefined), false);
+eq('event before launch reply is not accepted by a wildcard', opEventIsCurrent(null, 5), false);
 eq('reply of the latest launch applies', opReplyIsCurrent(2, 2), true);
 eq('reply after a newer launch is dropped', opReplyIsCurrent(1, 2), false);
 

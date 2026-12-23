@@ -469,30 +469,28 @@ await waitForHtml('Owner id: 1000', 'replacement folder read');
 click('use-as-folder-example');
 lacks('no Continue survives a changed mark', 'data-action="continue-scan"');
 
-// The same rule must hold on the Scan side: reconnect to the SAME target
-// (the flow lands there whenever a spec stands) — Scan starts with the
-// folder still filled, and its button must be locked for the contradicted
-// spec, or a fresh scan would re-open Preview apply from old bytes.
+// Reconnect is a stronger fence: it clears the contradicted spec, example
+// marks and proof. No stale Continue or Preview can survive it.
 click('back', { step: 'connect' });
 await waitForHtml('Connect to your FlashBlade', 'Back to Connect');
 click('connect');
-await waitForHtml('Folder to repair', 'reconnect lands on Scan (a spec stands)');
-has('Scan is locked for the contradicted spec', 'data-action="start-scan" disabled');
-has('the Scan screen says why', 'The examples changed since this spec was accepted');
-
-// Restore the original folder example; the fresh capture then unlocks Scan.
-click('back', { step: 'build' });
-await waitForHtml('Build the spec', 'Build again');
+await waitForHtml('Build the spec', 'same-target reconnect starts at Build');
 await waitForHtml('data-path="/data/templates"', 'Build tree reloaded after reconnect');
+lacks('reconnect leaves no Continue', 'data-action="continue-scan"');
+has('reconnect leaves Use This Spec disabled without examples', 'data-action="use-spec" disabled');
+
+// A fresh proof, reads and capture authorize a fresh Scan.
 await proveJourney('/data/scratch');
-click('tree-toggle', { path: '/data/templates' });
 click('tree-select', { path: '/data/templates', isdir: '1' });
-await waitForHtml('Own entries', 'original folder read');
+await waitForHtml('Own entries', 'fresh folder read');
 click('use-as-folder-example');
+await waitForHtml('data-path="/data/templates/file.txt"', 'fresh file listed');
+click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+await waitForHtml('Group id: 101', 'fresh file read');
+click('use-as-file-example');
 click('use-spec');
-await waitForHtml('These permissions changed since you viewed them.', 'proof-ended baselines require staged capture');
-click('use-spec');
-await waitForHtml('Folder to repair', 'back on Scan after staged acceptance');
+await waitForHtml('Folder to repair', 'fresh capture accepted after reconnect');
+input('f-folder', '/data/projects');
 has('the fresh spec unlocks Scan again', 'data-action="start-scan">Scan</button>');
 const scanDone2 = new Promise((res) => m.onScanDone(res));
 click('start-scan');
@@ -593,16 +591,11 @@ await waitForHtml('reconnect on the Connect screen', 'loss lands on Connect');
 click('connect');
 await waitForHtml('Build the spec', 'reconnected to Build');
 await waitForHtml('data-path="/data/templates"', 'tree reloaded after reconnect');
-has('old proof ended for selected file', 'Select a folder first. The test folder must be a folder, not a file.');
-has('marks survived reconnect', 'Folder example');
+has('old proof ended with the old selection', 'Choose a test folder to show permissions');
+lacks('example marks cleared on reconnect', 'Folder example');
 lacks('no old read chip survived', '>read<');
-
-// The old baselines are null, so even an identical fresh capture stages for
-// a deliberate second press instead of accepting old connection bytes.
-click('use-spec');
-await waitForHtml('These permissions changed since you viewed them.', 'identical capture after reconnect staged');
-click('use-spec');
-await waitForHtml('Folder to repair', 'second press accepted fresh capture');
+has('fresh examples are required after reconnect', 'data-action="use-spec" disabled');
+lacks('no old connection capture can be accepted', 'These permissions changed since you viewed them.');
 `)
 }
 
@@ -750,7 +743,7 @@ click('start-verify'); await verifyDone;
 await waitForHtml('data-action="edit-folder"', 'Verify finished; Edit folder offered');
 
 click('edit-folder');
-has('Back leads to Verify while that result stands', 'data-action="back" data-step="verify"');
+has('Back leads to Apply while that result stands', 'data-action="back" data-step="apply"');
 
 input('f-folder', '/data/ediscovery');
 has('the folder keystroke re-targeted Back to Build', 'data-action="back" data-step="build"');

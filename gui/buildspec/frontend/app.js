@@ -1,8 +1,8 @@
 // app.js — the thin controller of the linear-flow app. ALL markup lives in
 // screens.mjs (pure, node-testable); this file owns:
-//   - state (flow.mjs machine + form fields + per-operation tracking),
-//   - the api.js calls and the event listeners, with the id guards from
-//     scanid.mjs deciding which event may move the screen,
+//   - state (flow.mjs machine + form fields + the ops.mjs operation owner),
+//   - the api.js calls and the event listeners, with generation-scoped tokens
+//     and concrete backend ids deciding which event may move the screen,
 //   - one delegated click/change/submit path on the main container,
 //   - focus: screen-key changes focus the heading; same-screen redraws keep
 //     focus, caret, pane scroll and open disclosures through renderkeep.mjs,
@@ -40,14 +40,11 @@ import {
   onSessionLost,
   onCloseBlocked,
 } from './api.js';
-import { initialFlow, reduce, canPreview } from './flow.mjs';
+import { initialFlow, reduce, canPreview, canEnter } from './flow.mjs';
 import {
-  scanEventIsCurrent,
-  cancelReplyIsCurrent,
-  launchReplyIsCurrent,
-  opEventIsCurrent,
-  opReplyIsCurrent,
-} from './scanid.mjs';
+  createOps, opSlot, beginOp, launchReply, opEvent, settleOp,
+  beginCancel, finishCancel, retireOp, retireAll, connectionEstablished,
+} from './ops.mjs';
 import { plainError, isAuditProofFailure } from './errors.mjs';
 import { validateFolder, cleanPosix, hasPaddedSegment, PADDED_PATH_MESSAGE } from './folder.mjs';
 import { scanHeadline, applyHeadline } from './verdicts.mjs';
@@ -78,9 +75,10 @@ const S = {
   // pre-scan folder inputs INSTEAD of a finished result, without launching
   // anything; a scan launch, a Back or any step change clears it.
   scanEdit: false,
-  scan: { running: false, asVerify: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', saveError: '' },
-  preview: { running: false, id: null, latestSeq: 0, rev: 0, progress: null, cancelling: false, errorText: '', expiresAt: 0 },
-  applyOp: { running: false, id: null, latestSeq: 0, progress: null, errorText: '', saveError: '', shownResult: false },
+  ops: createOps(),
+  scan: { progress: null, errorText: '', saveError: '' },
+  preview: { progress: null, errorText: '', expiresAt: 0 },
+  applyOp: { progress: null, errorText: '', saveError: '', shownResult: false },
   acksStored: null,
   applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
   err: null, // {error, stage, action:{id,label}}
@@ -136,6 +134,10 @@ const S = {
   // blocking message (item 18).
   fatal: backendMissing || '',
 };
+
+const operation = (name) => opSlot(S.ops, name);
+const operationRunning = (name) => operation(name).phase === 'running';
+const anyOperationRunning = () => ['scan', 'preview', 'apply', 'capture', 'exports', 'history', 'save'].some(operationRunning) || S.build.busy;
 
 const main = document.getElementById('main');
 const dialogHost = document.getElementById('dialog-host');
@@ -227,7 +229,7 @@ function frozenTarget(preview) {
 //     (what the next preview will run on — the B the operator is heading
 //     into), falling back to the committed form when nothing has run.
 function applyTarget() {
-  if (S.applyOp.running && S.applyLast) return S.applyLast;
+  if ((operationRunning('apply') || operation('apply').phase === 'unknown') && S.applyLast) return S.applyLast;
   if (S.flow.preview) return frozenTarget(S.flow.preview);
   if (S.applyOp.shownResult && S.flow.apply) return S.applyLast || frozenTarget({ report: S.flow.apply.report });
   if (S.flow.scan && S.flow.scan.report) return frozenTarget({ report: S.flow.scan.report, excludes: excludesList() });
@@ -244,7 +246,7 @@ function applyTarget() {
 function scopeChanged(event) {
   S.inputRev++;
   S.flow = reduce(S.flow, event || { type: 'scopeChanged' });
-  if (S.flow.preview || S.preview.running) {
+  if (S.flow.preview || operationRunning('preview')) {
     api.invalidatePreview().catch(() => {});
   }
 }
@@ -292,8 +294,9 @@ function showError(stage, raw) {
 // ---------------------------------------------------------------------
 
 function applyPhase() {
-  if (S.applyOp.running) return 'running';
-  if (S.preview.running) return 'preview-running';
+  if (operation('apply').phase === 'unknown') return 'unknown';
+  if (operationRunning('apply')) return 'running';
+  if (operationRunning('preview')) return 'preview-running';
   if (S.applyOp.shownResult && S.flow.apply) return 'result';
   if (S.applySub === 'confirm' && S.flow.preview) return 'confirm';
   return 'preview';
@@ -381,13 +384,13 @@ function buildVm() {
 // previous step again. app.js recomputes it live as the folder field is typed
 // (liveScanGate), so Back lands on the right step on the FIRST click.
 function scanBackTo() {
-  return (S.flow.verify && S.flow.verify.report) || S.flow.applyFinished ? 'verify' : 'build';
+  return (S.flow.verify && S.flow.verify.report) || S.flow.applyFinished ? 'apply' : 'build';
 }
 
 function scanVm() {
   const t = committedTarget();
-  if (S.scan.running && !S.scan.asVerify) {
-    return { phase: 'running', target: t, progress: S.scan.progress, cancelling: S.scan.cancelling };
+  if (operationRunning('scan') && operation('scan').mode !== 'verify') {
+    return { phase: 'running', target: t, progress: S.scan.progress, cancelling: operation('scan').cancelling };
   }
   if (S.flow.scan && S.flow.scan.report && !S.scanEdit) {
     return {
@@ -395,6 +398,9 @@ function scanVm() {
       target: t,
       report: S.flow.scan.report,
       historical: !!S.flow.scan.historical,
+      outdated: !!S.flow.scan.outdated,
+      applyFinished: !!S.flow.applyFinished,
+      backTo: scanBackTo(),
       errorText: S.scan.errorText,
       saveError: S.scan.saveError,
       excludesText: S.form.excludesText,
@@ -438,8 +444,10 @@ function applyVm() {
   const vm = {
     phase,
     target: t,
+    connected: !!S.flow.connected,
     progress: phase === 'running' ? S.applyOp.progress : S.preview.progress,
-    cancelling: S.preview.cancelling,
+    cancelling: operation('preview').cancelling,
+    newSpecBusy: anyOperationRunning(),
     errorText: S.preview.errorText,
     cli: cliBlock('apply', cliVm()),
     logs: S.logs,
@@ -466,8 +474,8 @@ function applyVm() {
 
 function verifyVm() {
   const t = committedTarget();
-  if (S.scan.running && S.scan.asVerify) {
-    return { phase: 'running', target: t, progress: S.scan.progress, cancelling: S.scan.cancelling };
+  if (operationRunning('scan') && operation('scan').mode === 'verify') {
+    return { phase: 'running', target: t, progress: S.scan.progress, cancelling: operation('scan').cancelling };
   }
   if (S.flow.verify && S.flow.verify.report) {
     return {
@@ -478,6 +486,7 @@ function verifyVm() {
       errorText: S.scan.errorText,
       saveError: S.scan.saveError,
       finished: S.finished,
+      newSpecBusy: anyOperationRunning(),
       cli: cliBlock('scan', cliVm()),
       logs: S.logs,
     };
@@ -653,11 +662,14 @@ function renderAfterRun() {
 }
 
 async function loadExports() {
+  const token = beginOp(S.ops, 'exports', { gen: S.sessionGen === null ? S.ops.gen : S.sessionGen });
   try {
     const res = await api.exports();
+    if (!settleOp(S.ops, 'exports', token, 'done', res)) return;
     S.exports = (res && res.exports) || [];
     if (S.flow.current === 'connect' && !S.err) render();
   } catch (e) {
+    settleOp(S.ops, 'exports', token, 'failed', e);
     /* export discovery is optional; the field always accepts a typed path */
   }
 }
@@ -668,6 +680,7 @@ async function doConnect() {
   // export and identity; the folder to repair is validated on the Scan screen.
   if (!connectVm().canConnect) return;
   const attempt = ++S.connectAttempt;
+  retireAll(S.ops, 'replaced by a new Connect');
   // End the old UI proof at Connect start, not after the handshake. This also
   // cancels an arrow-settle timer before it can issue another old-proof read.
   endProof();
@@ -698,6 +711,19 @@ async function doConnect() {
     if (S.connectAttempt !== attempt) return;
     S.banner = '';
     S.closeBlocked = '';
+    connectionEstablished(S.ops);
+    S.inputRev++;
+    S.browse = initialBrowse();
+    S.testFolderInput = '';
+    S.form.folder = '';
+    S.form.wholeExport = false;
+    S.form.excludesText = '';
+    S.build.accepted = null;
+    S.build.savedPath = '';
+    S.applyOp.shownResult = false;
+    S.applyLast = null;
+    S.acksStored = null;
+    S.finished = false;
     // A capture from the old connection must not land on the new session's
     // screen (and the frozen fields unlock with the new connection).
     discardPendingBuild();
@@ -734,6 +760,7 @@ async function doConnect() {
 // makes every older reply fail buildReplyIsCurrent; busy and the frozen
 // request die with it so the fields unlock.
 function discardPendingBuild() {
+  retireOp(S.ops, 'capture', 'capture discarded');
   S.build.seq++;
   S.build.busy = false;
   S.build.frozen = null;
@@ -1045,6 +1072,7 @@ async function useOneScreenSpec() {
   S.flow = reduce(S.flow, { type: 'specChanged' });
   S.inputRev++;
   const seq = ++S.build.seq;
+  const token = beginOp(S.ops, 'capture', { gen: S.sessionGen, inputRev: S.inputRev });
   const proofAttempt = S.browse.proof.attempt;
   S.build.reqGen = S.sessionGen;
   S.build.reqRev = S.inputRev;
@@ -1052,6 +1080,7 @@ async function useOneScreenSpec() {
   render();
   try {
     const build = await api.buildSpec({ folder: frozen.dir, file: frozen.file, probeDir: frozen.probe });
+    if (!settleOp(S.ops, 'capture', token, 'done', build)) return;
     // A current launch always completes its busy state, even when an example
     // edit makes its RESULT stale. An older launch cannot clear a newer one's
     // busy flag; discardPendingBuild already retired that older launch.
@@ -1077,7 +1106,8 @@ async function useOneScreenSpec() {
     dispatchBrowse({ type: 'staged', build: Object.assign({}, build, { error: build.refusal || '' }) });
     render();
   } catch (e) {
-    if (S.build.seq !== seq) return;
+    if (!settleOp(S.ops, 'capture', token, 'failed', e)) return;
+    if (!buildReplyIsCurrent(seq)) return;
     const raw = (e && e.message) || String(e);
     // The failed capture proof revokes the same browse proof that authorized
     // this launch. A stale reply must not end a newer proof or one on another
@@ -1109,21 +1139,24 @@ async function doSaveSpec() {
   if (staged) yaml = staged.yaml || '';
   if (!yaml && S.flow.spec && S.flow.spec.specYaml) yaml = S.flow.spec.specYaml;
   if (!yaml) return;
+  const token = beginOp(S.ops, 'save', { gen: S.sessionGen, inputRev: S.inputRev });
   try {
     const res = await api.saveSpec(yaml, 'permissionreset-spec.yaml');
+    if (!settleOp(S.ops, 'save', token, 'done', res)) return;
     if (res && res.path) {
       S.build.savedPath = res.path;
       render();
     }
   } catch (e) {
+    if (!settleOp(S.ops, 'save', token, 'failed', e)) return;
     showError('build', (e && e.message) || String(e));
     render();
   }
 }
 
 function startScanCommon(asVerify) {
-  if (S.scan.running) return;
-  if (S.preview.running || S.applyOp.running) return;
+  if (operationRunning('scan')) return;
+  if (operationRunning('preview') || operationRunning('apply')) return;
   if (refusePendingPermissionRead()) return;
   // Any launched scan replaces the "Edit folder" view with its own running
   // screen; the edit view is no longer on screen.
@@ -1161,15 +1194,10 @@ function startScanCommon(asVerify) {
     return;
   }
   S.flow = reduce(S.flow, { type: 'scanStarted' });
-  S.scan.running = true;
-  S.scan.asVerify = !!asVerify;
-  S.scan.id = null;
+  const token = beginOp(S.ops, 'scan', { inputRev: S.inputRev, mode: asVerify ? 'verify' : 'scan' });
   S.scan.progress = null;
-  S.scan.cancelling = false;
   S.scan.errorText = '';
   S.scan.saveError = '';
-  const seq = ++S.scan.latestSeq;
-  S.scan.rev = S.inputRev; // item 3: only this revision's result is accepted
   // Item 14: whole-export is canonical (folder == export after cleaning).
   // The scan walks the CANONICAL form of the field (validateFolder's clean;
   // the Go guard accepts an unclean absolute path and walks the clean form).
@@ -1183,15 +1211,16 @@ function startScanCommon(asVerify) {
     verify: !!asVerify,
   };
   if (isMock) req.total = 315; // mock-only knob: a short walk to watch
-  const p = api.startScan(req);
-  p.then((res) => {
-    if (!launchReplyIsCurrent(seq, S.scan.latestSeq)) return;
-    S.scan.id = res && res.id;
-    render();
+  api.startScan(req).then((res) => {
+    const launch = launchReply(S.ops, 'scan', token, res);
+    if (!launch.accepted) return;
+    for (const event of launch.events) {
+      if (event && event.report) handleScanDone(event);
+      else handleScanProgress(event);
+    }
+    if (!launch.events.length) render();
   }).catch((e) => {
-    if (S.scan.latestSeq !== seq) return;
-    S.scan.running = false;
-    S.scan.asVerify = false;
+    if (!launchReply(S.ops, 'scan', token, e).accepted) return;
     showError(asVerify ? 'verify' : 'scan', (e && e.message) || String(e));
     render();
   });
@@ -1199,30 +1228,23 @@ function startScanCommon(asVerify) {
 }
 
 async function doCancel() {
-  if (S.scan.cancelling) return;
-  const idAtClick = S.scan.running ? S.scan.id : S.preview.running ? S.preview.id : null;
-  const previewWasRunning = S.preview.running;
-  if (!S.scan.running && !previewWasRunning) return;
-  S.scan.cancelling = true;
-  S.preview.cancelling = true;
+  const name = operationRunning('scan') ? 'scan' : operationRunning('preview') ? 'preview' : null;
+  if (!name) return;
+  const token = operation(name).token;
+  if (!beginCancel(S.ops, name, token)) return;
   render();
   try {
     await api.cancelScan();
   } catch (e) {
-    // scan "already finishing" or a race with the done event: the done event
-    // (which the backend emits before CancelScan returns) owns the verdict.
+    // A Done racing the cancel owns the verdict. Its settlement also seals the
+    // operation token, so the later cancel reply cannot repaint or clear a
+    // replacement operation's independent cancelling flag.
   }
-  // The reply must not flip a NEWER operation's Cancel button back on:
-  if (!cancelReplyIsCurrent(idAtClick, S.scan.running ? S.scan.id : S.preview.running ? S.preview.id : null)) {
-    if (S.scan.running || S.preview.running) return; // a newer op owns the UI now
-  }
-  S.scan.cancelling = false;
-  S.preview.cancelling = false;
-  render();
+  if (finishCancel(S.ops, name, token)) render();
 }
 
 function launchPreview() {
-  if (S.preview.running || S.applyOp.running || S.scan.running) return;
+  if (operationRunning('preview') || operationRunning('apply') || operationRunning('scan')) return;
   if (refusePendingPermissionRead()) return;
   if (S.flow.spec && !acceptedSpecIsFresh()) {
     showError('apply', SPEC_STALE_SENTENCE);
@@ -1242,27 +1264,26 @@ function launchPreview() {
   // the operator clicked "Preview apply again" and got the old write's
   // summary instead of the new dry run's.
   S.applyOp.shownResult = false;
-  S.preview.running = true;
-  S.preview.id = null;
+  const token = beginOp(S.ops, 'preview', { inputRev: S.inputRev });
   S.preview.progress = null;
-  S.preview.cancelling = false;
   S.preview.errorText = '';
   S.preview.expiresAt = 0;
-  const seq = ++S.preview.latestSeq;
-  S.preview.rev = S.inputRev;
   // Whole-export is canonical (scan-input folder == export after cleaning);
   // the backend re-derives the same fact from the scan's frozen root.
   const t = committedTarget();
   const whole = !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export));
   api.previewApply({ wholeExport: whole })
     .then((res) => {
-      if (!opReplyIsCurrent(seq, S.preview.latestSeq)) return;
-      S.preview.id = res && res.id;
-      render();
+      const launch = launchReply(S.ops, 'preview', token, res);
+      if (!launch.accepted) return;
+      for (const event of launch.events) {
+        if (event && event.report) handlePreviewDone(event);
+        else handlePreviewProgress(event);
+      }
+      if (!launch.events.length) render();
     })
     .catch((e) => {
-      if (S.preview.latestSeq !== seq) return;
-      S.preview.running = false;
+      if (!launchReply(S.ops, 'preview', token, e).accepted) return;
       showError('apply', (e && e.message) || String(e));
       render();
     });
@@ -1304,13 +1325,11 @@ function doApplyNow() {
   const acks = acksFor(S.acksStored, p.previewId);
   S.applyLast = frozenTarget(p);
   S.flow = reduce(S.flow, { type: 'applyStarted' });
-  S.applyOp.running = true;
+  const token = beginOp(S.ops, 'apply', { inputRev: S.inputRev });
   S.applyOp.shownResult = false;
-  S.applyOp.id = null;
   S.applyOp.progress = null;
   S.applyOp.errorText = '';
   S.applyOp.saveError = '';
-  const seq = ++S.applyOp.latestSeq;
   api.startApply({
     previewId: p.previewId,
     ackRecovery: !!acks.ackRecovery,
@@ -1318,18 +1337,21 @@ function doApplyNow() {
     ackWholeExport: !!acks.ackWholeExport,
   })
     .then((res) => {
-      if (!opReplyIsCurrent(seq, S.applyOp.latestSeq)) return;
-      S.applyOp.id = res && res.id;
-      render();
+      const launch = launchReply(S.ops, 'apply', token, res);
+      if (!launch.accepted) return;
+      for (const event of launch.events) {
+        if (event && event.report) handleApplyDone(event);
+        else handleApplyProgress(event);
+      }
+      if (!launch.events.length) render();
     })
     .catch((e) => {
-      if (S.applyOp.latestSeq !== seq) return;
+      if (!launchReply(S.ops, 'apply', token, e).accepted) return;
       // Item 10: a REFUSED launch (lock contention, expiry, stale id) ends
       // the run before it began: clear the running flags (flow too — the
       // step bar must not keep claiming an apply is in flight), route back
       // to Preview with the plain error, and drop the id at the backend so
       // the operator starts from a clean handshake.
-      S.applyOp.running = false;
       S.flow = reduce(S.flow, { type: 'applyFailed' });
       S.applySub = 'summary';
       S.preview.errorText = plainError((e && e.message) || String(e)).sentence;
@@ -1349,7 +1371,29 @@ function enterApplyFresh() {
   render();
 }
 
+function startNewSpec() {
+  if (anyOperationRunning() || !S.flow.connected) return;
+  S.inputRev++;
+  S.build.accepted = null;
+  S.build.savedPath = '';
+  S.applyOp.shownResult = false;
+  dispatchBrowse({ type: 'stageDropped' });
+  S.flow = reduce(S.flow, { type: 'newSpec' });
+  initBuildTree();
+  render();
+}
+
 function doBack(to) {
+  if (!canEnter(S.flow, to)) {
+    const candidates = S.flow.current === 'scan'
+      ? ['apply', 'build', 'connect']
+      : S.flow.current === 'verify'
+        ? ['apply', 'scan', 'connect']
+        : ['scan', 'build', 'connect'];
+    const fallback = candidates.find((step) => step !== S.flow.current && canEnter(S.flow, step));
+    if (!fallback) return;
+    to = fallback;
+  }
   S.scanEdit = false;
   S.inlineNote = '';
   // Back mid-read discards the pending read (stale-capture review): the
@@ -1380,56 +1424,45 @@ function doRedo() {
 // events from api.js — every one passes an id guard first
 // ---------------------------------------------------------------------
 
-onScanProgress((p) => {
-  if (!scanEventIsCurrent(S.scan.id, p && p.id)) return;
-  if (S.scan.rev !== S.inputRev) return; // stale scope
-  S.scan.progress = p;
-  render();
-});
-
-onScanDone((d) => {
-  if (!scanEventIsCurrent(S.scan.id, d && d.id)) return;
-  const asVerify = S.scan.asVerify;
-  // Item 3: accept a completion only for the input revision it launched
-  // under. The operator changed scope while it ran — the tree this scan
-  // walked is no longer the one on screen, so its verdict is dropped (the
-  // backend's revision guards make the same cut server-side).
-  const stale = S.scan.rev !== S.inputRev;
-  S.scan.running = false;
-  S.scan.asVerify = false;
-  S.scan.id = null;
-  S.scan.cancelling = false;
+function handleScanDone(d) {
+  if (opEvent(S.ops, 'scan', d) !== 'accept') return;
+  const slot = operation('scan');
+  const asVerify = slot.mode === 'verify';
+  const stale = slot.inputRev !== S.inputRev;
   if (stale) {
+    settleOp(S.ops, 'scan', slot.token, 'canceled', d);
     S.scan.errorText = 'The scope changed while the scan was running; its result does not describe the current target.';
     render();
     return;
   }
+  settleOp(S.ops, 'scan', slot.token, d && d.report && d.report.verdict === 'cancelled' ? 'canceled' : 'done', d);
   S.scan.errorText = (d && d.error) || '';
   S.scan.saveError = (d && d.saveError) || '';
   S.finished = false;
   S.flow = reduce(S.flow, { type: asVerify ? 'verifyDone' : 'scanDone', report: d ? d.report : null });
   renderAfterRun();
-});
+}
 
-onApplyPreviewProgress((p) => {
-  if (!opEventIsCurrent(S.preview.id, p && p.id)) return;
-  if (S.preview.rev !== S.inputRev) return;
-  S.preview.progress = p;
+function handleScanProgress(p) {
+  if (opEvent(S.ops, 'scan', p) !== 'accept' || operation('scan').inputRev !== S.inputRev) return;
+  S.scan.progress = p;
   render();
-});
+}
+onScanProgress(handleScanProgress);
+onScanDone(handleScanDone);
 
-onApplyPreviewDone((d) => {
-  if (!opEventIsCurrent(S.preview.id, d && d.id)) return;
-  const stale = S.preview.rev !== S.inputRev;
-  S.preview.running = false;
-  S.preview.id = null;
-  S.preview.cancelling = false;
+function handlePreviewDone(d) {
+  if (opEvent(S.ops, 'preview', d) !== 'accept') return;
+  const slot = operation('preview');
+  const stale = slot.inputRev !== S.inputRev;
   if (stale) {
+    settleOp(S.ops, 'preview', slot.token, 'canceled', d);
     S.preview.errorText = 'The scope changed while the preview was running; it authorized nothing.';
     S.preview.expiresAt = 0;
     render();
     return;
   }
+  settleOp(S.ops, 'preview', slot.token, d && d.error ? 'failed' : 'done', d);
   S.preview.errorText = (d && d.error) || '';
   // Item 9: the countdown starts from the BACKEND's instant, not a local
   // guess at the TTL.
@@ -1446,25 +1479,36 @@ onApplyPreviewDone((d) => {
     expiresAt: d ? d.expiresAt : '',
   });
   renderAfterRun();
-});
+}
 
-onApplyProgress((p) => {
-  if (!opEventIsCurrent(S.applyOp.id, p && p.id)) return;
+function handlePreviewProgress(p) {
+  if (opEvent(S.ops, 'preview', p) !== 'accept' || operation('preview').inputRev !== S.inputRev) return;
+  S.preview.progress = p;
+  render();
+}
+onApplyPreviewProgress(handlePreviewProgress);
+onApplyPreviewDone(handlePreviewDone);
+
+function handleApplyProgress(p) {
+  if (!operationRunning('apply') || opEvent(S.ops, 'apply', p) !== 'accept') return;
   S.applyOp.progress = p;
   render();
-});
+}
+onApplyProgress(handleApplyProgress);
 
-onApplyDone((d) => {
-  if (!opEventIsCurrent(S.applyOp.id, d && d.id)) return;
-  S.applyOp.running = false;
-  S.applyOp.id = null;
+function handleApplyDone(d) {
+  if (opEvent(S.ops, 'apply', d) !== 'accept') return;
+  const slot = operation('apply');
+  const historical = slot.phase === 'unknown';
+  settleOp(S.ops, 'apply', slot.token, d && d.error ? 'failed' : 'done', d);
   S.applyOp.errorText = (d && d.error) || '';
   S.applyOp.saveError = (d && d.saveError) || '';
   S.applyOp.shownResult = true;
   S.closeBlocked = '';
-  S.flow = reduce(S.flow, { type: 'applyDone', report: d ? d.report : null });
+  S.flow = reduce(S.flow, { type: 'applyDone', report: d ? d.report : null, historical });
   renderAfterRun();
-});
+}
+onApplyDone(handleApplyDone);
 
 onSessionLost((payload) => {
   // session:lost carries {reason, gen} (Go SessionLostEvent). An event whose
@@ -1472,18 +1516,18 @@ onSessionLost((payload) => {
   // Connect already replaced: its teardown must not clear THIS session's
   // screen (review item 13). Untagged events (older backend) still pass.
   const pl = payload && typeof payload === 'object' ? payload : { reason: String(payload || '') };
-  if (typeof pl.gen === 'number' && typeof S.sessionGen === 'number' && pl.gen < S.sessionGen) return;
+  if (typeof pl.gen === 'number' && typeof S.sessionGen === 'number') {
+    if (S.connecting && pl.gen <= S.sessionGen) return; // teardown of the generation being replaced
+    if (!S.connecting && pl.gen < S.sessionGen) return;
+  }
   if (S.connecting) S.connectAttempt++; // retire only the attempt detached here
   S.connecting = false;
   if (S.busyPhase === 'connecting') S.busyPhase = '';
   const err = plainError(pl.reason || 'connection closed');
   S.banner = err.sentence + ' Your fields are still filled in; reconnect on the Connect screen.';
   S.err = null;
-  S.scan.running = false;
-  S.scan.asVerify = false;
-  S.scan.id = null;
-  S.preview.running = false;
-  S.preview.id = null;
+  S.closeBlocked = '';
+  retireAll(S.ops, err.sentence);
   S.dialog = null; // item 20: a dialog browsing a dead session has nothing left to list
   endProof();
   // A capture in flight dialed the dead session; retire its reply. The
@@ -1721,6 +1765,7 @@ main.addEventListener('click', (ev) => {
   switch (action) {
     case 'connect': doConnect(); break;
     case 'disconnect':
+      retireAll(S.ops, 'disconnected');
       endProof();
       api.disconnect().catch(() => {}).then(() => {
         S.flow = reduce(S.flow, { type: 'sessionLost' });
@@ -1789,6 +1834,7 @@ main.addEventListener('click', (ev) => {
       render();
       break;
     case 'apply-now': doApplyNow(); break;
+    case 'new-spec': startNewSpec(); break;
     case 'back': if (step) doBack(step); break;
     case 'redo': doRedo(); break;
     case 'finish': S.finished = true; render(); break;
@@ -2188,20 +2234,28 @@ setInterval(() => {
 
 async function boot() {
   if (S.fatal) return;
-  const seqAtBoot = S.scan.latestSeq;
+  const scanToken = beginOp(S.ops, 'history');
   try {
     const res = await api.lastScan();
-    if (res && res.found && S.scan.latestSeq === seqAtBoot && !S.flow.scan) {
+    if (!settleOp(S.ops, 'history', scanToken, 'done', res)) return;
+    if (res && res.found && !S.flow.scan) {
       S.flow = reduce(S.flow, { type: 'scanDone', report: res.report, historical: true });
     }
-  } catch (e) { /* no persisted scan is the normal first-run state */ }
+  } catch (e) {
+    settleOp(S.ops, 'history', scanToken, 'failed', e);
+  }
+  if (operation('history').token !== scanToken || operation('history').phase === 'canceled') return;
+  const applyToken = beginOp(S.ops, 'history');
   try {
     const resA = await api.lastApply();
+    if (!settleOp(S.ops, 'history', applyToken, 'done', resA)) return;
     if (resA && resA.found && !S.flow.apply) {
       S.flow = reduce(S.flow, { type: 'applyDone', report: resA.report, historical: true });
       S.applyOp.shownResult = true;
     }
-  } catch (e) { /* same */ }
+  } catch (e) {
+    if (!settleOp(S.ops, 'history', applyToken, 'failed', e)) return;
+  }
   render();
 }
 

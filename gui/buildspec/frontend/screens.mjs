@@ -716,8 +716,15 @@ export function renderScan(vm) {
       ? '<p class="badge badge--hist">This report is history from a previous run. It never unlocks Apply.</p>'
       : '';
     const saveErr = v.saveError ? '<p class="field__msg is-bad">' + esc(v.saveError) + '</p>' : '';
+    const outdated = v.outdated
+      ? '<p class="badge badge--hist">From before Apply. Scan again to see the current state.</p>'
+      : '';
     let primaryBtn;
-    if (head.primaryAction) {
+    if (v.outdated) {
+      primaryBtn = v.applyFinished
+        ? primary('Verify', 'to-step', false, ' data-step="verify"')
+        : primary('Scan again', 'to-step', false, ' data-step="scan"');
+    } else if (head.primaryAction) {
       primaryBtn = primary(head.primaryAction.label, 'to-step', false, ' data-step="' + esc(head.primaryAction.step) + '"');
     } else if (head.secondaryAction) {
       primaryBtn = primary(head.secondaryAction.label, 'to-step', false, ' data-step="' + esc(head.secondaryAction.step) + '"');
@@ -727,14 +734,17 @@ export function renderScan(vm) {
     // The verdict's secondary action (always "Scan again" where the design
     // defines one) is a REAL control on the row, not just data: a smoke or
     // manual pass must be able to re-run from the result screen.
-    const secondaryBtn = head.secondaryAction && head.primaryAction
-      ? ghost(head.secondaryAction.label, 'to-step', ' data-step="' + esc(head.secondaryAction.step) + '"')
-      : '';
+    const secondaryBtn = v.outdated && v.applyFinished
+      ? ghost('Scan again', 'to-step', ' data-step="scan"')
+      : !v.outdated && head.secondaryAction && head.primaryAction
+        ? ghost(head.secondaryAction.label, 'to-step', ' data-step="' + esc(head.secondaryAction.step) + '"')
+        : '';
     const fullReport = v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '';
     return screen(
       heading(head.headline.replace(/\.$/, '')) +
       verdictBlock(head) +
       hist +
+      outdated +
       reportTargetBlock(v) +
       known +
       warningsList(v.report, v.errorText) +
@@ -753,7 +763,7 @@ export function renderScan(vm) {
       // Scan screen's ready phase) WITHOUT launching a scan, on every
       // verdict screen here — the operator may simply want to point the next
       // run at a different folder.
-      actionRow([primaryBtn, secondaryBtn, ghost('Edit folder', 'edit-folder'), backBtn('build')])
+      actionRow([primaryBtn, secondaryBtn, ghost('Edit folder', 'edit-folder'), backBtn(v.backTo || 'build')])
     );
   }
 
@@ -921,6 +931,15 @@ export function renderApply(vm) {
     );
   }
 
+  if (phase === 'unknown') {
+    return screen(
+      heading('Apply outcome unknown') +
+      '<p class="warn-sentence">The connection was lost while applying. The outcome is not known yet.</p>' +
+      '<p class="screen__line">Reconnect only after the backend reports the old Apply Done or refuses the new connection.</p>' +
+      actionRow([backBtn('connect')])
+    );
+  }
+
   if (phase === 'running') {
     // No Stop button: the bounded engine stop does not exist in this version,
     // and a fake control would be a lie (design section 7, Q2). The screen
@@ -940,7 +959,9 @@ export function renderApply(vm) {
     : '';
   const saveErr = v.saveError ? '<p class="field__msg is-bad">' + esc(v.saveError) + '</p>' : '';
   let primaryBtn;
-  if (head.primaryAction) {
+  if (v.connected === false) {
+    primaryBtn = '';
+  } else if (head.primaryAction) {
     primaryBtn = primary(head.primaryAction.label, 'to-step', false, ' data-step="' + esc(head.primaryAction.step) + '"');
   } else {
     primaryBtn = primary('Scan again', 'to-step', false, ' data-step="scan"');
@@ -958,7 +979,10 @@ export function renderApply(vm) {
       logsBlock(v.logs),
       'Details — full report, CLI equivalent, logs'
     ) +
-    actionRow([primaryBtn, backBtn('scan')])
+    (v.connected === false ? '' : (v.newSpecBusy ? '<p class="field__hint">Start a new spec is available after the current operation finishes.</p>' : '')) +
+    (v.connected === false
+      ? actionRow([backBtn('connect')])
+      : actionRow([primaryBtn, backBtn('scan'), ghost('Start a new spec', 'new-spec', v.newSpecBusy ? ' disabled' : '')]))
   );
 }
 
@@ -1025,7 +1049,8 @@ export function renderVerify(vm) {
       ) +
       // Review item 5: same pre-scan escape hatch as the Scan result screens
       // — point the next run at another folder without launching anything.
-      actionRow([primaryBtn, ghost('Edit folder', 'edit-folder'), backBtn('apply')])
+      (v.newSpecBusy ? '<p class="field__hint">Start a new spec is available after the current operation finishes.</p>' : '') +
+      actionRow([primaryBtn, ghost('Edit folder', 'edit-folder'), backBtn('apply'), ghost('Start a new spec', 'new-spec', v.newSpecBusy ? ' disabled' : '')])
     );
   }
 

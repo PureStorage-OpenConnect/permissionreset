@@ -311,31 +311,38 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
   has('mismatch primary opens preview', 'Preview apply');
 }
 
-// ---- Items 12/13: session loss, same-target reconnect, stale events ----
+// ---- Items 12/13: session loss, fresh reconnect state, stale events ----
 {
   const liveGen = m.api.mockConnectGen();
   await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: liveGen });
   await waitForHtml('reconnect on the Connect screen', 'current session:lost honored');
   has('session loss lands on Connect', 'Connect to your FlashBlade');
   click('connect');
-  await waitForHtml('Some objects differ', 'reconnect to the same target lands on Scan (item 12)');
-  click('to-step', { step: 'apply' }); // must stay locked: reconnect voids the scan authorization
-  has('reconnect keeps apply locked (fresh scan needed)', 'Some objects differ');
+  await waitForHtml('Build the spec', 'same-target reconnect starts fresh at Build');
+  lacks('old Scan result does not survive reconnect', 'Some objects differ');
+  lacks('old Preview authorization does not survive reconnect', 'Preview apply');
   await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() - 1 });
-  has('stale session:lost ignored', 'Some objects differ');
+  has('stale session:lost ignored', 'Build the spec');
   lacks('stale session:lost prints no banner', 'reconnect on the Connect screen');
   await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() });
   await waitForHtml('reconnect on the Connect screen', 'the new session:current generation is honored too');
   click('connect');
-  await waitForHtml('Some objects differ', 'reconnected again');
-  // Reconnect ended the proof and retired acceptance. The marks survive, but
-  // their views do not, so the identical capture stages for a second press.
-  click('back', { step: 'build' });
-  await waitForHtml('Use This Spec', 'Build after reconnect');
-  click('use-spec');
-  await waitForHtml('These permissions changed since you viewed them.', 'post-reconnect capture stages');
+  await waitForHtml('Build the spec', 'fresh reconnect starts at Build again');
+  await waitForHtml('data-path="/data/templates"', 'fresh Build tree loaded');
+  // New generation needs a new proof, examples and accepted capture.
+  input('test-folder', '/data/scratch');
+  click('set-test-folder');
+  await waitForHtml('Safe reads proven', 'fresh proof after reconnect');
+  click('tree-select', { path: '/data/templates', isdir: '1' });
+  await waitForHtml('Owner id: 1000', 'fresh folder read');
+  click('use-as-folder-example');
+  await waitForHtml('data-path="/data/templates/file.txt"', 'fresh file listed');
+  click('tree-select', { path: '/data/templates/file.txt', isdir: '0' });
+  await waitForHtml('Group id: 101', 'fresh file read');
+  click('use-as-file-example');
   click('use-spec');
   await waitForHtml('Folder to repair', 'fresh post-reconnect capture accepted');
+  input('f-folder', '/data/projects');
   const scanDone = nextScanDone();
   click('start-scan');
   await must(await scanDone, 'fresh scan after reconnect');
@@ -391,8 +398,9 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
   await waitForHtml('Folder to repair', 'verify Edit folder shows the pre-scan inputs');
   lacks('Edit folder launched no scan', 'found so far');
   lacks('edit view shows no verdict block', 'verdict--');
-  has('the edit view backs to Verify (Build is locked post-apply)', 'data-action="back" data-step="verify">Back');
-  click('back', { step: 'verify' });
+  has('the edit view backs to Apply (Build is locked post-apply)', 'data-action="back" data-step="apply">Back');
+  click('back', { step: 'apply' });
+  click('to-step', { step: 'verify' });
   await waitForHtml('Preview apply again', 'the verify result survived the folder detour');
   const previewDone = nextPreviewDone();
   click('preview-again');

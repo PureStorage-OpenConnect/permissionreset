@@ -8,14 +8,13 @@
 // anything tagged with a different id belongs to a scan the operator no
 // longer has on screen — it must not move the new scan's state.
 
-// scanEventIsCurrent reports whether a scan:progress / scan:done payload may
-// update the panel. An untagged payload (a report restored from disk, or an
-// older backend build) always may; while no scan is tracked yet (a launch
-// still awaiting its reply, or a Disconnect that lets the cancelled scan's
-// report land) any event may; otherwise the ids must match.
+// scanEventIsCurrent is the legacy pure helper kept for external unit users.
+// Live events now require two concrete matching ids. app.js uses ops.mjs for
+// launch buffering and generation ownership; restored history never uses this
+// live-event path.
 export function scanEventIsCurrent(currentId, eventId) {
-  if (eventId === undefined || eventId === null) return true;
-  if (currentId === undefined || currentId === null) return true;
+  if (eventId === undefined || eventId === null) return false;
+  if (currentId === undefined || currentId === null) return false;
   return currentId === eventId;
 }
 
@@ -39,11 +38,8 @@ export function launchReplyIsCurrent(seqAtLaunch, latestSeq) {
   return seqAtLaunch === latestSeq;
 }
 
-// opEventIsCurrent is scanEventIsCurrent for the linear flow's other
-// slot-owning operations: preview (apply:preview-progress / apply:preview-
-// done) and apply (apply:progress / apply:done) are tagged with their launch
-// id exactly like scan events are, and the same drop rule applies — an event
-// from an operation the UI no longer tracks must not move the state.
+// opEventIsCurrent is the legacy Preview/Apply form of the strict scan helper.
+// It has the same concrete-id rule; app.js uses ops.mjs for these operations.
 export function opEventIsCurrent(currentId, eventId) {
   return scanEventIsCurrent(currentId, eventId);
 }

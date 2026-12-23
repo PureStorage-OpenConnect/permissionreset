@@ -13,11 +13,8 @@
 //   - Connect's target is {server, export} only (design section 13.1): the
 //     folder to repair and the whole-export flag are SCAN input. Changing
 //     the spec or the folder invalidates scan, preview, apply and verify; a
-//     folder edit clears neither the spec nor the session. Reconnecting to a
-//     DIFFERENT server/export clears from step 1; reconnecting to the same
-//     target keeps results visible but every confirmation (the pending
-//     preview id, the scan's apply authorization) is fresh — the backend's
-//     gate is bound to the connection generation.
+//     folder edit clears neither the spec nor the session. Every successful
+//     Connect, same or different target, clears from step 1 and lands at Build.
 //   - A completed apply locks Build: the applied spec's bytes are frozen for
 //     this Verify.
 //   - Back never clears a result. Leaving the confirm screen drops the pending
@@ -54,6 +51,7 @@ const KNOWN_EVENTS = new Set([
   'applyStarted',
   'applyFailed',
   'applyDone',
+  'newSpec',
   'verifyDone',
   'back',
   'redo',
@@ -73,7 +71,7 @@ export function initialFlow() {
     preview: null, // {previewId, report, differedAtLastScan, excludes, expiresAt} while a backend id is live
     previewReport: null, // the last preview's report, for display after the id dies
     applyRunning: false,
-    apply: null, // {report, historical}
+    apply: null, // {report, historical}; disconnected unknown Apply also settles here as history
     applyFinished: false, // a LIVE apply finished (unlocks Verify, locks Build)
     verify: null, // {report, historical}
     buildLocked: false, // a completed apply froze the spec for this Verify
@@ -119,7 +117,8 @@ export function canEnter(state, step) {
     case 'scan':
       return !!s.connected && !!s.spec;
     case 'apply':
-      return !!s.connected && (s.scanAuthorized === true || s.applyFinished === true || s.applyRunning === true);
+      return (s.connected === true && (s.scanAuthorized === true || s.applyFinished === true || s.applyRunning === true)) ||
+        s.applyRunning === true || (!s.connected && !!(s.apply && s.apply.historical));
     case 'verify':
       return !!s.connected && s.applyFinished === true;
     default:
@@ -163,24 +162,12 @@ export function reduce(state, event) {
         server: ev.server === undefined ? null : ev.server,
         export: ev.export === undefined ? null : ev.export,
       };
-      const prev = s.target;
-      const same = !!prev && prev.server === target.server && prev.export === target.export;
-      if (same) {
-        // Reconnect to the same target after a session loss: results stay
-        // viewable ("your fields are still filled in"), but every
-        // confirmation is fresh — the backend's apply gate was bound to the
-        // dead connection generation, so the unlock dies with it and Apply
-        // needs a fresh scan (and preview). Move OFF Connect to the deepest
-        // NON-WRITE step the state allows (Scan when there is a spec, else
-        // Build): leaving the operator on a Connect screen whose button they
-        // just pressed is a dead end.
-        const next = s.spec ? 'scan' : 'build';
-        return clamp({ ...s, connected: true, target, preview: null, scanAuthorized: false, current: next });
-      }
-      // A different server or export clears from step 1.
+      // Every successful connection is a new generation. No report, accepted
+      // spec, example proof or write authorization crosses that fence, even
+      // when server/export strings are unchanged.
       const fresh = { ...initialFlow(), connected: true, target };
-      fresh.current = 'build'; // Connect's success result lands on Build spec.
-      return clamp(fresh);
+      fresh.current = 'build';
+      return fresh;
     }
     case 'disconnected':
     case 'sessionLost':
@@ -293,6 +280,7 @@ export function reduce(state, event) {
       return clamp({
         ...s,
         applyRunning: false,
+        scan: historical ? s.scan : s.scan ? { ...s.scan, outdated: true } : s.scan,
         apply: { report: ev.report === undefined ? null : ev.report, historical },
         applyFinished: !historical,
         buildLocked: !historical,
@@ -301,6 +289,8 @@ export function reduce(state, event) {
         current: STEP_KEYS.indexOf(s.current) >= 0 ? s.current : 'apply',
       });
     }
+    case 'newSpec':
+      return { ...clearedDownstream(s), spec: null, current: 'build' };
     case 'verifyDone': {
       const next = { ...s, verify: { report: ev.report === undefined ? null : ev.report, historical: !!ev.historical } };
       if (!ev.historical) {

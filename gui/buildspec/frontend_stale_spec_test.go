@@ -257,7 +257,7 @@ await waitForHtml('Safe reads proven', 'replacement proof passed');
 		{name: "reconnect", arrange: `
 click('back', { step: 'connect' });
 click('connect');
-await waitForHtml('Folder to repair', 'same-target reconnect lands on Scan');
+await waitForHtml('Build the spec', 'same-target reconnect clears acceptance and lands on Build');
 `},
 	}
 	for _, tc := range cases {
@@ -280,8 +280,13 @@ const step = {
 fire(step, { type: 'click' });
 await sleep(40);
 eq('changed spec input blocks Scan', scans.length, 0);
-has('stale acceptance explains the refusal', 'The examples changed since this spec was accepted');
-`, tc.arrange)
+if (%q === 'reconnect') {
+  has('reconnect requires a fresh capture on Build', 'Build the spec');
+  lacks('cleared spec has no stale-acceptance error', 'The examples changed since this spec was accepted');
+} else {
+  has('stale acceptance explains the refusal', 'The examples changed since this spec was accepted');
+}
+`, tc.arrange, tc.name)
 			runReviewDriver(t, "other_spec_input_"+tc.name+".mjs", body)
 		})
 	}
