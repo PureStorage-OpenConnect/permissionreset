@@ -60,8 +60,9 @@ export function actionState(vm, id, extra = {}) {
         vm.pendingRead ? PERMISSION_READ_WAIT : `Read a ${kind === 'dir' ? 'folder' : 'file'} before marking it.`);
     }
     case 'use-spec':
-      return result(flow.connected && vm.markedDir && vm.markedFile && !vm.buildBusy && !vm.captureRefusal,
-        vm.pendingRead ? PERMISSION_READ_WAIT : vm.captureRefusal || 'Mark a folder example and a file example first.');
+      const expired = vm.proofState === 'expired';
+      return result(flow.connected && vm.markedDir && vm.markedFile && !vm.buildBusy && !vm.captureRefusal && !expired,
+        expired ? 'Safe-read proof expired. Choose the test folder again.' : vm.pendingRead ? PERMISSION_READ_WAIT : vm.captureRefusal || 'Mark a folder example and a file example first.');
     case 'continue-scan': {
       if (vm.buildBusy) return result(false, 'Wait for the current build to finish.');
       if (vm.flow.spec && !vm.specFresh) return result(false, 'The examples changed since this spec was accepted. Read them again on the Build spec screen.');

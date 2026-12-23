@@ -90,7 +90,7 @@ await flushWails();
 assertScreen('first Verify is clean', 'All compared objects matched');
 m.api.startScan = ordinaryStartScan;
 click('finish');
-has('first clean Verify is marked Done', 'Done. You can close this window');
+has('first clean Verify is marked Done', 'Finished. Disconnect or start a new spec when you are ready.');
 click('back', { step: 'apply' });
 click('back', { step: 'scan' });
 click('to-step', { step: 'scan' });
@@ -101,7 +101,7 @@ await applyToResult();
 click('to-step', { step: 'verify' });
 assertScreen('Verify B must run', 'Verify the repair');
 lacks('Verify A clean report is stale', 'All compared objects matched');
-lacks('Verify A done flag does not survive Apply B', 'Done. You can close this window');
+lacks('Verify A done flag does not survive Apply B', 'Finished. Disconnect or start a new spec when you are ready.');
 `)
 }
 

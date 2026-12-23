@@ -170,6 +170,24 @@ function restoreCaret(node, selection) {
   try { node.setSelectionRange(start, end, selection.direction); } catch (e) { /* non-text inputs */ }
 }
 
+// revealRowWithMargin puts the whole selected row and 16 px of breathing room
+// inside its scroller. Native nearest-block can stop at the row's exact edge,
+// which clips focus outlines at narrow widths.
+function revealRowWithMargin(selected, scroller) {
+  if (!scroller || typeof scroller.scrollTop !== 'number' || typeof scroller.clientHeight !== 'number') return false;
+  const margin = 16;
+  const top = typeof selected.offsetTop === 'number' ? selected.offsetTop : 0;
+  const height = typeof selected.offsetHeight === 'number' ? selected.offsetHeight : 0;
+  if (top - margin < scroller.scrollTop) {
+    scroller.scrollTop = Math.max(0, top - margin);
+  } else if (top + height + margin > scroller.scrollTop + scroller.clientHeight) {
+    scroller.scrollTop = Math.max(0, top + height + margin - scroller.clientHeight);
+  } else {
+    return false;
+  }
+  return true;
+}
+
 // restoreRenderState applies a snapshot after replacement. Explicit focusId
 // retains the controller's existing navigation requests. Only a lost control
 // inside the Build tree may fall back to the selected tree row.
@@ -214,7 +232,9 @@ export function restoreRenderState(snapshot, roots, doc, options) {
     if (selected && typeof selected.scrollIntoView === 'function') {
       const scroller = typeof selected.closest === 'function' ? selected.closest('[data-scroll]') : null;
       revealedScroll = attr(scroller, 'data-scroll') || '';
-      selected.scrollIntoView({ block: 'nearest' });
+      if (!revealRowWithMargin(selected, scroller) && typeof selected.scrollIntoView === 'function') {
+        selected.scrollIntoView({ block: 'nearest' });
+      }
       didReveal = true;
     }
   }

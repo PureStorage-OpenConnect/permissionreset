@@ -76,6 +76,7 @@ const S = {
   // pre-scan folder inputs INSTEAD of a finished result, without launching
   // anything; a scan launch, a Back or any step change clears it.
   scanEdit: false,
+  folderAttempted: false,
   ops: createOps(),
   invalidating: null, // shared Go preview-invalidation promise; launches wait for it
   disconnecting: false,
@@ -97,6 +98,7 @@ const S = {
   tree: null,
   testFolderInput: '',
   arrowTimer: null,
+  proofTimer: null,
   // A typed Open path cannot be proved until its directory listing succeeds.
   // Rows and crumbs already name directories known by the tree.
   selectedDirConfirmed: false,
@@ -445,6 +447,7 @@ function scanVm() {
     folder: S.form.folder,
     wholeExport: !!S.form.wholeExport,
     folderCheck: c,
+    folderAttempted: S.folderAttempted,
     wholeExportAvailable: wholeExportAvailable(c),
     excludesText: S.form.excludesText,
     cli: cliBlock('scan', cliVm()),
@@ -592,12 +595,12 @@ function screenFor() {
     case 'apply': {
       const vm = applyVm();
       const head = vm.phase === 'result' && vm.report ? applyHeadline(vm.report) : null;
-      return { html: screens.renderApply(vm), announce: head ? head.headline : 'Apply' };
+      return { html: screens.renderApply(vm), announce: head ? 'Apply finished. ' + head.headline : 'Apply' };
     }
     case 'verify': {
       const vm = verifyVm();
       const head = vm.phase === 'result' ? scanHeadline(vm.report) : null;
-      return { html: screens.renderVerify(vm), announce: head ? head.headline : 'Verify' };
+      return { html: screens.renderVerify(vm), announce: head ? 'Verify finished. ' + head.headline : 'Verify' };
     }
     default:
       return { html: screens.renderConnect(connectVm()), announce: 'Connect' };
@@ -788,6 +791,7 @@ async function doDisconnect() {
   S.form.folder = '';
   S.form.wholeExport = false;
   S.form.excludesText = '';
+    S.folderAttempted = false;
   S.flow = reduce(S.flow, { type: 'newSpec' });
   S.flow = reduce(S.flow, { type: 'disconnected' });
   S.disconnecting = false;
@@ -845,6 +849,7 @@ async function doConnect() {
     S.form.folder = '';
     S.form.wholeExport = false;
     S.form.excludesText = '';
+    S.folderAttempted = false;
     S.build.accepted = null;
     S.build.savedPath = '';
     S.applyOp.shownResult = false;
@@ -922,7 +927,26 @@ function dispatchBrowse(event) {
   return S.browse;
 }
 
+function clearProofTimer() {
+  if (S.proofTimer) clearTimeout(S.proofTimer);
+  S.proofTimer = null;
+}
+
+function scheduleProofExpiry(attempt, at) {
+  clearProofTimer();
+  const generation = S.sessionGen;
+  const delay = Math.max(0, at + 15 * 60 * 1000 - Date.now());
+  S.proofTimer = setTimeout(() => {
+    S.proofTimer = null;
+    const proof = S.browse && S.browse.proof;
+    if (!proof || proof.attempt !== attempt || proof.state !== 'proven' || generation !== S.sessionGen) return;
+    dispatchBrowse({ type: 'proofExpired', attempt });
+    render();
+  }, delay);
+}
+
 function endProof() {
+  clearProofTimer();
   invalidateAcceptedSpec();
   S.pendingExampleReads.clear();
   S.inlineNote = '';
@@ -1118,8 +1142,10 @@ async function proveTestFolder(dir) {
   try {
     await api.proveReads(target);
     if (generation !== S.sessionGen) return;
-    dispatchBrowse({ type: 'proofPassed', dir: target, attempt });
+    const provenAt = Date.now();
+    dispatchBrowse({ type: 'proofPassed', dir: target, attempt, at: provenAt });
     if (S.browse.proof.state === 'proven' && S.browse.proof.attempt === attempt) {
+      scheduleProofExpiry(attempt, provenAt);
       readSelectedObject();
     }
   } catch (e) {
@@ -1338,6 +1364,7 @@ async function startScanCommon(asVerify) {
   // refused here unless it passes the instant checks (the backend stays
   // authoritative on top of them).
   const c = folderCheck();
+  S.folderAttempted = true;
   if (!c.ok) {
     showError(asVerify ? 'verify' : 'scan', c.message || 'choose the folder to repair');
     render();
@@ -1533,6 +1560,7 @@ function enterApplyFresh() {
 function startNewSpec() {
   if (anyOperationRunning() || !S.flow.connected) return;
   S.inputRev++;
+    S.folderAttempted = false;
   S.finished = false;
   S.build.accepted = null;
   S.build.savedPath = '';
@@ -1770,8 +1798,8 @@ function liveScanGate() {
   const c = folderCheck();
   const fb = document.getElementById('folder-feedback');
   if (fb) {
-    fb.textContent = c.ok ? 'Folder looks well formed; the server confirms it exists.' : c.message;
-    fb.className = 'field__msg ' + (c.ok ? 'is-ok' : 'is-bad');
+    fb.textContent = c.ok ? 'Folder looks well formed; the server confirms it exists.' : S.folderAttempted ? c.message : 'Choose a folder to repair.';
+    fb.className = c.ok ? 'field__msg is-ok' : S.folderAttempted ? 'field__msg is-bad' : 'field__hint';
   }
   const box = main.querySelector('[data-field="f-whole"]');
   if (box) box.disabled = !wholeExportAvailable(c);
@@ -1930,6 +1958,7 @@ main.addEventListener('click', (ev) => {
   const id = actionId(action, { step });
   const authorization = actionState(actionView(), id, { step, disabled: !!btn.disabled });
   if (btn.disabled || !authorization.enabled || authorization.render === false) {
+    if ((id === 'scan' || id === 'scan-again') && !folderCheck().ok) S.folderAttempted = true;
     if (previewExpired() && (id === 'apply-now' || id === 'continue-to-confirm')) {
       handlePreviewExpired();
       return;

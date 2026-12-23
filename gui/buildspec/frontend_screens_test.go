@@ -549,7 +549,7 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan', legacyFold
   const off = renderScan({
     phase: 'ready', target, folder: '', wholeExport: false,
     folderCheck: { ok: false, code: 'empty', message: 'choose the folder to repair' },
-    canRun: false,
+    canRun: false, folderAttempted: true,
   });
   contains('scan asks for the folder to repair', off, 'Folder to repair');
   contains('scan folder field carries the typed value', off, 'id="f-folder" data-field="f-folder"');
@@ -560,7 +560,7 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan', legacyFold
   const on = renderScan({ phase: 'ready', target, folder: '/data/projects', folderCheck: { ok: true, clean: '/data/projects' }, canRun: true });
   ok('scan enables once the folder passes', /data-action="start-scan">Scan<\/button>/.test(on) && !/data-action="start-scan" disabled/.test(on));
   ok('no refusal line once valid', !/is-bad/.test(on));
-  const atRoot = renderScan({ phase: 'ready', target, folder: '/data', folderCheck: { ok: false, code: 'whole-export', message: 'repairing the whole export needs its own confirmation' }, canRun: false });
+  const atRoot = renderScan({ phase: 'ready', target, folder: '/data', folderCheck: { ok: false, code: 'whole-export', message: 'repairing the whole export needs its own confirmation' }, canRun: false, folderAttempted: true });
   contains('whole-export refusal shown at the root', atRoot, 'repairing the whole export needs its own confirmation');
   contains('whole-export root keeps Scan locked', atRoot, 'data-action="start-scan" disabled');
 }

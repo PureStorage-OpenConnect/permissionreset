@@ -670,7 +670,9 @@ export function renderBuild(vm) {
     ? 'Safe reads proven.'
     : proof.state === 'failed'
     ? plainError(proof.error).sentence
-    : 'No safe-read proof.';
+    : proof.state === 'expired'
+      ? 'Safe-read proof expired. Choose the test folder again.'
+      : 'No safe-read proof.';
   const rightDetails =
     '<div class="check"><input type="checkbox" id="f-dacl" disabled /><label for="f-dacl">Also write the DACL</label></div>' +
     '<p class="field__hint">Audit entries are not supported in this version, so this switch is off.</p>' +
@@ -800,7 +802,9 @@ export function renderScan(vm) {
   const check = v.folderCheck || { ok: false, message: 'choose the folder to repair' };
   const feedback = check.ok
     ? '<p class="field__msg is-ok" id="folder-feedback">Folder looks well formed; the server confirms it exists.</p>'
-    : '<p class="field__msg is-bad" id="folder-feedback">' + esc(check.message) + '</p>';
+    : v.folderAttempted
+      ? '<p class="field__msg is-bad" id="folder-feedback">' + esc(check.message) + '</p>'
+      : '<p class="field__hint" id="folder-feedback">Choose a folder to repair.</p>';
   // Review item 14: whole-export is a property of the CANONICAL folder vs
   // export, not of a checkbox that can be ticked against any folder. The box
   // is available only when the folder IS the export root; every later screen
@@ -995,6 +999,7 @@ export function renderApply(vm) {
     heading(head.headline.replace(/[.—-]+$/, '').trim()) +
     verdictBlock(head) +
     hist +
+    '<p class="badge badge--done" role="status" aria-live="polite">Apply finished. ' + esc(head.headline) + '</p>' +
     targetBlock(v) +
     warningsList(v.report, v.errorText) +
     saveErr +
@@ -1037,7 +1042,7 @@ export function renderVerify(vm) {
       // Drift needs a NEW preview and confirmation — never the old id.
       primaryBtn = primary('Preview apply again', 'preview-again');
     } else if (head.key === 'all match') {
-      primaryBtn = primary('Done', 'finish', false, ' data-done="' + (v.finished ? 'shown' : '') + '"');
+      primaryBtn = v.finished ? '' : primary('Done', 'finish', false, ' data-done=""');
     } else if (head.key === 'nothing-compared') {
       // Review item 21: after a completed apply, Build is LOCKED (the
       // applied spec is frozen for this Verify) — routing "Review scope"
@@ -1057,12 +1062,13 @@ export function renderVerify(vm) {
       primaryBtn = primary('Verify again', 'start-verify');
     }
     const doneNote = v.finished && head.key === 'all match'
-      ? '<p class="badge badge--done">Done. You can close this window when you are ready.</p>'
+      ? '<p class="badge badge--done" role="status" aria-live="polite">Finished. Disconnect or start a new spec when you are ready.</p>'
       : '';
     return screen(
       heading(head.headline.replace(/\.$/, '')) +
       verdictBlock(head) +
       doneNote +
+      '<p class="badge badge--done" role="status" aria-live="polite">Verify finished. ' + esc(head.headline) + '</p>' +
       reportTargetBlock(v) +
       warningsList(v.report, v.errorText) +
       saveErr +

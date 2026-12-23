@@ -35,6 +35,7 @@ export function initialBrowse(prev) {
 const EVENT_TYPES = new Set([
   'proofStarted',
   'proofPassed',
+  'proofExpired',
   'proofFailed',
   'proofEnded',
   'selected',
@@ -84,9 +85,21 @@ export function browseReduce(state, event) {
       if (event.attempt !== s.proofAttempt || s.proof.state !== 'proving') return s;
       return {
         ...s,
-        proof: { state: 'proven', dir: event.dir || '', error: '', attempt: s.proofAttempt },
+        proof: { state: 'proven', dir: event.dir || '', error: '', attempt: s.proofAttempt, at: event.at || 0 },
         lastDir: event.dir || '',
       };
+    case 'proofExpired': {
+      if (event.attempt !== s.proofAttempt || s.proof.state !== 'proven') return s;
+      const proofAttempt = s.proofAttempt + 1;
+      return {
+        ...retireReads(s),
+        proofAttempt,
+        proof: {
+          state: 'expired', dir: s.proof.dir || '',
+          error: 'Safe-read proof expired. Choose the test folder again.', attempt: proofAttempt, at: s.proof.at || 0,
+        },
+      };
+    }
     case 'proofFailed':
       if (event.attempt !== s.proofAttempt || s.proof.state !== 'proving') return s;
       return {
