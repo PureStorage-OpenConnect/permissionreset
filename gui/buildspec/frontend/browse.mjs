@@ -10,6 +10,8 @@
 // views do not: changedSinceViewed therefore requires a fresh capture to be
 // staged before those examples can be accepted.
 
+import { cleanPosix } from './folder.mjs';
+
 export const ARROW_SETTLE_MS = 250;
 
 // initialBrowse returns the state for a new visit to the screen. lastDir is
@@ -229,7 +231,7 @@ export function treeTags(state, path) {
   const examples = s.examples || {};
   const proof = s.proof || {};
   const tags = [];
-  if (proof.state === 'proven' && proof.dir === path) tags.push('Test folder');
+  if (proof.state === 'proven' && cleanPosix(proof.dir) === cleanPosix(path)) tags.push('Test folder');
   if (examples.dir && examples.dir.path === path) tags.push('Folder example');
   if (examples.file && examples.file.path === path) tags.push('File example');
   if (tags.length) return tags;

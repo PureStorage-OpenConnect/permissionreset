@@ -93,6 +93,9 @@ const S = {
   tree: null,
   testFolderInput: '',
   arrowTimer: null,
+  // A typed Open path cannot be proved until its directory listing succeeds.
+  // Rows and crumbs already name directories known by the tree.
+  selectedDirConfirmed: false,
   // Only reads that can contradict an example gate downstream launches.
   // Tokens make settlement idempotent across selection and proof changes.
   exampleReadSeq: 0,
@@ -341,6 +344,12 @@ function refusePendingPermissionRead() {
 
 function buildVm() {
   const b = S.browse || initialBrowse();
+  const selectedNode = b.selected && S.tree ? S.tree.nodes[b.selected.path] : null;
+  const openPath = b.selected && b.selected.kind === 'dir' && !S.selectedDirConfirmed ? {
+    loading: !!(selectedNode && selectedNode.loading) || !selectedNode || (!selectedNode.error && !Array.isArray(selectedNode.entries)),
+    error: selectedNode && selectedNode.error ? selectedNode.error : '',
+  } : null;
+  const browse = Object.assign({}, b, { selectedDirConfirmed: S.selectedDirConfirmed, openPath });
   const examples = b.examples || { dir: null, file: null };
   const dir = examples.dir ? examples.dir.path : '';
   const file = examples.file ? examples.file.path : '';
@@ -350,7 +359,8 @@ function buildVm() {
     goToPath: S.tree.goToPath || S.tree.root,
   }) : null;
   return {
-    browse: b,
+    browse,
+    inlineNote: S.inlineNote,
     tree,
     busy: S.build.busy,
     specReady: !!S.flow.spec && !S.build.busy && acceptedSpecIsFresh(),
@@ -546,6 +556,7 @@ function connectVm() {
 }
 
 function render() {
+  if (!permissionReadPending()) S.inlineNote = '';
   const key = renderScreenKey(S);
   const viewKey = renderViewKey(S, S.flow.current === 'apply' ? applyPhase() : '');
   const screenChanged = lastRenderKey !== key;
@@ -562,7 +573,7 @@ function render() {
   if (S.fatal) {
     main.innerHTML = scr.html;
     S.announce = scr.announce;
-    if (live) live.textContent = scr.announce;
+    if (live) live.textContent = S.inlineNote || scr.announce;
     dialogHost.innerHTML = '';
     restoreRenderState(state, [main, dialogHost], document, {
       screenChanged, viewChanged, focusId: requestedFocus, revealSelected,
@@ -577,7 +588,7 @@ function render() {
   main.className = S.flow.current === 'build' ? 'shell__main shell__main--build' : 'shell__main';
   main.innerHTML = screens.renderStepBar(S.flow, { connecting: S.busyPhase === 'connecting' }) + screens.renderNotice({ items: notices }) + scr.html;
   S.announce = scr.announce;
-  if (live) live.textContent = scr.announce;
+  if (live) live.textContent = S.inlineNote || scr.announce;
 
   dialogHost.innerHTML = S.dialog
     ? S.dialog.tree
@@ -789,6 +800,9 @@ function loadBuildTreeDir(path) {
     }));
     n.truncated = !!(res && res.truncated);
     n.loading = false;
+    if (S.browse && S.browse.selected && S.browse.selected.path === path && S.browse.selected.kind === 'dir') {
+      S.selectedDirConfirmed = true;
+    }
   }).catch((e) => {
     if (S.tree !== my || my.nodes[path] !== n || n.seq !== req) return;
     n.entries = null;
@@ -874,24 +888,32 @@ function readSelectedObject() {
   });
 }
 
-function selectBuildPath(path, kind, fromKeyboard) {
+function selectBuildPath(path, kind, fromKeyboard, dirConfirmed) {
   if (!S.tree || kind === 'symlink') return;
   if (S.arrowTimer) clearTimeout(S.arrowTimer);
   S.arrowTimer = null;
+  if (!permissionReadPending()) S.inlineNote = '';
   dispatchBrowse({ type: 'selected', path, kind });
   S.tree.path = path;
   S.tree.pathIsDir = kind === 'dir';
+  const selectedNode = kind === 'dir' ? buildTreeNode(path) : null;
+  S.selectedDirConfirmed = kind === 'dir' && (dirConfirmed === true || !!(
+    selectedNode && !selectedNode.loading && !selectedNode.error && Array.isArray(selectedNode.entries)
+  ));
   S.focusId = 'row-' + encodeURIComponent(path);
   S.revealSelected = true;
-  if (kind === 'dir') {
-    const n = buildTreeNode(path);
-    n.expanded = true;
+  if (selectedNode) {
+    selectedNode.expanded = true;
     loadBuildTreeDir(path);
   }
   if (fromKeyboard) {
     S.arrowTimer = setTimeout(() => {
       S.arrowTimer = null;
       readSelectedObject();
+      if (!permissionReadPending() && S.inlineNote) {
+        S.inlineNote = '';
+        render();
+      }
     }, ARROW_SETTLE_MS);
   } else {
     readSelectedObject();
@@ -915,6 +937,9 @@ async function proveTestFolder(dir) {
   try {
     await api.proveReads(target);
     dispatchBrowse({ type: 'proofPassed', dir: target, attempt });
+    if (S.browse.proof.state === 'proven' && S.browse.proof.attempt === attempt) {
+      readSelectedObject();
+    }
   } catch (e) {
     dispatchBrowse({ type: 'proofFailed', dir: target, attempt, error: (e && e.message) || String(e) });
   }
@@ -952,7 +977,7 @@ function moveBuildSelection(delta) {
   let index = entries.findIndex((e) => e.path === selected);
   if (index < 0) index = delta > 0 ? 0 : entries.length - 1;
   else index = Math.max(0, Math.min(entries.length - 1, index + delta));
-  selectBuildPath(entries[index].path, entries[index].kind, true);
+  selectBuildPath(entries[index].path, entries[index].kind, true, true);
 }
 
 function markExample(which) {
@@ -1706,7 +1731,7 @@ main.addEventListener('click', (ev) => {
     case 'use-spec': useOneScreenSpec(); break;
     case 'set-test-folder': proveTestFolder(); break;
     case 'use-as-test-folder':
-      if (S.browse.selected && S.browse.selected.kind === 'dir') proveTestFolder(S.browse.selected.path);
+      if (S.browse.selected && S.browse.selected.kind === 'dir' && S.selectedDirConfirmed) proveTestFolder(S.browse.selected.path);
       break;
     case 'use-as-folder-example': markExample('dir'); break;
     case 'use-as-file-example': markExample('file'); break;
@@ -1718,7 +1743,7 @@ main.addEventListener('click', (ev) => {
     case 'tree-open':
       if (S.tree) {
         const target = S.tree.goToPath || S.tree.root;
-        selectBuildPath(target, 'dir', false);
+        selectBuildPath(target, 'dir', false, false);
       }
       break;
     case 'continue-scan':
@@ -1778,10 +1803,10 @@ main.addEventListener('click', (ev) => {
       }
       break;
     case 'tree-select':
-      selectBuildPath(btn.dataset.path, btn.dataset.kind || (btn.dataset.isdir === '1' ? 'dir' : 'file'), false);
+      selectBuildPath(btn.dataset.path, btn.dataset.kind || (btn.dataset.isdir === '1' ? 'dir' : 'file'), false, true);
       break;
     case 'tree-crumb':
-      selectBuildPath(btn.dataset.path, 'dir', false);
+      selectBuildPath(btn.dataset.path, 'dir', false, false);
       break;
     case 'browse': openBrowse(btn.dataset.fieldTarget); break;
     case 'browse-tree': openTree(); break;
@@ -2104,7 +2129,9 @@ document.addEventListener('keydown', (ev) => {
     return;
   }
   if (!S.dialog && S.flow.current === 'build' &&
-      ev.target && typeof ev.target.closest === 'function' && ev.target.closest('.build-tree')) {
+      ev.target && ev.target.dataset &&
+      (ev.target.dataset.action === 'tree-select' || ev.target.dataset.action === 'tree-toggle') &&
+      typeof ev.target.closest === 'function' && ev.target.closest('.build-tree')) {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') {
       ev.preventDefault();
       moveBuildSelection(1);

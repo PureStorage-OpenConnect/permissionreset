@@ -774,7 +774,13 @@ build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        u
   its truncated hint stay. Chosen rows carry visible-text tags: "Test folder", "Folder example",
   and "File example". One row can carry more than one. A row without one of those tags can carry
   "read" or "audited" after a read in this proof; "audited" wins over "read". An unread row has
-  no chip, the listing reads no ACL, and there is no batch read.
+  no chip, the listing reads no ACL, and there is no batch read. The test-folder tag and check
+  compare cleaned POSIX paths, so a trailing slash does not hide a choice; the typed path stays
+  unchanged.
+- **Typed Open.** A path typed into "Go to path" stays unconfirmed until its directory listing
+  succeeds. While it loads, the middle pane says "Opening this path…" and disables "Use as test
+  folder"; a failed listing shows its error instead and leaves that action disabled. The
+  right-pane typed test-folder flow is unchanged.
 - **Selected object (middle pane).** Kind, name, and path; a plain-language summary of who can
   do what; Owner, Group, Mode ("read from the server"), and Audit as a list; the entries in
   groups: "Own entries", "Marked inherited" (the inherited flag; NFS does not record the parent),
@@ -782,9 +788,9 @@ build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        u
   most recently selected object only. The entry words come from the section 13.2 formatter.
 - **Object actions.** "Use as test folder", "Use as folder example", and "Use as file example"
   sit together in the middle pane after a proof. The first two need a directory; the last needs
-  a regular file. The example actions also need that object's completed read. A chosen action
-  shows "✓" and its tree row shows the matching tag. Selecting another object never clears a
-  choice.
+  a regular file. A directory chosen by typed Open also needs its successful listing. The example
+  actions enable only after that object's completed read. A chosen action shows "✓" and its tree
+  row shows the matching tag. Selecting another object never clears a choice.
 - **Right pane.** Section 1, Test folder: a typed-path field, "Use as test folder", and the proof
   state. Section 2, Examples: the "Folders copy from" and "Files copy
   from" slots with the path, a short count of entries and the mode, and Clear. Section 3, Spec:
@@ -792,7 +798,9 @@ build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        u
   section shows ✓ when done and the number in orange for the next section to do.
 - **Footer.** "Use This Spec" (primary, needs both examples) and Back, with one line of state
   under them ("Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.", or what is missing). It
-  never scrolls away.
+  never scrolls away. A launch refused while an example read is pending also places the wait note
+  here, keeps the screen-level note, and announces the note through the persistent live region.
+  The note disappears when no relevant permission read or arrow-settle timer remains pending.
 - **Details.** The DACL switch, spec text, and logs stay in a Details section of the right
   pane; the test folder path moves to section 1.
 - **Narrow window.** The right pane moves under the middle pane, then the middle pane under the
@@ -801,8 +809,9 @@ build-spec   ✓ 1 Connect | 2 Build spec | 3 Scan | 4 Apply | 5 Verify        u
   starts when the selection has been still for 250 ms. Enter on a folder expands it. The tree
   has one row Tab stop plus the active row's expand button; then Tab reaches the middle-pane
   actions and the primary action. Focus remains on a clicked action after a redraw, or moves to
-  another enabled control in the object pane if that action becomes disabled. Enter stays a
-  non-page-wide key (section 10).
+  another enabled control in the object pane if that action becomes disabled. Tree hotkeys run
+  only from a row name or expand button; Go to path and Filter names keep native caret and Enter
+  behavior. Enter stays a non-page-wide key (section 10).
 - **Removed from this step:** the two path fields with Browse in the main view, the one-level
   Browse dialog for the examples, and the separate phase 2 screen ("These are the permissions
   you marked").
@@ -826,7 +835,8 @@ follows the precedent of a `--compare` run, which proves once and then reads man
    back, remove the probe. Right-pane section 1 shows "Proving safe reads…", then
    "Safe reads proven", or the section 8 example 1 sentence for the failed stage.
 4. After a pass, each selection reads that object: stat, ACL, then owner/group with the ACL
-   re-read check (the same order as capture). No probe runs for a selection.
+   re-read check (the same order as capture). The winning proof also starts one read for the
+   current selection if one exists; a superseded attempt starts none. No probe runs for a read.
 
 My call: once the test folder is chosen in the session it is remembered for this screen, and
 the default for a later visit to the step is the last test folder that passed.
@@ -929,8 +939,8 @@ such, for the maintainer to check.
    (its YAML included) as staged, as the phase 2 screen does today. A second press accepts the
    staged YAML. It runs no third read. Any change of a mark, a reconnect, or a proof end drops
    the staged result.
-3. **Marks and the proof (design call).** The example buttons appear only in the middle pane
-   after a read, so an object can be set as an example only after a read of it under a live
+3. **Marks and the proof (design call).** The example actions enable only after a read,
+   so an object can be set as an example only after a read of it under a live
    proof. "Use as test folder" does not set the folder example. When a proof ends, the marks stay, and the panel cache is
    cleared. If "Use this spec" has no panel read to compare with, it treats each example as
    changed, so the operator sees the captured values before the second press.

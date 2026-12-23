@@ -923,6 +923,10 @@ click('use-as-test-folder');
 input('test-folder', '/data/scratch');
 click('set-test-folder');
 ok('two proof calls made', pendingProofs.length === 2 && pendingProofs[0].dir === '/data/templates' && pendingProofs[1].dir === '/data/scratch');
+// Proof replies are controlled independently of the mock backend. Supply the
+// selection read now required after the winning reply instead of letting the
+// unproven mock backend reject it and retire the new UI proof.
+m.api.readObject = (path) => Promise.resolve(result(path, path === '/data/templates' ? 'dir' : 'file'));
 pendingProofs[1].resolve({ probeDir: '/data/scratch' });
 await waitForHtml('Safe reads proven', 'new proof passes');
 pendingProofs[0].reject(new Error('old proof failed'));

@@ -212,8 +212,8 @@ func TestFrontendStaleReadDoesNotEndNewProof(t *testing.T) {
 await connectJourney();
 await proveJourney('/data/templates');
 const realRead = m.api.readObject;
-let rejectOldRead;
-m.api.readObject = () => new Promise((resolve, reject) => { rejectOldRead = reject; });
+const readRejecters = [];
+m.api.readObject = () => new Promise((resolve, reject) => { readRejecters.push(reject); });
 click('tree-select', { path: '/data/index.json', isdir: '0' });
 
 // Replacing the attempt while its read is in flight must not let that read's
@@ -221,7 +221,8 @@ click('tree-select', { path: '/data/index.json', isdir: '0' });
 input('test-folder', '/data/projects');
 click('set-test-folder');
 await waitForHtml('Safe reads proven', 'replacement proof passes');
-rejectOldRead(new Error('no safe-read proof for this connection: choose a test folder'));
+eq('winning replacement also reads the current selection', readRejecters.length, 2);
+readRejecters[0](new Error('no safe-read proof for this connection: choose a test folder'));
 await sleep(50);
 has('stale no-proof rejection leaves newer proof live', 'Safe reads proven');
 lacks('stale rejection does not return to no-proof state', 'No safe-read proof.');
@@ -253,6 +254,7 @@ await waitForHtml('Build the spec', 'delayed Connect finishes');
 m.api.connect = realConnect;
 
 await proveJourney('/data/projects');
+const beforeDisconnectArrow = readPaths.length;
 fire(treeTarget(), { type: 'keydown', key: 'ArrowDown' });
 click('back', { step: 'connect' });
 const realDisconnect = m.api.disconnect;
@@ -266,7 +268,7 @@ const disconnectButton = {
 };
 fire(disconnectButton, { type: 'click' });
 await sleep(300);
-eq('Disconnect cancels arrow settle before the call succeeds', readPaths.length, 0);
+eq('Disconnect adds no arrow-settle read after the proof-selection read', readPaths.length, beforeDisconnectArrow);
 releaseDisconnect();
 await waitForHtml('Connect to your FlashBlade', 'Disconnect finishes');
 m.api.disconnect = realDisconnect;
@@ -274,10 +276,11 @@ click('connect');
 await waitForHtml('Build the spec', 'connected for session-loss case');
 
 await proveJourney('/data/projects');
+const beforeLossArrow = readPaths.length;
 fire(treeTarget(), { type: 'keydown', key: 'ArrowDown' });
 await m.api.mockEmitSessionLost({ reason: 'connection to the server was lost', gen: m.api.mockConnectGen() });
 await sleep(300);
-eq('session loss cancels arrow settle immediately', readPaths.length, 0);
+eq('session loss adds no arrow-settle read after the proof-selection read', readPaths.length, beforeLossArrow);
 `)
 }
 
@@ -596,5 +599,98 @@ await waitForHtml('Group id: 101', 'file read for focus case');
 findControl(main, 'use-as-file-example').focus();
 click('use-as-file-example');
 eq('file-example action keeps focus after becoming checked', document.activeElement && document.activeElement.id, 'use-as-file-example');
+`)
+}
+
+// TestFrontendProofSuccessReadsSelection fills the object selected before the
+// proof. Only the winning proof attempt may start that read.
+func TestFrontendProofSuccessReadsSelection(t *testing.T) {
+	runReviewDriver(t, "proof_success_reads_selection.mjs", `
+await connectJourney();
+const proofs = [];
+const reads = [];
+m.api.readObject = (path) => {
+  reads.push(path);
+  return Promise.resolve({
+    path, kind: 'dir', mode: 0o770, dacl: ['A:fd:OWNER@:r'], sacl: [],
+    owner: { uid: '1000', gid: '100', uidState: 'ok', gidState: 'ok' },
+  });
+};
+m.api.proveReads = (dir) => new Promise((resolve, reject) => { proofs.push({ dir, resolve, reject }); });
+click('tree-select', { path: '/data/templates', isdir: '1' });
+click('use-as-test-folder');
+input('test-folder', '/data/scratch');
+click('set-test-folder');
+eq('two proof attempts started', proofs.length, 2);
+proofs[1].resolve({ probeDir: '/data/scratch' });
+await waitForHtml('Owner id: 1000', 'winning proof reads the current selection');
+eq('winning proof starts exactly one selection read', reads, ['/data/templates']);
+proofs[0].resolve({ probeDir: '/data/templates' });
+await sleep(40);
+eq('older proof completion starts no read', reads, ['/data/templates']);
+`)
+}
+
+// TestFrontendOpenPathRequiresDirectoryListing pins typed Open separately from
+// rows: only a successful directory listing can enable the middle proof action.
+func TestFrontendOpenPathRequiresDirectoryListing(t *testing.T) {
+	runReviewDriver(t, "open_path_requires_directory_listing.mjs", `
+await connectJourney();
+const realList = m.api.listDir;
+let finishDirectory;
+m.api.listDir = (path, limit) => path === '/data/templates'
+  ? new Promise((resolve) => { finishDirectory = () => resolve({ entries: [], truncated: false }); })
+  : realList(path, limit);
+input('build-tree-path', '/data/templates');
+click('tree-open');
+const loadingAction = findControl(main, 'use-as-test-folder');
+ok('typed Open disables proof while listing is pending', loadingAction && loadingAction.disabled);
+has('typed Open explains pending listing', 'Opening this path…');
+finishDirectory();
+await sleep(40);
+const listedAction = findControl(main, 'use-as-test-folder');
+ok('successful directory listing enables proof', listedAction && !listedAction.disabled);
+
+let rejectFileListing;
+m.api.listDir = (path, limit) => path === '/data/index.json'
+  ? new Promise((resolve, reject) => { rejectFileListing = () => reject(new Error('typed path is not a directory')); })
+  : realList(path, limit);
+input('build-tree-path', '/data/index.json');
+click('tree-open');
+const fileAction = findControl(main, 'use-as-test-folder');
+ok('typed file keeps the proof action disabled', fileAction && fileAction.disabled);
+rejectFileListing();
+await waitForHtml('typed path is not a directory', 'listing error is shown in the middle pane');
+const failedAction = findControl(main, 'use-as-test-folder');
+ok('failed listing never enables the proof action', failedAction && failedAction.disabled);
+m.api.listDir = realList;
+`)
+}
+
+// TestFrontendBuildTextFieldsKeepNativeHotkeys keeps navigation and Enter off
+// caret-bearing fields inside the tree pane.
+func TestFrontendBuildTextFieldsKeepNativeHotkeys(t *testing.T) {
+	runReviewDriver(t, "build_text_fields_native_hotkeys.mjs", `
+await connectJourney();
+await proveJourney('/data/projects');
+click('tree-select', { path: '/data/templates', isdir: '1' });
+await waitForHtml('Owner id: 1000', 'selection settled before input hotkeys');
+const realRead = m.api.readObject;
+let reads = 0;
+m.api.readObject = (path) => { reads++; return realRead(path); };
+function selectedPath() {
+  const row = main.querySelectorAll('[data-action="tree-select"]').find((item) => /\sis-selected(?:\s|")/.test(item.tag));
+  return row && row.dataset.path;
+}
+const before = selectedPath();
+for (const key of ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Enter']) {
+  const field = main.querySelector('[id="build-tree-path"]');
+  const event = fire(field, { type: 'keydown', key });
+  eq(key + ' keeps native default in Go to path', event.__pd, false);
+  eq(key + ' does not change tree selection from the input', selectedPath(), before);
+}
+await sleep(300);
+eq('text-field hotkeys issue no object read', reads, 0);
+m.api.readObject = realRead;
 `)
 }

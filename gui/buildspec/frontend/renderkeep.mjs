@@ -93,7 +93,7 @@ export function captureRenderState(roots, doc) {
   return snapshot;
 }
 
-function restoreScroll(snapshot, roots, doc, viewChanged, skipName) {
+function restoreScroll(snapshot, roots, doc, viewChanged, skipName, skipWindow) {
   for (const saved of snapshot.scroll) {
     if (saved.name === skipName) continue;
     // Main pane positions belong to the underlying view. Dialog scroll has
@@ -108,7 +108,7 @@ function restoreScroll(snapshot, roots, doc, viewChanged, skipName) {
     }
   }
   const win = doc && doc.defaultView;
-  if (!viewChanged && snapshot.window && win && typeof win.scrollTo === 'function') {
+  if (!viewChanged && !skipWindow && snapshot.window && win && typeof win.scrollTo === 'function') {
     win.scrollTo(snapshot.window.x, snapshot.window.y);
   }
 }
@@ -208,16 +208,18 @@ export function restoreRenderState(snapshot, roots, doc, options) {
   }
 
   let revealedScroll = '';
+  let didReveal = false;
   if (opts.revealSelected) {
     const selected = findSelected(rootList);
     if (selected && typeof selected.scrollIntoView === 'function') {
       const scroller = typeof selected.closest === 'function' ? selected.closest('[data-scroll]') : null;
       revealedScroll = attr(scroller, 'data-scroll') || '';
       selected.scrollIntoView({ block: 'nearest' });
+      didReveal = true;
     }
   }
 
   // Repair focus/reveal side effects without undoing the selected row's own
   // reveal. With no reveal, every saved position is restored again.
-  restoreScroll(snapshot, rootList, doc, !!opts.viewChanged, revealedScroll);
+  restoreScroll(snapshot, rootList, doc, !!opts.viewChanged, revealedScroll, didReveal);
 }

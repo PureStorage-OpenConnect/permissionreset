@@ -57,6 +57,8 @@ function node(id, extra) {
     removeAttribute(name) { delete this.attrs[name]; if (name === 'open') this.open = false; },
     closest(selector) {
       if (selector === '[data-focus-pane]' && this.pane) return this;
+      if (selector === '[data-scroll]' && this.scrollName) return this;
+      if (selector === 'details:not([open])') return this.closedDetails;
       if (selector === '[data-action]' && this.action) return this;
       if (selector === 'details:not([open])') return this.closedDetails;
       return null;
@@ -261,6 +263,35 @@ restoreRenderState(revealSnap, revealRoots, doc, { screenChanged: false, revealS
 eq('unrelated redraw does not reveal selection', selected.revealCalls.length, 0);
 restoreRenderState(revealSnap, revealRoots, doc, { screenChanged: false, revealSelected: true });
 eq('requested reveal uses nearest block', selected.revealCalls, [{ block: 'nearest' }]);
+
+// A reveal owns its pane and the window viewport. The second scroll pass may
+// repair unrelated panes only; restoring the old window offset undoes reveal.
+const oldRevealRow = node('reveal-row', { selected: true, action: 'tree-select', scrollName: 'build-tree' });
+const oldRevealPane = node('', { scrollName: 'build-tree', scrollTop: 40 });
+const oldUnrelatedPane = node('', { scrollName: 'build-sections', scrollTop: 90 });
+const revealBefore = [root([oldRevealRow], [oldRevealPane, oldUnrelatedPane], []), root([], [], [])];
+doc.roots = revealBefore;
+doc.activeElement = null;
+const viewportSnapshot = captureRenderState(revealBefore, doc);
+const newRevealRow = node('reveal-row', { selected: true, action: 'tree-select', scrollName: 'build-tree' });
+const newRevealPane = node('', { scrollName: 'build-tree', scrollTop: 0 });
+const newUnrelatedPane = node('', { scrollName: 'build-sections', scrollTop: 0 });
+const revealAfter = [root([newRevealRow], [newRevealPane, newUnrelatedPane], []), root([], [], [])];
+doc.roots = revealAfter;
+win.scrollCalls = [];
+restoreRenderState(viewportSnapshot, revealAfter, doc, { screenChanged: false, revealSelected: false });
+eq('no reveal still restores the old window offset', win.scrollCalls.at(-1), [0, 125]);
+newRevealPane.scrollTop = 0;
+newUnrelatedPane.scrollTop = 0;
+newRevealRow.scrollIntoView = (options) => {
+  newRevealRow.revealCalls.push(options);
+  newRevealPane.scrollTop = 5;
+};
+win.scrollCalls = [];
+restoreRenderState(viewportSnapshot, revealAfter, doc, { screenChanged: false, revealSelected: true });
+eq('reveal keeps its own pane position', newRevealPane.scrollTop, 5);
+eq('reveal still repairs unrelated pane scroll', newUnrelatedPane.scrollTop, 90);
+eq('second pass does not restore the old window offset after reveal', win.scrollCalls, [[0, 125]]);
 
 // The screen key includes each mode that changes its focus destination.
 const keyBase = { flow: { current: 'build' }, scanEdit: false, applySub: 'summary', err: null, dialog: null };

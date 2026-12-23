@@ -386,6 +386,10 @@ function oneScreenVm(browse) {
   const markedDirOnly = browseReduce(withPanel(objectView({ path: '/data/projects', kind: 'dir' })), { type: 'useForFolders' });
   const markedDirHtml = renderBuild(oneScreenVm(markedDirOnly));
   eq('proven test-folder action is checked', /id="use-as-test-folder"[^>]*>✓ Use as test folder<\/button>/.test(markedDirHtml), true);
+  const aliasedDir = { ...markedDirOnly, proof: { ...markedDirOnly.proof, dir: '/data/projects/' } };
+  const aliasedDirHtml = renderBuild(oneScreenVm(aliasedDir));
+  eq('test-folder check compares canonical path aliases', /id="use-as-test-folder"[^>]*>✓ Use as test folder<\/button>/.test(aliasedDirHtml), true);
+  eq('typed proof alias remains visible', aliasedDirHtml.includes('<code>/data/projects/</code>'), true);
   eq('file-example action is checked when chosen', /id="use-as-file-example"[^>]*>✓ Use as file example<\/button>/.test(markedHtml), true);
   eq('folder-example action is checked when chosen', /id="use-as-folder-example"[^>]*>✓ Use as folder example<\/button>/.test(markedDirHtml), true);
   const fullTreeDialog = renderTreeDialog(oneScreenTree());

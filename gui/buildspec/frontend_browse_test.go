@@ -267,6 +267,9 @@ eq('missing build counts as changed', changedSinceViewed(exDir, null, 'dir'), tr
 // Tree tags expose every test/example choice. Ordinary read chips remain only
 // when the row carries no test/example tag, with audit ahead of a plain read.
 eq('tag list: proven test folder plus folder example', treeTags(marked, dirView.path), ['Test folder', 'Folder example']);
+const aliasedProof = { ...marked, proof: { ...marked.proof, dir: '/export/p/' } };
+eq('test tag compares canonical path aliases', treeTags(aliasedProof, dirView.path), ['Test folder', 'Folder example']);
+eq('alias comparison preserves typed proof path', aliasedProof.proof.dir, '/export/p/');
 eq('tag list: file example', treeTags(marked, fileView.path), ['File example']);
 eq('test tag requires a live proof', treeTags(ended, dirView.path), ['Folder example']);
 eq('audited cached read', treeTags(withDir, dirView.path), ['audited']);

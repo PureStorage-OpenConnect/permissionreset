@@ -178,6 +178,8 @@ click('continue-scan');
 lacks('pending Continue does not show the full error screen', 'Something went wrong');
 has('pending Continue stays on Build', 'Build the spec');
 ok('pending Continue is a polite inline status', /<div class="notice notice--info" data-inline-note="permission-read" role="status" aria-live="polite">Wait for the permission read to finish, then try again<\/div>/.test(main._html));
+eq('persistent live region announces the refusal', els.live.textContent, 'Wait for the permission read to finish, then try again');
+ok('Build footer repeats the refusal beside Continue', /<footer class="build-footer"[\s\S]*id="build-footer-note"[^>]*>Wait for the permission read to finish, then try again<\/p>/.test(main._html));
 ok('Build remains usable', !!findControl(main, 'continue-scan'));
 resolveRead(fileA);
 await sleep(50);
@@ -319,5 +321,33 @@ eq('arrow settle issued the marked read', markedReads, 1);
 lacks('settled arrow read clears the inline refusal', 'Wait for the permission read to finish, then try again');
 click('continue-scan');
 await waitForHtml('Folder to repair', 'settled arrow read permits Continue');
+`)
+}
+
+// TestArrowTimerCancellationClearsWaitNote covers cancellation after a refused
+// Continue: selecting an unmarked row retires the timer and the obsolete note.
+func TestArrowTimerCancellationClearsWaitNote(t *testing.T) {
+	runReviewDriver(t, "arrow_timer_cancellation_clears_wait_note.mjs", freshnessFixtures+`
+await connectJourney();
+await markExamplesJourney();
+click('use-spec');
+await waitForHtml('Folder to repair', 'original capture accepted');
+click('back', { step: 'build' });
+await waitForHtml('Continue to Scan', 'accepted spec offers Continue');
+click('tree-select', { path: '/data/templates/readme.md', isdir: '0' });
+await sleep(160);
+let markedReads = 0;
+m.api.readObject = (path) => {
+  if (path === fileA.path) markedReads++;
+  return Promise.resolve({ ...fileA, path });
+};
+const row = findControl(main, 'tree-select', { path: '/data/templates/readme.md', isdir: '0' });
+fire(row, { type: 'keydown', key: 'ArrowUp' });
+click('continue-scan');
+has('pending arrow read refuses Continue inline', 'Wait for the permission read to finish, then try again');
+click('tree-select', { path: '/data/templates/readme.md', isdir: '0' });
+await sleep(300);
+lacks('cancelling the marked arrow read clears the refusal', 'Wait for the permission read to finish, then try again');
+eq('cancelled marked read never reaches the backend', markedReads, 0);
 `)
 }

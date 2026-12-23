@@ -458,19 +458,29 @@ function buildObjectHtml(browse) {
   const selectedPath = selected ? selected.path : panel && panel.path ? panel.path : '';
   const basename = String(selectedPath || '').split('/').filter(Boolean).pop() || selectedPath || '';
   const proven = !!(b.proof && b.proof.state === 'proven');
-  const selectedDir = !!(selected && selected.kind === 'dir');
+  const unconfirmedDir = !!(selected && selected.kind === 'dir' && b.selectedDirConfirmed === false);
+  const selectedDir = !!(selected && selected.kind === 'dir' && !unconfirmedDir);
   const isDir = !!(panel && panel.kind === 'dir' && !panel.error);
   const isFile = !!(panel && panel.kind === 'file' && !panel.error);
-  const testMarked = !!(proven && b.proof.dir === selectedPath);
+  const testMarked = !!(proven && cleanPosix(b.proof.dir) === cleanPosix(selectedPath));
   const dirMarked = !!(b.examples && b.examples.dir && selected && b.examples.dir.path === selected.path);
   const fileMarked = !!(b.examples && b.examples.file && selected && b.examples.file.path === selected.path);
+  const openError = unconfirmedDir && b.openPath ? b.openPath.error : '';
+  const openingNote = unconfirmedDir
+    ? '<p class="' + (openError ? 'field__msg is-bad' : 'field__hint') + '">' + esc(openError || 'Opening this path…') + '</p>'
+    : '';
 
   let buttons = '';
   let body;
   if (!proven) {
     // Before a proof, selecting only identifies the folder. The one action is
     // deliberately in this pane, next to the name of the folder it will prove.
-    if (selectedDir) {
+    if (unconfirmedDir) {
+      buttons = '<div class="object-panel__actions">' +
+        '<button type="button" class="btn btn--sm" id="use-as-test-folder" data-action="use-as-test-folder" disabled>Use as test folder</button></div>';
+      body = '<h2>' + esc(basename) + '</h2>' +
+        '<p class="object-panel__path"><code>' + esc(selectedPath) + '</code></p>';
+    } else if (selectedDir) {
       buttons = '<div class="object-panel__actions">' +
         '<button type="button" class="btn btn--sm" id="use-as-test-folder" data-action="use-as-test-folder">Use as test folder</button></div>';
       body = '<h2>' + esc(basename) + '</h2>' +
@@ -520,7 +530,7 @@ function buildObjectHtml(browse) {
         '<details class="object-panel__raw" data-keep="raw-acl:' + escAttr(panel.path || '') + '"><summary id="raw-acl-' + esc(encodeURIComponent(panel.path || '')) + '">Raw ACL (nfs4_getfacl form)</summary><pre class="pre--raw">' + esc(raw) + '</pre></details>';
     }
   }
-  return '<div class="object-panel"><div class="pane__scroll" data-scroll="build-object-panel" data-focus-pane="build-object">' + buttons + body + '</div></div>';
+  return '<div class="object-panel"><div class="pane__scroll" data-scroll="build-object-panel" data-focus-pane="build-object">' + buttons + openingNote + body + '</div></div>';
 }
 
 // comparedCaptureLines renders a captured ACE list in capture order. A viewed
@@ -661,7 +671,9 @@ export function renderBuild(vm) {
     '<footer class="build-footer"><div><button type="button" class="btn btn--primary" id="use-spec" data-action="use-spec"' +
     (!marked || busy || (build && build.error) ? ' disabled' : '') + '>Use This Spec</button>' +
     (v.specReady ? ' <button type="button" class="btn btn--sm" id="continue-scan" data-action="continue-scan">Continue to Scan</button>' : '') +
-    backBtn('connect') + '</div><p>' + esc(status) + '</p>' +
+    backBtn('connect') + '</div>' +
+    (v.inlineNote ? '<p id="build-footer-note" class="field__hint">' + esc(v.inlineNote) + '</p>' : '') +
+    '<p>' + esc(status) + '</p>' +
     (marked ? '<p>Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' : '') + '</footer>';
   return screen(
     '<div class="build-one-screen">' + heading('Build the spec') +
