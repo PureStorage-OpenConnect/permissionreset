@@ -117,6 +117,13 @@ function assertScreen(label, headline) {
   has(label + ': headline', headline);
   has(label + ': step bar', 'class="steps"');
 }
+function directAction(action, extra) {
+  const target = {
+    dataset: Object.assign({ action }, extra || {}), disabled: false, __parent: main,
+    closest(sel) { return sel === '[data-action]' ? this : null; },
+  };
+  fire(target, { type: 'click' });
+}
 async function bootReady() {
   await advance(1000);
   await flushWails();

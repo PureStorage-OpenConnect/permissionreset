@@ -372,7 +372,7 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
   const applyDone = nextApplyDone();
   click('apply-now');
   await waitForHtml('Applying to /data/projects', 'apply running screen');
-  lacks('no Stop or Cancel while applying', 'data-action');
+  lacks('no Stop or Cancel while applying', 'data-action="cancel-scan"');
   await waitForHtml('Stop is not available in this version', 'stop refusal stated');
   await waitForHtml('window cannot be closed', 'close-blocked stated');
   await waitForHtml('cannot be stopped', 'app:close-blocked notice shown');

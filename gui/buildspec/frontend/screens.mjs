@@ -25,6 +25,7 @@ import { cleanPosix } from './folder.mjs';
 import { parseAce, modeText, inheritText, ownerText, objectSummary, groupEntries, SMB_STATE_NOTE } from './aclview.mjs';
 import { treeTags, changedSinceViewed } from './browse.mjs';
 import { plainError } from './errors.mjs';
+import { actionId, actionState } from './actions.mjs';
 
 // esc is the ONE escaping helper; every interpolation in this file uses it.
 export function esc(v) {
@@ -35,6 +36,30 @@ export function esc(v) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+// withActions is the single rendered-button gate. It strips legacy disabled
+// decisions, asks actions.mjs for current authorization, and emits the same
+// reason beside the control with aria-describedby. The click handler uses the
+// same id and selector against the same view model.
+export function withActions(vm, html) {
+  return String(html || '').replace(/<button\b[^>]*>/g, (tag) => {
+    const actionMatch = /\sdata-action="([^"]+)"/.exec(tag);
+    if (!actionMatch) return tag;
+    const stepMatch = /\sdata-step="([^"]+)"/.exec(tag);
+    const extra = { step: stepMatch ? stepMatch[1] : undefined, disabled: /\sdisabled(?:\s|>|$)/.test(tag) };
+    const id = actionId(actionMatch[1], extra);
+    const state = actionState(vm, id, extra);
+    if (state.render === false) return '';
+    const reasonId = (id === 'back' ? 'back-' + (extra.step || 'previous') : id) + '-reason';
+    const refusal = vm.actionReason && vm.actionReason.id === id ? vm.actionReason.reason : '';
+    const reason = refusal || state.reason;
+    let next = tag.replace(/\sdisabled(?=[\s>])/g, '').replace(/\saria-describedby="[^"]*"/g, '');
+    if (!state.enabled) next = next.replace(' data-action="' + actionMatch[1] + '"', ' data-action="' + actionMatch[1] + '" disabled');
+    if (reason) next = next.replace(/>$/, ' aria-describedby="' + esc(reasonId) + '">');
+    if (!reason) return next;
+    return next + '<p class="field__hint action-reason" id="' + esc(reasonId) + '">' + esc(reason) + '</p>';
+  });
 }
 
 // escAttr additionally protects C0 and DEL control characters whose literal

@@ -50,6 +50,7 @@ import { validateFolder, cleanPosix, hasPaddedSegment, PADDED_PATH_MESSAGE } fro
 import { scanHeadline, applyHeadline } from './verdicts.mjs';
 import { acksFor, ackKey } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
+import { actionId, actionState } from './actions.mjs';
 import { cliBlock } from './cli.mjs';
 import { initialBrowse, browseReduce, changedSinceViewed, samePermissions, capturePermissions, ARROW_SETTLE_MS } from './browse.mjs';
 import { captureRenderState, restoreRenderState, renderScreenKey, renderViewKey } from './renderkeep.mjs';
@@ -77,6 +78,10 @@ const S = {
   scanEdit: false,
   ops: createOps(),
   invalidating: null, // shared Go preview-invalidation promise; launches wait for it
+  disconnecting: false,
+  disconnectPendingReason: '',
+  actionReason: null,
+  actionNotice: '',
   scan: { progress: null, errorText: '', saveError: '' },
   preview: { progress: null, errorText: '', expiresAt: 0 },
   applyOp: { progress: null, errorText: '', saveError: '', shownResult: false },
@@ -516,6 +521,49 @@ function verifyVm() {
   return { phase: 'ready', target: t, cli: cliBlock('scan', cliVm()), busy: false, logs: S.logs };
 }
 
+function actionView() {
+  const b = S.browse || initialBrowse();
+  const selected = b.selected || null;
+  const target = applyTarget();
+  return {
+    flow: S.flow,
+    ops: {
+      scan: operation('scan').phase,
+      preview: operation('preview').phase,
+      apply: operation('apply').phase,
+      capture: operation('capture').phase,
+      exports: operation('exports').phase,
+      history: operation('history').phase,
+      save: operation('save').phase,
+    },
+    pendingRead: permissionReadPending(),
+    scanEdit: S.scanEdit,
+    logsLoading: S.logs.loading,
+    buildBusy: S.build.busy,
+    specFresh: acceptedSpecIsFresh(),
+    folderOk: folderCheck().ok,
+    canConnect: connectVm().canConnect,
+    connecting: S.connecting,
+    markedDir: !!(b.examples && b.examples.dir),
+    markedFile: !!(b.examples && b.examples.file),
+    captureRefusal: b.staged && b.staged.error || '',
+    proofState: b.proof ? b.proof.state : 'none',
+    selectionKind: selected && selected.kind,
+    selectedHasView: !!(b.panel && !b.panel.error),
+    selectedDirConfirmed: S.selectedDirConfirmed,
+    testFolder: S.testFolderInput || b.lastDir || '',
+    previewExpired: previewExpired(),
+    acks: S.flow.preview && S.flow.preview.previewId ? acksFor(S.acksStored, S.flow.preview.previewId) : {},
+    wholeExportRoot: !!(target.export && target.folder && cleanPosix(target.folder) === cleanPosix(target.export)),
+    scanCancelling: operation('scan').cancelling,
+    previewCancelling: operation('preview').cancelling,
+    saveAvailable: !!((b.staged && b.staged.yaml) || (S.flow.spec && S.flow.spec.specYaml)),
+    disconnecting: S.disconnecting,
+    disconnectPendingReason: S.disconnectPendingReason,
+    actionReason: S.actionReason,
+  };
+}
+
 function screenFor() {
   if (S.fatal) {
     return { html: screens.renderFatalBackend({ detail: S.fatal }), announce: 'The app could not load its backend' };
@@ -586,6 +634,11 @@ function connectVm() {
   };
 }
 
+function disconnectHtml() {
+  if (!S.flow.connected && operation('apply').phase !== 'unknown') return '';
+  return '<div class="shell__disconnect"><button type="button" class="btn btn--ghost" id="disconnect" data-action="disconnect">Disconnect</button></div>';
+}
+
 function render() {
   if (!permissionReadPending()) S.inlineNote = '';
   const key = renderScreenKey(S);
@@ -615,13 +668,14 @@ function render() {
   if (S.banner) notices.push({ text: S.banner, kind: 'warn' });
   if (S.closeBlocked) notices.push({ text: S.closeBlocked, kind: 'bad' });
   if (S.inlineNote) notices.push({ text: S.inlineNote, kind: 'info', inlineNote: 'permission-read' });
+  if (S.actionNotice) notices.push({ text: S.actionNotice, kind: 'info' });
 
   main.className = S.flow.current === 'build' ? 'shell__main shell__main--build' : 'shell__main';
-  main.innerHTML = screens.renderStepBar(S.flow, { connecting: S.busyPhase === 'connecting' }) + screens.renderNotice({ items: notices }) + scr.html;
+  main.innerHTML = screens.withActions(actionView(), screens.renderStepBar(S.flow, { connecting: S.busyPhase === 'connecting' }) + disconnectHtml() + screens.renderNotice({ items: notices }) + scr.html);
   S.announce = scr.announce;
   if (live) live.textContent = S.inlineNote || scr.announce;
 
-  dialogHost.innerHTML = S.dialog
+  dialogHost.innerHTML = screens.withActions(actionView(), S.dialog
     ? S.dialog.tree
       ? screens.renderTreeDialog(
           Object.assign({}, S.dialog, {
@@ -629,7 +683,7 @@ function render() {
           })
         )
       : screens.renderBrowseDialog(S.dialog)
-    : '';
+    : '');
   // Review item 20: while the browse dialog is up the app behind it is
   // inert — clicks and tab focus belong to the dialog until it closes.
   if (S.dialog) {
@@ -696,16 +750,67 @@ async function loadExports() {
   }
 }
 
+async function doDisconnect() {
+  if (S.disconnecting) return;
+  if (S.arrowTimer) {
+    clearTimeout(S.arrowTimer);
+    S.arrowTimer = null;
+  }
+  S.disconnecting = true;
+  S.disconnectPendingReason = operationRunning('scan') || operationRunning('preview') || operationRunning('capture')
+    ? 'Stopping the running scan, then disconnecting.'
+    : 'Disconnecting…';
+  S.actionReason = null;
+  render();
+  try {
+    await api.disconnect();
+  } catch (e) {
+    S.disconnecting = false;
+    S.disconnectPendingReason = '';
+    S.actionReason = { id: 'disconnect', reason: (e && e.message) || String(e) };
+    render();
+    return;
+  }
+  connectionEstablished(S.ops);
+  endProof();
+  invalidateBackendPreview();
+  S.browse = initialBrowse(S.browse);
+  S.build.accepted = null;
+  S.build.savedPath = '';
+  S.applyOp.shownResult = false;
+  S.applyOp.progress = null;
+  S.applyLast = null;
+  S.acksStored = null;
+  S.pendingExampleReads.clear();
+  S.connectRes = null;
+  S.sessionGen = null;
+  S.tree = null;
+  S.form.folder = '';
+  S.form.wholeExport = false;
+  S.form.excludesText = '';
+  S.flow = reduce(S.flow, { type: 'newSpec' });
+  S.flow = reduce(S.flow, { type: 'disconnected' });
+  S.disconnecting = false;
+  S.disconnectPendingReason = '';
+  S.actionReason = null;
+  S.banner = 'Disconnected. Nothing was changed on the server.';
+  render();
+}
+
 async function doConnect() {
   if (S.connecting) return;
   // No folder gate here (design section 13.1): Connect needs only server,
   // export and identity; the folder to repair is validated on the Scan screen.
   if (!connectVm().canConnect) return;
   const attempt = ++S.connectAttempt;
-  retireAll(S.ops, 'replaced by a new Connect');
-  // End the old UI proof at Connect start, not after the handshake. This also
-  // cancels an arrow-settle timer before it can issue another old-proof read.
-  endProof();
+  const replacing = !!(S.flow.connected && S.connectRes);
+  const applyRefusalCouldPreserve = operation('apply').phase === 'running' || operation('apply').phase === 'unknown';
+  if (!applyRefusalCouldPreserve) {
+    retireAll(S.ops, 'replaced by a new Connect');
+    // End the old UI proof at Connect start, not after the handshake. This also
+    // cancels an arrow-settle timer before it can issue another old-proof read.
+    endProof();
+  }
   S.connecting = true;
   S.busyPhase = 'connecting';
   S.err = null;
@@ -765,7 +870,27 @@ async function doConnect() {
     if (S.flow.current === 'build') initBuildTree();
     render();
   } catch (e) {
-    if (S.connectAttempt === attempt) showError('connect', (e && e.message) || String(e));
+    if (S.connectAttempt === attempt) {
+      const raw = (e && e.message) || String(e);
+      if (replacing && raw !== 'an apply is already running; wait for it to finish') {
+        // Go has already detached the old session before a replacement dial.
+        // Fail closed except for the exact refusal that proves the old Apply
+        // and its connection were left alone.
+        connectionEstablished(S.ops);
+        endProof();
+        S.browse = initialBrowse(S.browse);
+        S.build.accepted = null;
+        S.build.savedPath = '';
+        S.connectRes = null;
+        S.sessionGen = null;
+        S.tree = null;
+        S.applyOp.shownResult = false;
+        S.pendingExampleReads.clear();
+        S.flow = reduce(S.flow, { type: 'newSpec' });
+        S.flow = reduce(S.flow, { type: 'disconnected' });
+      }
+      showError('connect', raw);
+    }
   } finally {
     // A detached or superseded attempt owns none of the newer attempt's state.
     if (S.connectAttempt === attempt) {
@@ -911,7 +1036,11 @@ function readSelectedObject() {
   }
   const settlePending = () => {
     const settled = pendingToken && S.pendingExampleReads.delete(pendingToken);
-    if (settled && !permissionReadPending()) S.inlineNote = '';
+    if (settled && !permissionReadPending()) {
+      S.inlineNote = '';
+      if (S.actionReason && S.actionReason.reason === PERMISSION_READ_PENDING_SENTENCE) S.actionReason = null;
+      if (S.actionNotice === PERMISSION_READ_PENDING_SENTENCE) S.actionNotice = '';
+    }
     return settled;
   };
   api.readObject(path).then((result) => {
@@ -1612,7 +1741,7 @@ function liveConnectGate() {
   // Design section 13.1: the folder field is not on this screen any more —
   // Connect opens on server, export and identity alone.
   const btn = main.querySelector('[data-action="connect"]');
-  if (btn) btn.disabled = !connectVm().canConnect || !!S.connecting;
+  if (btn) btn.disabled = !actionState(actionView(), 'connect').enabled;
 }
 
 // exemplarEdited is the single invalidation for moved examples and fresh
@@ -1647,7 +1776,7 @@ function liveScanGate() {
   const box = main.querySelector('[data-field="f-whole"]');
   if (box) box.disabled = !wholeExportAvailable(c);
   const btn = main.querySelector('[data-action="start-scan"]');
-  if (btn) btn.disabled = !scanVm().canRun;
+  if (btn) btn.disabled = !actionState(actionView(), 'scan').enabled;
   // Review round 2, item 7: a folder keystroke here can INVALIDATE the
   // verify/apply that made Back lead to Verify (the "Edit folder" escape
   // opened from a finished Verify). Navigation refreshes with the results:
@@ -1709,12 +1838,15 @@ function updateExcludesView(before) {
 }
 
 main.addEventListener('input', (ev) => {
+  S.actionNotice = '';
   const t = ev.target;
   if (!t || !t.dataset) return;
   if (t.id === 'test-folder') {
     S.testFolderInput = String(t.value || '');
     const field = main.querySelector('[id="test-folder"]');
     if (field && typeof field.setAttribute === 'function') field.setAttribute('value', S.testFolderInput);
+    const proofButton = main.querySelector('[data-action="set-test-folder"]');
+    if (proofButton) proofButton.disabled = !actionState(actionView(), 'set-test-folder').enabled;
     return;
   }
   if (t.id === 'build-tree-path') {
@@ -1792,19 +1924,28 @@ main.addEventListener('change', (ev) => {
 
 main.addEventListener('click', (ev) => {
   const btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
-  if (!btn || btn.disabled) return;
+  if (!btn) return;
   const action = btn.dataset.action;
   const step = btn.dataset.step;
+  const id = actionId(action, { step });
+  const authorization = actionState(actionView(), id, { step, disabled: !!btn.disabled });
+  if (btn.disabled || !authorization.enabled || authorization.render === false) {
+    if (previewExpired() && (id === 'apply-now' || id === 'continue-to-confirm')) {
+      handlePreviewExpired();
+      return;
+    }
+    const reason = authorization.reason || 'This action is not available.';
+    S.actionReason = { id, reason };
+    S.actionNotice = reason;
+    if (reason === PERMISSION_READ_PENDING_SENTENCE) S.inlineNote = PERMISSION_READ_PENDING_SENTENCE;
+    render();
+    return;
+  }
+  S.actionReason = null;
+  S.actionNotice = '';
   switch (action) {
     case 'connect': doConnect(); break;
-    case 'disconnect':
-      retireAll(S.ops, 'disconnected');
-      endProof();
-      api.disconnect().catch(() => {}).then(() => {
-        S.flow = reduce(S.flow, { type: 'sessionLost' });
-        render();
-      });
-      break;
+    case 'disconnect': doDisconnect(); break;
     case 'save-spec': doSaveSpec(); break;
     case 'use-spec': useOneScreenSpec(); break;
     case 'set-test-folder': proveTestFolder(); break;
