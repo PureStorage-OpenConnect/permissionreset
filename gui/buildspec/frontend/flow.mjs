@@ -263,7 +263,7 @@ export function reduce(state, event) {
       // Expiry or backend invalidation: the id dies, the report stays viewable.
       return { ...s, preview: null };
     case 'applyStarted':
-      return { ...s, applyRunning: true, preview: null };
+      return { ...s, applyRunning: true, preview: null, verify: null };
     case 'applyFailed': {
       // A StartApply the BACKEND refused (lock contention, expiry, stale id):
       // no write ever launched, so the running flag and the machine-wide

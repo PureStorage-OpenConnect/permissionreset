@@ -220,6 +220,7 @@ queueWails('apply:preview-done', previewDone(81, 'preview-81'));
 await fireNextEvent();
 click('back', { step: 'scan' });
 click('to-step', { step: 'apply' });
+await drain();
 await replyApi(apiCalls('previewApply')[1], { id: 82 });
 assertScreen('new Preview owns the slot', 'Previewing the apply');
 const html = main._html, repaints = mainRepaints, calls = backendCallCount();

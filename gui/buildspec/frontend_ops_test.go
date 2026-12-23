@@ -89,16 +89,20 @@ function terminal(ops, token, event) {
 }
 
 // Deterministic property-style event orders. No accepted terminal may occur
-// after replacement/retire, and no operation may accept two terminal events.
+// after replace/retire, and no operation may accept two terminal events.
+let propertyTerminalsGenerated = 0;
+let propertyTerminalsAccepted = 0;
+let propertyReplayAccepted = 0;
 for (let seed = 1; seed <= 500; seed++) {
   let random = seed;
-  const rnd = (n) => { random = (random * 1664525 + 1013904223) >>> 0; return random %% n; };
+  const rnd = (n) => { random = (random * 1664525 + 1013904223) >>> 0; return Math.floor((random / 4294967296) * n); };
   const ops = createOps();
   const terminalCounts = new Map();
   const retired = new Set();
   let token = 0, id = 0, launched = false;
   const accept = (event) => {
     if (!event.terminal) return;
+    propertyTerminalsAccepted++;
     terminalCounts.set(token, (terminalCounts.get(token) || 0) + 1);
     propertyOk('property: at most one terminal per op seed ' + seed, terminalCounts.get(token) === 1);
     propertyOk('property: no terminal after retire seed ' + seed, !retired.has(token));
@@ -113,14 +117,25 @@ for (let seed = 1; seed <= 500; seed++) {
       launched = false;
     } else if (action === 1) {
       const event = { id: rnd(4) === 0 ? id - 1 : id, terminal: rnd(2) === 0 };
+      if (event.terminal) propertyTerminalsGenerated++;
       const decision = opEvent(ops, 'scan', event);
       if (decision === 'accept') accept(event);
     } else if (action === 2 && !launched) {
       const result = launchReply(ops, 'scan', token, { id });
       launched = result.accepted;
+      let replaySealed = false;
       for (const event of result.events) {
-        propertyOk('property: buffered event accepted once seed ' + seed, opEvent(ops, 'scan', event) === 'accept');
-        accept(event);
+        const decision = opEvent(ops, 'scan', event);
+        if (replaySealed) {
+          propertyOk('property: replay after terminal is dropped seed ' + seed, decision === 'drop');
+          continue;
+        }
+        propertyOk('property: buffered event accepted once seed ' + seed, decision === 'accept');
+        if (decision === 'accept') {
+          propertyReplayAccepted++;
+          accept(event);
+          if (event.terminal) replaySealed = true;
+        }
       }
       propertyOk('property: launch buffer drained seed ' + seed, opSlot(ops, 'scan').buffer.length === 0);
     } else if (action === 3) {
@@ -135,6 +150,9 @@ for (let seed = 1; seed <= 500; seed++) {
     }
   }
 }
+ok('property generated terminals: ' + propertyTerminalsGenerated, propertyTerminalsGenerated >= 100);
+ok('property accepted terminals: ' + propertyTerminalsAccepted, propertyTerminalsAccepted >= 20);
+ok('property replayed buffered events: ' + propertyReplayAccepted, propertyReplayAccepted >= 1);
 if (failed) process.exit(1);
 console.log('OPS OK');
 `, url)

@@ -53,11 +53,13 @@ export function beginOp(ops, name, ctx = {}) {
   return token;
 }
 
-// launchReply binds the backend id. A reply for a retired token is ignored.
-// An exception or {error} settles a refused launch without manufacturing an id.
+// launchReply binds the backend id. Replies for replaced tokens are ignored.
+// An unknown Apply may still bind its own launch; a definite rejection settles
+// failed instead of preserving an impossible writer.
 export function launchReply(ops, name, token, reply) {
   const slot = ops.slots[name];
-  if (!slot || slot.token !== token || slot.phase !== 'running') {
+  const unknownApply = name === 'apply' && slot && slot.phase === 'unknown';
+  if (!slot || slot.token !== token || (slot.phase !== 'running' && !unknownApply)) {
     return { accepted: false, events: [] };
   }
   const failed = reply instanceof Error || (reply && reply.error);
@@ -91,7 +93,6 @@ export function opEvent(ops, name, event) {
   const live = slot.phase === 'running' || (name === 'apply' && slot.phase === 'unknown');
   if (!live) return 'drop';
   if (slot.backendId !== null) return event.id === slot.backendId ? 'accept' : 'drop';
-  if (slot.phase !== 'running') return 'drop';
   if (!slot.buffer.some((buffered) => buffered === event)) slot.buffer.push(event);
   return 'buffer';
 }
@@ -145,7 +146,8 @@ export function retireAll(ops, reason = '') {
     if (name === 'apply' && slot.phase === 'running') {
       slot.phase = 'unknown';
       slot.error = reason;
-      slot.buffer = [];
+      // A launch still awaiting its id keeps early tagged events. Its own
+      // successful reply may bind that id later and replay them once.
       slot.cancelling = false;
       continue;
     }

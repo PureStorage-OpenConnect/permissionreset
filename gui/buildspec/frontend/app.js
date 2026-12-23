@@ -76,6 +76,7 @@ const S = {
   // anything; a scan launch, a Back or any step change clears it.
   scanEdit: false,
   ops: createOps(),
+  invalidating: null, // shared Go preview-invalidation promise; launches wait for it
   scan: { progress: null, errorText: '', saveError: '' },
   preview: { progress: null, errorText: '', expiresAt: 0 },
   applyOp: { progress: null, errorText: '', saveError: '', shownResult: false },
@@ -236,6 +237,27 @@ function applyTarget() {
   return committedTarget();
 }
 
+// invalidateBackendPreview serializes Go's preview revision change. Launchers
+// await the same promise so an old invalidation cannot land after a new claim.
+function invalidateBackendPreview() {
+  if (!S.invalidating) {
+    const pending = api.invalidatePreview().catch(() => {});
+    S.invalidating = pending;
+    pending.finally(() => {
+      if (S.invalidating === pending) S.invalidating = null;
+    });
+  }
+  return S.invalidating;
+}
+
+async function waitForInvalidation(name, token) {
+  const pending = S.invalidating;
+  if (!pending) return true;
+  const generation = S.ops.gen;
+  await pending;
+  return generation === S.ops.gen && operation(name).token === token && operationRunning(name);
+}
+
 // scopeChanged is the one answer to "the scope moved under a finished
 // result": bump the revision (stamps in-flight launches stale), void the
 // flow's downstream state, and drop any outstanding backend preview id.
@@ -247,7 +269,7 @@ function scopeChanged(event) {
   S.inputRev++;
   S.flow = reduce(S.flow, event || { type: 'scopeChanged' });
   if (S.flow.preview || operationRunning('preview')) {
-    api.invalidatePreview().catch(() => {});
+    invalidateBackendPreview();
   }
 }
 
@@ -691,7 +713,7 @@ async function doConnect() {
     render();
     // Any reconnect must start the backend handshake fresh; the call is safe
     // to make with no session (InvalidatePreview never waits).
-    await api.invalidatePreview().catch(() => {});
+    await invalidateBackendPreview();
     if (S.connectAttempt !== attempt) return;
     const req = {
       transport: 'userspace',
@@ -713,7 +735,7 @@ async function doConnect() {
     S.closeBlocked = '';
     connectionEstablished(S.ops);
     S.inputRev++;
-    S.browse = initialBrowse();
+    S.browse = initialBrowse(S.browse);
     S.testFolderInput = '';
     S.form.folder = '';
     S.form.wholeExport = false;
@@ -894,6 +916,7 @@ function readSelectedObject() {
   };
   api.readObject(path).then((result) => {
     const settled = settlePending();
+    if (generation !== S.sessionGen) return;
     if (readRetiresSpec(attempt, generation, result)) {
       exemplarEdited();
       if (S.flow.current === 'build' && S.flow.spec) showError('build', SPEC_STALE_SENTENCE);
@@ -902,6 +925,7 @@ function readSelectedObject() {
     if (S.flow.current === 'build' || settled) render();
   }).catch((e) => {
     const settled = settlePending();
+    if (generation !== S.sessionGen) return;
     const raw = (e && e.message) || String(e);
     if (plainError(raw).sentence === 'Choose a test folder to show permissions') {
       // The backend refusal belongs to the proof under which this read was
@@ -960,14 +984,17 @@ async function proveTestFolder(dir) {
   // flight still completes: its comparison sees the null baseline and stages.
   dispatchBrowse({ type: 'proofStarted', dir: target });
   const attempt = S.browse.proof.attempt;
+  const generation = S.sessionGen;
   render();
   try {
     await api.proveReads(target);
+    if (generation !== S.sessionGen) return;
     dispatchBrowse({ type: 'proofPassed', dir: target, attempt });
     if (S.browse.proof.state === 'proven' && S.browse.proof.attempt === attempt) {
       readSelectedObject();
     }
   } catch (e) {
+    if (generation !== S.sessionGen) return;
     dispatchBrowse({ type: 'proofFailed', dir: target, attempt, error: (e && e.message) || String(e) });
   }
   render();
@@ -1154,7 +1181,7 @@ async function doSaveSpec() {
   }
 }
 
-function startScanCommon(asVerify) {
+async function startScanCommon(asVerify) {
   if (operationRunning('scan')) return;
   if (operationRunning('preview') || operationRunning('apply')) return;
   if (refusePendingPermissionRead()) return;
@@ -1211,6 +1238,7 @@ function startScanCommon(asVerify) {
     verify: !!asVerify,
   };
   if (isMock) req.total = 315; // mock-only knob: a short walk to watch
+  if (S.invalidating && !(await waitForInvalidation('scan', token))) return;
   api.startScan(req).then((res) => {
     const launch = launchReply(S.ops, 'scan', token, res);
     if (!launch.accepted) return;
@@ -1243,7 +1271,7 @@ async function doCancel() {
   if (finishCancel(S.ops, name, token)) render();
 }
 
-function launchPreview() {
+async function launchPreview() {
   if (operationRunning('preview') || operationRunning('apply') || operationRunning('scan')) return;
   if (refusePendingPermissionRead()) return;
   if (S.flow.spec && !acceptedSpecIsFresh()) {
@@ -1272,6 +1300,7 @@ function launchPreview() {
   // the backend re-derives the same fact from the scan's frozen root.
   const t = committedTarget();
   const whole = !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export));
+  if (S.invalidating && !(await waitForInvalidation('preview', token))) return;
   api.previewApply({ wholeExport: whole })
     .then((res) => {
       const launch = launchReply(S.ops, 'preview', token, res);
@@ -1302,7 +1331,7 @@ function handlePreviewExpired() {
   S.applySub = 'summary';
   S.preview.expiresAt = 0;
   S.preview.errorText = 'This preview expired. Run the preview again.';
-  api.invalidatePreview().catch(() => {});
+  invalidateBackendPreview();
   render();
 }
 
@@ -1324,6 +1353,7 @@ function doApplyNow() {
   }
   const acks = acksFor(S.acksStored, p.previewId);
   S.applyLast = frozenTarget(p);
+  S.finished = false;
   S.flow = reduce(S.flow, { type: 'applyStarted' });
   const token = beginOp(S.ops, 'apply', { inputRev: S.inputRev });
   S.applyOp.shownResult = false;
@@ -1355,7 +1385,7 @@ function doApplyNow() {
       S.flow = reduce(S.flow, { type: 'applyFailed' });
       S.applySub = 'summary';
       S.preview.errorText = plainError((e && e.message) || String(e)).sentence;
-      api.invalidatePreview().catch(() => {});
+      invalidateBackendPreview();
       render();
     });
   render();
@@ -1374,10 +1404,13 @@ function enterApplyFresh() {
 function startNewSpec() {
   if (anyOperationRunning() || !S.flow.connected) return;
   S.inputRev++;
+  S.finished = false;
   S.build.accepted = null;
   S.build.savedPath = '';
   S.applyOp.shownResult = false;
-  dispatchBrowse({ type: 'stageDropped' });
+  S.pendingExampleReads.clear();
+  invalidateBackendPreview();
+  dispatchBrowse({ type: 'newSpec' });
   S.flow = reduce(S.flow, { type: 'newSpec' });
   initBuildTree();
   render();
@@ -1402,7 +1435,7 @@ function doBack(to) {
   if (S.build.busy) discardPendingBuild();
   const dropId = S.flow.current === 'apply' && S.flow.preview && to !== 'apply';
   S.flow = reduce(S.flow, { type: 'back', to });
-  if (dropId) api.invalidatePreview().catch(() => {});
+  if (dropId) invalidateBackendPreview();
   if (to !== 'apply') S.applySub = 'summary';
   if (to === 'build') initBuildTree();
   render();
@@ -1590,7 +1623,7 @@ function exemplarEdited() {
   // Invalidate the backend handshake before flow reduction clears the local
   // preview state. The backend revision also stops an in-flight scan or
   // preview from publishing fresh authorization for the contradicted capture.
-  api.invalidatePreview().catch(() => {});
+  invalidateBackendPreview();
   S.inputRev++;
   invalidateAcceptedSpec();
   S.flow = reduce(S.flow, { type: 'specChanged' });

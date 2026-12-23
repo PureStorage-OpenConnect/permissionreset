@@ -45,6 +45,7 @@ const EVENT_TYPES = new Set([
   'clearExample',
   'staged',
   'stageDropped',
+  'newSpec',
 ]);
 
 function retireReads(state) {
@@ -167,6 +168,19 @@ export function browseReduce(state, event) {
       return { ...s, staged: event.build };
     case 'stageDropped':
       return { ...s, staged: null };
+    case 'newSpec': {
+      // Keep the connection-level proof, under a fresh attempt/sequence so old
+      // reads cannot settle. Everything derived from marked examples is reset.
+      const proofAttempt = s.proofAttempt + 1;
+      return {
+        ...retireReads(s),
+        proofAttempt,
+        proof: { ...s.proof, attempt: proofAttempt },
+        selected: null,
+        examples: { dir: null, file: null },
+        staged: null,
+      };
+    }
     default:
       return s;
   }
