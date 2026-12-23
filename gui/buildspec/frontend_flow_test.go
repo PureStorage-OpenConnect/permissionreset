@@ -922,17 +922,19 @@ eq('row click starts no ACL read before proof', preProofReads, 0);
 eq('row click starts no capture', preProofCaptures, 0);
 click('use-as-test-folder');
 input('test-folder', '/data/scratch');
-click('set-test-folder');
-ok('two proof calls made', pendingProofs.length === 2 && pendingProofs[0].dir === '/data/templates' && pendingProofs[1].dir === '/data/scratch');
-// Proof replies are controlled independently of the mock backend. Supply the
-// selection read now required after the winning reply instead of letting the
-// unproven mock backend reject it and retire the new UI proof.
+fire(findControl(main, 'set-test-folder'), { type: 'click' });
+ok('rapid replacement is blocked while a proof runs', pendingProofs.length === 1);
+// The custom read must precede the reply because this test bypasses the mock
+// backend's proof record. Its ordinary read would otherwise end the new proof.
 m.api.readObject = (path) => Promise.resolve(result(path, path === '/data/templates' ? 'dir' : 'file'));
+pendingProofs[0].resolve({ probeDir: '/data/templates' });
+await waitForHtml('Safe reads proven', 'first proof completes');
+click('set-test-folder');
+ok('a new proof is allowed after settlement', pendingProofs.length === 2 && pendingProofs[1].dir === '/data/scratch');
 pendingProofs[1].resolve({ probeDir: '/data/scratch' });
 await waitForHtml('Safe reads proven', 'new proof passes');
-pendingProofs[0].reject(new Error('old proof failed'));
 await sleep(30);
-has('old proofFailed cannot replace new attempt', 'Safe reads proven');
+has('completed proofs do not replace the latest attempt', 'Safe reads proven');
 // The explicit pre-proof selection expanded its folder; collapse it so the
 // later toggle still exercises the expansion path used by this read test.
 click('tree-toggle', { path: '/data/templates' });

@@ -153,6 +153,7 @@ code, pre { font-family: var(--font-mono); }
 .btn--ghost:hover { background: var(--ep-parchment); }
 .btn--sm { height: 30px; padding: 0 12px; font-size: 12px; }
 .actions { display: flex; align-items: center; gap: 12px; margin-top: 20px; flex-wrap: wrap; }
+.actions > .action-reason { flex-basis: 100%; margin: 0; }
 
 /* ---------- verdict ---------- */
 .verdict {

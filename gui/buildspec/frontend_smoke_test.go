@@ -62,7 +62,56 @@ class El {
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   focus() {}
   contains() { return false; }
-  querySelectorAll() { return []; }
+  querySelectorAll(sel) {
+    const selector = /^\[data-action(?:="([^"]+)")?\]$/.exec(sel);
+    if (!selector) return [];
+    const wantedAction = selector[1];
+    const out = [];
+    const re = /<button[^>]*>/g;
+    let tag;
+    while ((tag = re.exec(this._html))) {
+      const dataset = {};
+      const attrs = /\sdata-([\w-]+)="([^"]*)"/g;
+      let attr;
+      while ((attr = attrs.exec(tag[0]))) dataset[attr[1].replace(/-([a-z])/g, (m, c) => c.toUpperCase())] = attr[2];
+      if (wantedAction && dataset.action !== wantedAction) continue;
+      const proxy = this.querySelector('[data-action="' + dataset.action + '"]');
+      if (!proxy) continue;
+      proxy.tag = tag[0];
+      proxy.dataset = dataset;
+      const locate = () => {
+        const id = /\sid="([^"]+)"/.exec(proxy.tag);
+        if (id) {
+          const at = this._html.indexOf(' id="' + id[1] + '"');
+          const start = this._html.lastIndexOf('<', at);
+          const end = this._html.indexOf('>', at) + 1;
+          return this._html.slice(start, end);
+        }
+        return proxy.tag;
+      };
+      proxy.getAttribute = (name) => {
+        const match = new RegExp('\\s' + name + '(?:="([^"]*)")?').exec(locate());
+        return match ? (match[1] || '') : null;
+      };
+      proxy.setAttribute = (name, value) => {
+        const raw = locate();
+        const replacement = ' ' + name + '="' + value + '"';
+        const start = this._html.indexOf(raw);
+        const end = start + raw.length;
+        this._html = this._html.slice(0, start) + raw.replace('>', replacement + '>') + this._html.slice(end);
+        proxy.tag = raw.replace('>', replacement + '>');
+      };
+      proxy.removeAttribute = (name) => {
+        const raw = locate();
+        const start = this._html.indexOf(raw);
+        const end = start + raw.length;
+        this._html = this._html.slice(0, start) + raw.replace(new RegExp('\\s' + name + '(?:="[^"]*")?'), '') + this._html.slice(end);
+        proxy.tag = raw.replace(new RegExp('\\s' + name + '(?:="[^"]*")?'), '');
+      };
+      out.push(proxy);
+    }
+    return out;
+  }
   // querySelector understands the attribute-existence selectors app.js uses
   // ([data-action="x"], [tabindex="-1"]) and returns a proxy whose
   // .disabled setter mutates the rendered markup — so liveConnectGate and
@@ -434,8 +483,8 @@ if (controlState('start-scan') !== 'enabled') fail('subfolder did not keep Scan 
 // ---- Item 1/3: editing the excludes voids the finished scan ----
 {
   input('excludes-text', '.snapshot');
-  lacks('scope edit immediately removes Apply navigation', 'data-step="apply"');
-  has('scope edit voids the scan result', 'Folder to repair'); // back on the pre-scan screen
+  await waitForHtml('Folder to repair', 'scope edit voids the scan result');
+  lacks('scope edit removes Apply navigation', 'data-step="apply"');
   lacks('stale mismatch verdict is gone', 'Some objects differ');
   input('excludes-text', '');
   const scanDone = nextScanDone();
@@ -534,10 +583,10 @@ has('expandable rows on the permanent tree', 'data-action="tree-toggle" data-pat
 	await waitForHtml('data-path="/data/templates/readme.md"', 'selecting expands and lists');
 	input('build-tree-filter', 'READ');
 	has('Build filter keeps the case-insensitive match', 'readme.md');
-	lacks('Build filter drops non-matches', 'legacy-smb.dat');
+	ok('Build filter hides non-matches without deleting row nodes', /data-path="\/data\/templates\/legacy-smb.dat"[^>]*\shidden/.test(main._html));
 	has('Build filter leaves the root listing', 'projects');
 	input('build-tree-filter', '');
-	has('clearing Build filter restores entries', 'legacy-smb.dat');
+	ok('clearing Build filter unhides entries', !/data-path="\/data\/templates\/legacy-smb.dat"[^>]*\shidden/.test(main._html));
 	has('fixed Build footer read-only line', 'Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.');
 }
 

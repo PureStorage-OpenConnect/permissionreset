@@ -118,9 +118,34 @@ class ProxyEl {
     this.selectionEnd = 0;
     this.selectionDirection = 'none';
   }
-  get tag() { return this.owner._html.slice(this.start, this.end); }
+  refresh() {
+    if (!this.id) {
+      const at = this.owner._html.indexOf(this.rawTag);
+      if (at >= 0) { this.start = at; this.end = at + this.rawTag.length; this.dataset = tagDataset(this.rawTag); }
+      return;
+    }
+    const at = this.owner._html.indexOf(' id="' + this.id + '"');
+    if (at < 0) return;
+    this.start = this.owner._html.lastIndexOf('<', at);
+    this.end = this.owner._html.indexOf('>', at) + 1;
+    this.rawTag = this.owner._html.slice(this.start, this.end);
+    this.dataset = tagDataset(this.rawTag);
+  }
+  get tag() { this.refresh(); return this.owner._html.slice(this.start, this.end); }
+  get textContent() {
+    this.refresh();
+    const close = this.owner._html.indexOf('</', this.end);
+    return close < 0 ? '' : this.owner._html.slice(this.end, close);
+  }
+  set textContent(value) {
+    this.refresh();
+    const close = this.owner._html.indexOf('</', this.end);
+    if (!this.owner || close < 0) return;
+    const text = String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    this.owner._html = this.owner._html.slice(0, this.end) + text + this.owner._html.slice(close);
+  }
   get disabled() { return /\sdisabled(\s|>|$)/.test(this.owner._html.slice(this.start, this.end)); }
-  set disabled(v) { this.owner._html = setDisabledOnTag(this.owner._html, this.start, this.end, !!v); }
+  set disabled(v) { this.refresh(); this.owner._html = setDisabledOnTag(this.owner._html, this.start, this.end, !!v); }
   focus() {
     if (this.disabled || /\shidden(\s|=|>)/.test(this.tag)) return false;
     globalThis.document.activeElement = this;
@@ -192,9 +217,13 @@ class El {
     let t;
     while ((t = re.exec(this._html))) {
       if (!sels.some((s) => s(t[0]))) continue;
-      let p = this._pmap.get(t[0]);
-      if (!p) { p = new ProxyEl(this, t[0], t.index, t.index + t[0].length); this._pmap.set(t[0], p); }
-      else { p.start = this._html.indexOf(t[0]); p.end = p.start + t[0].length; }
+      const stableId = tagId(t[0]);
+      const key = stableId ? 'id:' + stableId : t[0];
+      let p = this._pmap.get(key) || this._pmap.get(t[0]);
+      if (!p) { p = new ProxyEl(this, t[0], t.index, t.index + t[0].length); }
+      else { p.rawTag = t[0]; p.start = this._html.indexOf(t[0]); p.end = p.start + t[0].length; }
+      this._pmap.set(key, p);
+      this._pmap.set(t[0], p);
       out.push(p);
     }
     return out;
@@ -568,7 +597,7 @@ ok('Shift+Tab from the first stop wraps to the last', ev.__pd && document.active
 // Its re-render must hand focus and the caret straight back.
 first.focus();
 dialogInput('pro');
-const fe = els['tree-filter'];
+const fe = dialog.querySelector('[id="tree-filter"]');
 fe.value = 'PRO';
 fe.setSelectionRange(2, 2);
 await waitForHtml('data-action="tree-select" data-kind=', 'the pending listing landed');

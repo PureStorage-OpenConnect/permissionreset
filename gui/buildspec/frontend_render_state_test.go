@@ -512,7 +512,9 @@ field.focus();
 field.value = 'a';
 field.setSelectionRange(1, 1);
 fire(field, { type: 'input' });
-eq('first result edit repaints the changed view once', paints, 1);
+eq('first result edit does not repaint during input', paints, 0);
+await sleep(1);
+eq('next timer turn performs the one structural repaint', paints, 1);
 disclosure = main.querySelector('details[data-keep]');
 ok('stable Scan disclosure stays open', disclosure && disclosure.open);
 eq('first result keystroke keeps focus', document.activeElement && document.activeElement.id, 'excludes-text');
@@ -539,7 +541,8 @@ field.setSelectionRange(3, 3);
 fire(field, { type: 'input' });
 eq('composition input does not repaint', paints, 0);
 fire(field, { type: 'compositionend' });
-eq('composition end repaints once', paints, 1);
+await sleep(1);
+eq('composition end repaints once on the next timer turn', paints, 1);
 eq('composition end restores focus and caret', document.activeElement && [document.activeElement.id, document.activeElement.sel], ['excludes-text', [3, 3, 'none']]);
 `)
 }

@@ -100,6 +100,7 @@ const S = {
   testFolderInput: '',
   arrowTimer: null,
   proofTimer: null,
+  proofInFlight: false,
   // A typed Open path cannot be proved until its directory listing succeeds.
   // Rows and crumbs already name directories known by the tree.
   selectedDirConfirmed: false,
@@ -564,6 +565,7 @@ function actionView() {
     markedFile: !!(b.examples && b.examples.file),
     captureRefusal: b.staged && b.staged.error || '',
     proofState: b.proof ? b.proof.state : 'none',
+    proofInFlight: S.proofInFlight,
     selectionKind: selected && selected.kind,
     selectedHasView: !!(b.panel && !b.panel.error),
     selectedDirConfirmed: S.selectedDirConfirmed,
@@ -767,6 +769,7 @@ async function loadExports() {
 }
 
 function finishDisconnected(applyRecord, teardownError) {
+  S.proofInFlight = false;
   connectionEstablished(S.ops);
   if (applyRecord) S.ops.slots.apply = { ...applyRecord, phase: 'unknown' };
   endProof();
@@ -853,6 +856,7 @@ async function doConnect() {
   }
   const attempt = ++S.connectAttempt;
   const replacing = !!(S.flow.connected && S.connectRes);
+  S.proofInFlight = false;
   const applyRefusalCouldPreserve = operation('apply').phase === 'running' || operation('apply').phase === 'unknown';
   if (!applyRefusalCouldPreserve) {
     retireAll(S.ops, 'replaced by a new Connect');
@@ -1175,6 +1179,12 @@ function selectBuildPath(path, kind, fromKeyboard, dirConfirmed) {
 }
 
 async function proveTestFolder(dir) {
+  if (S.proofInFlight) {
+    S.actionReason = { id: 'set-test-folder', reason: 'A proof is already running. Wait for it to finish.' };
+    syncActionControls(main);
+    return;
+  }
+  S.proofInFlight = true;
   const target = String(dir === undefined ? S.testFolderInput : dir);
   // Every replacement submission retires the old UI proof immediately,
   // including empty and padded values. ProveReads then does the same at the
@@ -1200,6 +1210,8 @@ async function proveTestFolder(dir) {
   } catch (e) {
     if (generation !== S.sessionGen) return;
     dispatchBrowse({ type: 'proofFailed', dir: target, attempt, error: (e && e.message) || String(e) });
+  } finally {
+    S.proofInFlight = false;
   }
   render();
 }
@@ -1768,6 +1780,7 @@ onSessionLost((payload) => {
   S.err = null;
   S.closeBlocked = '';
   retireAll(S.ops, err.sentence);
+  S.proofInFlight = false;
   S.dialog = null; // item 20: a dialog browsing a dead session has nothing left to list
   endProof();
   // A capture in flight dialed the dead session; retire its reply. The
@@ -1838,6 +1851,43 @@ function exemplarEdited() {
   if (S.build.busy) discardPendingBuild();
 }
 
+function syncActionControls(root) {
+  if (!root) return;
+  const buttons = root.querySelectorAll('[data-action]') || [];
+  for (const button of buttons) {
+    const action = button.dataset.action;
+    const step = button.dataset.step;
+    const id = actionId(action, { step });
+    const state = actionState(actionView(), id, { step, disabled: !!button.disabled });
+    const reason = state.reason || '';
+    button.disabled = !state.enabled;
+    const reasonId = typeof button.getAttribute === 'function' && button.getAttribute('data-action-reason');
+    if (reasonId) {
+      const note = document.getElementById(reasonId);
+      if (note) {
+        note.textContent = reason;
+        if (reason) note.removeAttribute('hidden');
+        else note.setAttribute('hidden', '');
+      }
+      if (reason) button.setAttribute('aria-describedby', reasonId);
+      else button.removeAttribute('aria-describedby');
+    }
+  }
+}
+
+function filterTreeRows(root) {
+  const model = root === dialogHost ? S.dialog : S.tree;
+  if (!model) return;
+  const needle = String(model.filter || '').toLowerCase();
+  const rows = root.querySelectorAll('[data-action="tree-select"]') || [];
+  for (const row of rows) {
+    const path = String(row.dataset.path || '');
+    const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+    if (!needle || name.includes(needle)) row.removeAttribute('hidden');
+    else row.setAttribute('hidden', '');
+  }
+}
+
 function liveScanGate() {
   // Item 7 for the Scan screen's folder field: every keystroke recomputes
   // the feedback line, the whole-export box's availability and the Scan
@@ -1848,13 +1898,12 @@ function liveScanGate() {
   const c = folderCheck();
   const fb = document.getElementById('folder-feedback');
   if (fb) {
-    fb.textContent = c.ok ? 'Folder looks well formed; the server confirms it exists.' : S.folderAttempted ? c.message : 'Choose a folder to repair.';
+    fb.textContent = c.ok ? 'Folder looks well formed.' : S.folderAttempted ? c.message : 'Choose a folder to repair.';
     fb.className = c.ok ? 'field__msg is-ok' : S.folderAttempted ? 'field__msg is-bad' : 'field__hint';
+    if (typeof fb.setAttribute === 'function') fb.setAttribute('class', fb.className);
   }
   const box = main.querySelector('[data-field="f-whole"]');
   if (box) box.disabled = !wholeExportAvailable(c);
-  const btn = main.querySelector('[data-action="start-scan"]');
-  if (btn) btn.disabled = !actionState(actionView(), 'scan').enabled;
   // Review round 2, item 7: a folder keystroke here can INVALIDATE the
   // verify/apply that made Back lead to Verify (the "Edit folder" escape
   // opened from a finished Verify). Navigation refreshes with the results:
@@ -1867,6 +1916,7 @@ function liveScanGate() {
       bb.setAttribute('data-step', want);
     }
   }
+  syncActionControls(main);
 }
 
 // scopeField ids invalidate downstream results as the operator types
@@ -1912,7 +1962,7 @@ function updateExcludesView(before) {
   if (excludesViewSignature(S.flow) !== before) S.excludesRenderPending = true;
   if (!S.excludesRenderPending || S.excludesComposing) return;
   S.excludesRenderPending = false;
-  render();
+  setTimeout(render, 0);
 }
 
 main.addEventListener('input', (ev) => {
@@ -1937,9 +1987,8 @@ main.addEventListener('input', (ev) => {
       S.tree.filterAt = S.browse.selected && S.browse.selected.kind === 'dir'
         ? S.browse.selected.path
         : parentPath(S.tree.path || S.tree.root);
-      S.focusId = t.id;
     }
-    render();
+    filterTreeRows(main);
     return;
   }
   const map = FIELD_MAP[t.id];
@@ -1968,7 +2017,7 @@ main.addEventListener('compositionend', (ev) => {
   S.excludesComposing = false;
   if (!S.excludesRenderPending) return;
   S.excludesRenderPending = false;
-  render();
+  setTimeout(render, 0);
 });
 
 main.addEventListener('change', (ev) => {
@@ -1979,9 +2028,9 @@ main.addEventListener('change', (ev) => {
     // invalidates results like a folder edit does, and it only ever lights
     // when the folder IS the export root (wholeExportAvailable).
     S.form.wholeExport = !!t.checked;
-    S.focusId = 'f-whole';
     folderInputChanged();
-    render();
+    liveScanGate();
+    syncActionControls(main);
     return;
   }
   if (t.id === 'ack-recovery' || t.id === 'ack-canary' || t.id === 'ack-whole') {
@@ -1995,8 +2044,12 @@ main.addEventListener('change', (ev) => {
       ackWholeExport: t.id === 'ack-whole' ? !!t.checked : cur.ackWholeExport,
     };
     S.acksStored = next;
-    S.focusId = t.id;
-    render();
+    const reasons = main.querySelector('.reasons');
+    if (reasons) {
+      if (actionState(actionView(), 'apply-now').enabled) reasons.setAttribute('hidden', '');
+      else reasons.removeAttribute('hidden');
+    }
+    syncActionControls(main);
   }
 });
 
@@ -2153,8 +2206,7 @@ main.addEventListener('focusin', (ev) => {
 main.addEventListener('focusout', (ev) => {
   if (!ev.target || ev.target.id !== 'f-folder') return;
   if (!folderCheck().ok) S.folderAttempted = true;
-  S.focusId = 'f-folder';
-  render();
+  liveScanGate();
 });
 
 // ---------------------------------------------------------------------
@@ -2384,8 +2436,7 @@ dialogHost.addEventListener('input', (ev) => {
   if (!t || !t.dataset || t.dataset.field !== 'tree-filter') return;
   if (!S.dialog || !S.dialog.tree) return;
   S.dialog.filter = String(t.value || '');
-  S.focusId = 'tree-filter';
-  render();
+  filterTreeRows(dialogHost);
 });
 
 function closeBrowse() {

@@ -38,30 +38,86 @@ export function esc(v) {
     .replace(/'/g, '&#39;');
 }
 
-// withActions is the single rendered-button gate. It strips legacy disabled
-// decisions, asks actions.mjs for current authorization, and emits the same
-// reason beside the control with aria-describedby. The click handler uses the
-// same id and selector against the same view model.
+// withActions is the single rendered-button gate. Each complete button is
+// transformed, so reason paragraphs always follow </button>, never its content.
+// Enabled controls keep a hidden placeholder for later in-place updates.
 export function withActions(vm, html) {
-  return String(html || '').replace(/<button\b[^>]*>/g, (tag) => {
-    const actionMatch = /\sdata-action="([^"]+)"/.exec(tag);
-    if (!actionMatch) return tag;
-    const stepMatch = /\sdata-step="([^"]+)"/.exec(tag);
-    const extra = { step: stepMatch ? stepMatch[1] : undefined, disabled: /\sdisabled(?:\s|>|$)/.test(tag) };
+  const source = String(html || '');
+  const rowRanges = [];
+  const rowRe = /<div class="actions"[^>]*>/g;
+  let row;
+  while ((row = rowRe.exec(source))) {
+    rowRanges.push({ start: row.index, end: source.indexOf('</div>', row.index) });
+  }
+  const tokens = [];
+  const buttonRe = /<button\b[^>]*>[\s\S]*?<\/button>/g;
+  let match;
+  while ((match = buttonRe.exec(source))) {
+    const raw = match[0];
+    const openEnd = raw.indexOf('>') + 1;
+    const open = raw.slice(0, openEnd);
+    const actionMatch = /\sdata-action="([^"]+)"/.exec(open);
+    if (!actionMatch) continue;
+    const stepMatch = /\sdata-step="([^"]+)"/.exec(open);
+    const extra = { step: stepMatch ? stepMatch[1] : undefined, disabled: /\sdisabled(?:\s|>|$)/.test(open) };
     const id = actionId(actionMatch[1], extra);
     const state = actionState(vm, id, extra);
-    if (state.render === false) return '';
-    const controlMatch = /\sid="([^"]+)"/.exec(tag);
-    const reasonBase = id === 'save-spec' && controlMatch ? controlMatch[1] : id === 'back' ? 'back-' + (extra.step || 'previous') : id;
-    const reasonId = reasonBase + '-reason';
-    const refusal = vm.actionReason && vm.actionReason.id === id ? vm.actionReason.reason : '';
-    const reason = refusal || state.reason;
-    let next = tag.replace(/\sdisabled(?=[\s>])/g, '').replace(/\saria-describedby="[^"]*"/g, '');
-    if (!state.enabled) next = next.replace(' data-action="' + actionMatch[1] + '"', ' data-action="' + actionMatch[1] + '" disabled');
-    if (reason) next = next.replace(/>$/, ' aria-describedby="' + esc(reasonId) + '">');
-    if (!reason) return next;
-    return next + '<p class="field__hint action-reason" id="' + esc(reasonId) + '">' + esc(reason) + '</p>';
-  });
+    const controlMatch = /\sid="([^"]+)"/.exec(open);
+    const rowIndex = rowRanges.findIndex((range) => match.index >= range.start && match.index <= range.end);
+    tokens.push({
+      start: match.index, end: match.index + raw.length, raw, open, id, state, extra,
+      controlId: controlMatch ? controlMatch[1] : '',
+      scope: rowIndex >= 0 ? 'row-' + rowIndex : 'control-' + tokens.length,
+    });
+  }
+  const groups = new Map();
+  const usedBase = new Map();
+  for (const token of tokens) {
+    const refusal = vm.actionReason && vm.actionReason.id === token.id ? vm.actionReason.reason : '';
+    token.reason = refusal || token.state.reason;
+    let next = token.open.replace(/\sdisabled(?=[\s>])/g, '').replace(/\saria-describedby="[^"]*"/g, '');
+    if (!token.state.enabled) next = next.replace(' data-action="' + /\sdata-action="([^"]+)"/.exec(token.open)[1] + '"', ' data-action="' + /\sdata-action="([^"]+)"/.exec(token.open)[1] + '" disabled');
+    token.next = next;
+    const base = token.id === 'save-spec' && token.controlId
+      ? token.controlId
+      : token.id === 'back'
+        ? 'back-' + (token.extra.step || 'previous')
+        : token.id;
+    let reasonId = '';
+    if (token.reason) {
+      const key = token.scope + '\n' + token.reason;
+      if (groups.has(key)) {
+        reasonId = groups.get(key);
+      } else {
+        reasonId = base + '-reason';
+        groups.set(key, reasonId);
+      }
+    } else {
+      const serial = (usedBase.get(base) || 0) + 1;
+      usedBase.set(base, serial);
+      reasonId = base + (serial === 1 ? '' : '-' + serial) + '-reason';
+    }
+    token.reasonId = reasonId;
+    token.next = token.next.replace('<button', '<button data-action-reason="' + esc(reasonId) + '"');
+    if (token.reason) token.next = token.next.replace(/>$/, ' aria-describedby="' + esc(reasonId) + '">');
+  }
+  const seenReason = new Set();
+  let out = '', cursor = 0;
+  for (const token of tokens) {
+    out += source.slice(cursor, token.start);
+    cursor = token.start;
+    if (token.state.render === false) {
+      cursor = token.end;
+      continue;
+    }
+    out += token.next + token.raw.slice(token.open.length);
+    cursor = token.end;
+    const key = token.reason ? token.scope + '\n' + token.reason : '';
+    if (token.reason && seenReason.has(key)) continue;
+    seenReason.add(key);
+    out += '<p class="field__hint action-reason" id="' + esc(token.reasonId) + '"' + (token.reason ? '' : ' hidden') + '>' + esc(token.reason) + '</p>';
+  }
+  return out + source.slice(cursor);
 }
 
 // escAttr additionally protects C0 and DEL control characters whose literal
@@ -769,6 +825,7 @@ export function renderScan(vm) {
         ? ghost(head.secondaryAction.label, 'to-step', ' data-step="' + esc(head.secondaryAction.step) + '"')
         : '';
     const fullReport = v.report ? '<pre class="pre--raw">' + esc(JSON.stringify(v.report, null, 2)) + '</pre>' : '';
+    const backControl = v.outdated ? ghost('Apply result', 'back', ' data-step="apply"') : backBtn(v.backTo || 'build');
     return screen(
       heading(head.headline.replace(/\.$/, '')) +
       verdictBlock(head) +
@@ -792,7 +849,7 @@ export function renderScan(vm) {
       // Scan screen's ready phase) WITHOUT launching a scan, on every
       // verdict screen here — the operator may simply want to point the next
       // run at a different folder.
-      actionRow([primaryBtn, secondaryBtn, ghost('Edit folder', 'edit-folder'), backBtn(v.backTo || 'build')])
+      actionRow([primaryBtn, secondaryBtn, ghost('Edit folder', 'edit-folder'), backControl])
     );
   }
 
@@ -803,7 +860,7 @@ export function renderScan(vm) {
   // stays authoritative).
   const check = v.folderCheck || { ok: false, message: 'choose the folder to repair' };
   const feedback = check.ok
-    ? '<p class="field__msg is-ok" id="folder-feedback">Folder looks well formed; the server confirms it exists.</p>'
+    ? '<p class="field__msg is-ok" id="folder-feedback">Folder looks well formed.</p>'
     : v.folderAttempted
       ? '<p class="field__msg is-bad" id="folder-feedback">' + esc(check.message) + '</p>'
       : '<p class="field__hint" id="folder-feedback">Choose a folder to repair.</p>';

@@ -585,7 +585,7 @@ click('tree-select', { path: '/data/templates', isdir: '1' });
 findControl(main, 'use-as-test-folder').focus();
 click('use-as-test-folder');
 await waitForHtml('Safe reads proven', 'middle action proof passed');
-eq('test-folder action keeps focus after becoming checked', document.activeElement && document.activeElement.id, 'use-as-test-folder');
+eq('pending proof disables the action and moves focus to the heading', document.activeElement && document.activeElement.id, 'screen-heading');
 
 click('tree-select', { path: '/data/templates', isdir: '1' });
 await waitForHtml('Owner id: 1000', 'folder read for focus case');
@@ -620,14 +620,18 @@ m.api.proveReads = (dir) => new Promise((resolve, reject) => { proofs.push({ dir
 click('tree-select', { path: '/data/templates', isdir: '1' });
 click('use-as-test-folder');
 input('test-folder', '/data/scratch');
+fire(findControl(main, 'set-test-folder'), { type: 'click' });
+eq('second proof waits for first settlement', proofs.length, 1);
+proofs[0].resolve({ probeDir: '/data/templates' });
+await waitForHtml('Safe reads proven', 'first proof settles');
+reads.length = 0;
 click('set-test-folder');
-eq('two proof attempts started', proofs.length, 2);
+eq('settled proof permits a new attempt', proofs.length, 2);
 proofs[1].resolve({ probeDir: '/data/scratch' });
 await waitForHtml('Owner id: 1000', 'winning proof reads the current selection');
 eq('winning proof starts exactly one selection read', reads, ['/data/templates']);
-proofs[0].resolve({ probeDir: '/data/templates' });
 await sleep(40);
-eq('older proof completion starts no read', reads, ['/data/templates']);
+eq('older proof completion starts no further read', reads, ['/data/templates']);
 `)
 }
 

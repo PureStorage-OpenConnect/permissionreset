@@ -50,9 +50,11 @@ export function actionState(vm, id, extra = {}) {
       if (vm.disconnecting) return result(false, 'Disconnecting. Wait before reconnecting.');
       return result(!!vm.canConnect && !vm.connecting, vm.connecting ? 'Connecting…' : 'Enter server, export, uid and gid.');
     case 'use-as-test-folder':
+      if (vm.proofInFlight) return result(false, 'A proof is already running. Wait for it to finish.');
       return result(flow.connected && vm.selectionKind === 'dir' && vm.selectedDirConfirmed && !vm.pendingRead,
         vm.pendingRead ? PERMISSION_READ_WAIT : 'Select a folder first.');
     case 'set-test-folder':
+      if (vm.proofInFlight) return result(false, 'A proof is already running. Wait for it to finish.');
       return result(flow.connected && ops.capture !== 'running', 'Wait for the current capture to finish.');
     case 'use-as-folder-example':
     case 'use-as-file-example': {

@@ -123,6 +123,25 @@ const actionProcessedRefusal = withActions({ flow: { current: 'build' }, ops: {}
 const actionIds = [...actionProcessedRefusal.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]);
 const duplicateActionIds = [...new Set(actionIds.filter((id, index) => actionIds.indexOf(id) !== index))];
 eq('selector-processed refused Build: duplicate reason/control ids', duplicateActionIds, []);
+function buttonDescendantViolations(html) {
+  const forbidden = new Set(['p', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'pre', 'details', 'button']);
+  const violations = [];
+  let buttonDepth = 0;
+  for (const match of html.matchAll(/<\s*(\/?)\s*([a-zA-Z][\w-]*)\b[^>]*>/g)) {
+    const closing = match[1] === '/', tag = match[2].toLowerCase();
+    if (closing) {
+      if (tag === 'button') buttonDepth = Math.max(0, buttonDepth - 1);
+      continue;
+    }
+    if (buttonDepth > 0 && forbidden.has(tag)) violations.push(tag);
+    if (tag === 'button') buttonDepth++;
+  }
+  return violations;
+}
+for (const [name, rawHTML] of Object.entries(pages)) {
+  const processed = withActions({ flow: { current: 'build' }, ops: {}, saveAvailable: false }, rawHTML);
+  eq(name + ': no block/reason descendants inside buttons', buttonDescendantViolations(processed), []);
+}
 report();
 `, url)
 	runNodeDriver(t, "every_rendered_state_unique_ids.mjs", driver)
