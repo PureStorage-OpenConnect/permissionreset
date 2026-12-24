@@ -78,7 +78,7 @@ export function withActions(vm, html) {
     let next = token.open.replace(/\sdisabled(?=[\s>])/g, '').replace(/\saria-describedby="[^"]*"/g, '');
     if (!token.state.enabled) next = next.replace(' data-action="' + /\sdata-action="([^"]+)"/.exec(token.open)[1] + '"', ' data-action="' + /\sdata-action="([^"]+)"/.exec(token.open)[1] + '" disabled');
     token.next = next;
-    const base = token.id === 'tree-select' && token.controlId
+    const base = (token.id === 'tree-select' || token.id === 'browse-pick') && token.controlId
       ? token.controlId
       : token.id === 'save-spec' && token.controlId
         ? token.controlId
@@ -1013,9 +1013,7 @@ export function renderApply(vm) {
       wholeExportRoot: wholeExportRoot,
       ackWholeExport: !!acks.ackWholeExport,
     });
-    const reasons = cs.reasons.length > 1
-      ? '<ul class="reasons">' + cs.reasons.slice(1).map((r) => '<li class="reasons__item">' + esc(r) + '</li>').join('') + '</ul>'
-      : '';
+    const reasons = '<ul class="reasons"' + (cs.reasons.length > 1 ? '' : ' hidden') + '>' + cs.reasons.slice(1).map((r) => '<li class="reasons__item">' + esc(r) + '</li>').join('') + '</ul>';
     const box = (id, label, checked) =>
       '<div class="check"><input type="checkbox" id="' + esc(id) + '" data-field="' + esc(id) + '"' + (checked ? ' checked' : '') + ' />' +
       '<label for="' + esc(id) + '">' + esc(label) + '</label></div>';

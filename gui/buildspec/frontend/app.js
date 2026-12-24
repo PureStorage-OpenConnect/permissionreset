@@ -90,6 +90,7 @@ const S = {
   pointerDown: false,
   pointerTimer: null,
   renderPending: false,
+  renderFlushPending: false,
   expiryShown: '',
   acksStored: null,
   applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
@@ -1922,8 +1923,10 @@ function filterTreeRows(root) {
   const emptyNotices = root.querySelectorAll('[data-tree-filter-empty]') || [];
   const anyMatch = Array.from(rows).some((row) => {
     const path = String(row.dataset.path || '');
+    if (model.filterAt && parentPath(path) !== model.filterAt) return false;
+    if (row.hidden) return false;
     const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
-    return !needle || name.includes(needle);
+    return name.includes(needle);
   });
   for (const notice of emptyNotices) notice.hidden = anyMatch;
 }
@@ -2020,7 +2023,13 @@ function pointerReleased() {
   if (S.pointerTimer) clearTimeout(S.pointerTimer);
   S.pointerTimer = null;
   S.pointerDown = false;
-  if (S.renderPending) setTimeout(render, 0);
+  if (S.renderPending && !S.renderFlushPending) {
+    S.renderFlushPending = true;
+    setTimeout(() => {
+      S.renderFlushPending = false;
+      render();
+    }, 0);
+  }
 }
 // Async replies may land during a native pointer sequence. Keep the pressed
 // node alive until mouseup/click/cancel (or a bounded safety timeout).
@@ -2033,7 +2042,11 @@ document.addEventListener('keydown', pointerReleased, true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pointerReleased();
 }, true);
-if (typeof window.addEventListener === 'function') window.addEventListener('blur', pointerReleased, true);
+if (typeof window.addEventListener === 'function') {
+  window.addEventListener('blur', (ev) => {
+    if (ev.target === window || ev.target === ev.currentTarget) pointerReleased();
+  }, true);
+}
 document.addEventListener('mousemove', (ev) => {
   if (ev.buttons === 0) pointerReleased();
 }, true);

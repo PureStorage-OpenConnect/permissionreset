@@ -83,7 +83,7 @@ await flushWails();
 ok('600 ms hold preserves the pressed node', control('back', { step: 'connect' }) === back);
 eq('600 ms hold remains unrendered', mainRepaints, paints);
 if (%q === 'outside-release') fire(docRoot, { type: 'mousemove', buttons: 0 });
-if (%q === 'blur') fire(docRoot, { type: 'blur' });
+if (%q === 'blur') fire(window, { type: 'blur' });
 if (%q === 'keydown') fire(docRoot, { type: 'keydown', key: 'Tab' });
 await advance(0);
 await flushWails();
