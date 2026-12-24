@@ -58,17 +58,18 @@ await scanToMismatch();
 await previewToSummary();
 click('enter-confirm');
 change('ack-recovery', true);
-const first = main.querySelector('.reasons');
+const first = main.querySelector('[id="confirm-unmet-reasons"]');
 ok('additional reasons container mounts while nonempty', !!first);
 for (const [id, timer] of clockTimers) if (timer.at === 60000) clockTimers.delete(id);
 await advance(15 * 60 * 1000);
 await flushWails();
-const mounted = main.querySelector('.reasons');
+const mounted = main.querySelector('[id="confirm-unmet-reasons"]');
 ok('additional reasons remain mounted after expiry repaint', !!mounted);
 change('ack-recovery', false);
-const afterUntick = main.querySelector('.reasons');
-ok('canary stays in the additional-reasons list after unticking recovery', afterUntick && !afterUntick.hidden && afterUntick.textContent.includes('Tick the canary box'));
-ok('unticking recovery restores the button reason', document.getElementById('apply-now-reason').textContent.includes('Tick the recovery-point box'));
+const afterUntick = main.querySelector('[id="confirm-unmet-reasons"]');
+ok('canary stays in the combined reasons list after unticking recovery', afterUntick && !afterUntick.hidden && afterUntick.textContent.includes('Tick the canary box'));
+ok('unticking recovery restores it in the combined list', afterUntick && afterUntick.textContent.includes('Tick the recovery-point box') && afterUntick.querySelectorAll('li').length === 2);
+ok('no separate Apply reason is created', !document.getElementById('apply-now-reason'));
 `)
 }
 
@@ -95,7 +96,7 @@ import { renderTreeDialog } from %q;
 const html = renderTreeDialog({ kind: 'folder', root: '/data', path: '/data', nodes: {
   '/data': { entries: [{ name: 'shortcut', isSymlink: true, path: '/data/shortcut' }], loading: false },
 } });
-if (/No name here matches the filter\.<\/p>/.test(html) && !/<p class="field__hint" data-tree-filter-empty hidden>/.test(html)) {
+if (/No name here matches the filter\.<\/p>/.test(html) && !/<p class="field__hint" data-tree-filter-empty hidden(?:\s|>)/.test(html)) {
   throw new Error('visible unfiltered no-match: ' + html);
 }
 console.log('SYMLINK EMPTY OK');
@@ -127,8 +128,8 @@ click('browse-tree');
 await advance(500);
 await flushWails();
 dialogInput('definitely-no-result');
-const note = dialog.querySelector('[data-tree-filter-empty]');
-ok('no-match notice is visible', note && !note.hidden);
+const note = Array.from(dialog.querySelectorAll('[data-tree-filter-empty]')).find((notice) => !notice.hidden);
+ok('no-match notice is visible', !!note);
 dialogInput('');
 ok('clearing hides no-match notice', note.hidden);
 `)

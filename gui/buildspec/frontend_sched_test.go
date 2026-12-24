@@ -34,6 +34,7 @@ const scheduledApiCalls = [];
 const scheduledBackendCalls = [];
 let scheduledCallSeq = 0;
 let mainRepaints = 0;
+let dialogRepaints = 0;
 globalThis.__scheduleWails = (deliver, name, payload) => {
   scheduledEvents.push({ deliver, name, payload });
 };
@@ -299,7 +300,7 @@ globalThis.__queueWailsEvent = (name, payload) => {
 func runScheduledDriver(t *testing.T, name, setup, body string) {
 	t.Helper()
 	apiURL, appURL := scheduledFrontend(t)
-	harness := strings.Replace(reviewHarness, "set innerHTML(v) { this._html = v; this._pmap = new Map(); }", "set innerHTML(v) { this._html = v; this._pmap = new Map(); if (this.id === 'main' && typeof mainRepaints === 'number') mainRepaints++; }", 1)
+	harness := strings.Replace(reviewHarness, "set innerHTML(v) { this._html = v; this._pmap = new Map(); }", "set innerHTML(v) { this._html = v; this._pmap = new Map(); if (this.id === 'main' && typeof mainRepaints === 'number') mainRepaints++; if (this.id === 'dialog-host' && typeof dialogRepaints === 'number') dialogRepaints++; }", 1)
 	imports := "const m = await import(\"__API__\"); // the api module app.js shares (same resolved URL)\nawait import(\"__APP__\");           // the controller under test: boots, renders Connect"
 	scheduledImports := scheduledHarness + "\nconst m = await import(\"__API__\");\ninstrumentApi();\n" + setup + "\nawait import(\"__APP__\"); // boot happens after the scheduler is installed"
 	if !strings.Contains(harness, imports) {

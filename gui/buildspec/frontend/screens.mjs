@@ -23,7 +23,7 @@ import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './ve
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
 import { parseAce, modeText, inheritText, ownerText, objectSummary, groupEntries, SMB_STATE_NOTE } from './aclview.mjs';
-import { treeTags, changedSinceViewed } from './browse.mjs';
+import { treeTags, changedSinceViewed, treeRowMatches } from './browse.mjs';
 import { plainError } from './errors.mjs';
 import { actionId, actionState } from './actions.mjs';
 
@@ -44,7 +44,7 @@ export function esc(v) {
 export function withActions(vm, html) {
   const source = String(html || '');
   const rowRanges = [];
-  const rowRe = /<div class="actions"[^>]*>/g;
+  const rowRe = /<div class="([^"]*\bactions\b[^"]*)"[^>]*>/g;
   let row;
   while ((row = rowRe.exec(source))) {
     rowRanges.push({ start: row.index, end: source.indexOf('</div>', row.index) });
@@ -63,10 +63,12 @@ export function withActions(vm, html) {
     const id = actionId(actionMatch[1], extra);
     const state = actionState(vm, id, extra);
     const controlMatch = /\sid="([^"]+)"/.exec(open);
+    const externalReasonMatch = /\sdata-reason-target="([^"]+)"/.exec(open);
     const rowIndex = rowRanges.findIndex((range) => match.index >= range.start && match.index <= range.end);
     tokens.push({
       start: match.index, end: match.index + raw.length, raw, open, id, state, extra,
       controlId: controlMatch ? controlMatch[1] : '',
+      externalReason: externalReasonMatch ? externalReasonMatch[1] : '',
       scope: rowIndex >= 0 ? 'row-' + rowIndex : 'control-' + tokens.length,
     });
   }
@@ -85,8 +87,8 @@ export function withActions(vm, html) {
         : token.id === 'back'
           ? 'back-' + (token.extra.step || 'previous')
           : token.id;
-    let reasonId = '';
-    if (token.reason) {
+    let reasonId = token.externalReason;
+    if (!reasonId && token.reason) {
       const key = token.scope + '\n' + token.reason;
       if (groups.has(key)) {
         reasonId = groups.get(key);
@@ -94,7 +96,7 @@ export function withActions(vm, html) {
         reasonId = base + '-reason';
         groups.set(key, reasonId);
       }
-    } else {
+    } else if (!reasonId) {
       const serial = (usedBase.get(base) || 0) + 1;
       usedBase.set(base, serial);
       reasonId = base + (serial === 1 ? '' : '-' + serial) + '-reason';
@@ -106,6 +108,7 @@ export function withActions(vm, html) {
   const seenReason = new Set();
   const reasonGroups = new Map();
   for (const token of tokens) {
+    if (token.externalReason) continue;
     const key = token.scope + '\n' + (token.reason || '');
     if (!reasonGroups.has(token.scope)) reasonGroups.set(token.scope, []);
     if (!seenReason.has(key)) {
@@ -579,12 +582,12 @@ function buildObjectHtml(browse) {
     // Before a proof, selecting only identifies the folder. The one action is
     // deliberately in this pane, next to the name of the folder it will prove.
     if (unconfirmedDir) {
-      buttons = '<div class="object-panel__actions">' +
+      buttons = '<div class="actions object-panel__actions">' +
         '<button type="button" class="btn btn--sm" id="use-as-test-folder" data-action="use-as-test-folder" disabled>Use as test folder</button></div>';
       body = '<h2>' + esc(basename) + '</h2>' +
         '<p class="object-panel__path"><code>' + esc(selectedPath) + '</code></p>';
     } else if (selectedDir) {
-      buttons = '<div class="object-panel__actions">' +
+      buttons = '<div class="actions object-panel__actions">' +
         '<button type="button" class="btn btn--sm" id="use-as-test-folder" data-action="use-as-test-folder">Use as test folder</button></div>';
       body = '<h2>' + esc(basename) + '</h2>' +
         '<p class="object-panel__path"><code>' + esc(selectedPath) + '</code></p>' +
@@ -597,7 +600,7 @@ function buildObjectHtml(browse) {
     }
   } else {
     if (selected) {
-      buttons = '<div class="object-panel__actions">' +
+      buttons = '<div class="actions object-panel__actions">' +
         '<button type="button" class="btn btn--sm" id="use-as-test-folder" data-action="use-as-test-folder"' + (selectedDir ? '' : ' disabled') + '>' + (testMarked ? '✓ ' : '') + 'Use as test folder</button>' +
         '<button type="button" class="btn btn--sm" id="use-as-folder-example" data-action="use-as-folder-example"' + (isDir ? '' : ' disabled') + '>' + (dirMarked ? '✓ ' : '') + 'Use as folder example</button>' +
         '<button type="button" class="btn btn--sm" id="use-as-file-example" data-action="use-as-file-example"' + (isFile ? '' : ' disabled') + '>' + (fileMarked ? '✓ ' : '') + 'Use as file example</button>' +
@@ -771,15 +774,14 @@ export function renderBuild(vm) {
     '<p>Read the two examples and build the spec.</p>' +
     (v.savedPath ? '<p class="screen__line">Saved to <code>' + esc(v.savedPath) + '</code></p>' : '') +
     details(rightDetails, 'Details — DACL switch, spec text, CLI equivalent, logs') + '</section></div></div>';
-  const status = marked ? 'Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.' : 'Needs a folder example and a file example.';
+  const status = marked ? '' : 'Needs a folder example and a file example.';
   const footer =
-    '<footer class="build-footer"><div><button type="button" class="btn btn--primary" id="use-spec" data-action="use-spec"' +
+    '<footer class="build-footer"><div class="actions"><button type="button" class="btn btn--primary" id="use-spec" data-action="use-spec"' +
     (!marked || busy || (build && build.error) ? ' disabled' : '') + '>Use This Spec</button>' +
     (v.specReady ? ' <button type="button" class="btn btn--sm" id="continue-scan" data-action="continue-scan">Continue to Scan</button>' : '') +
     backBtn('connect') + '</div>' +
     (v.inlineNote ? '<p id="build-footer-note" class="field__hint">' + esc(v.inlineNote) + '</p>' : '') +
-    '<p>' + esc(status) + '</p>' +
-    (marked ? '<p>Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' : '') + '</footer>';
+    (status ? '<p>' + esc(status) + '</p>' : '') + '</footer>';
   return screen(
     '<div class="build-one-screen">' + heading('Build the spec') +
     '<p class="screen__line">Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' +
@@ -1013,7 +1015,7 @@ export function renderApply(vm) {
       wholeExportRoot: wholeExportRoot,
       ackWholeExport: !!acks.ackWholeExport,
     });
-    const reasons = '<ul class="reasons"' + (cs.reasons.length > 1 ? '' : ' hidden') + '>' + cs.reasons.slice(1).map((r) => '<li class="reasons__item">' + esc(r) + '</li>').join('') + '</ul>';
+    const reasons = '<ul class="reasons" id="confirm-unmet-reasons"' + (cs.reasons.length ? '' : ' hidden') + '>' + cs.reasons.map((r) => '<li class="reasons__item">' + esc(r) + '</li>').join('') + '</ul>';
     const box = (id, label, checked) =>
       '<div class="check"><input type="checkbox" id="' + esc(id) + '" data-field="' + esc(id) + '"' + (checked ? ' checked' : '') + ' />' +
       '<label for="' + esc(id) + '">' + esc(label) + '</label></div>';
@@ -1030,11 +1032,11 @@ export function renderApply(vm) {
       (wholeExportRoot
         ? box('ack-whole', 'I confirm repairing the whole export, every folder in it, not just one folder.', !!acks.ackWholeExport)
         : '') +
-      reasons +
       actionRow([
-        '<button type="button" class="btn btn--primary" id="apply-now" data-action="apply-now"' + (cs.canApply ? '' : ' disabled') + '>Apply to this folder</button>',
+        '<button type="button" class="btn btn--primary" id="apply-now" data-action="apply-now" data-reason-target="confirm-unmet-reasons"' + (cs.canApply ? '' : ' disabled') + '>Apply to this folder</button>',
         backBtn('scan'),
-      ])
+      ]) +
+      reasons
     );
   }
 
@@ -1257,12 +1259,13 @@ export function renderBrowseDialog(vm) {
   // folder the app has not proven it can read — it is disabled until a
   // successful listing is on screen. The Cancel/Close exits never go away.
   const chooseOff = v.loading || !!v.error;
+  const exportTop = cleanPosix(v.path || v.root || '/') === cleanPosix(v.root || '/');
   return dialogShell('browse-title', v.title || 'Choose a path',
     '<p class="dialog__path"><code>' + esc(v.path || '') + '</code></p>' +
     body +
     actionRow([
       primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close', canChoose ? chooseOff : false, canChoose ? ' id="browse-choose"' : ' id="browse-close-primary"'),
-      v.path && v.path !== '/' ? ghost('Up', 'browse-up', (chooseOff ? ' disabled' : '') + ' id="browse-up"') : '',
+      v.path ? ghost('Up', 'browse-up', (chooseOff || exportTop ? ' disabled' : '') + ' id="browse-up"') : '',
       ghost('Cancel', 'browse-close', ' id="browse-cancel"'),
     ])
   );
@@ -1344,10 +1347,7 @@ function activeTreePath(v, browse) {
     const n = (v.nodes || {})[path];
     if (!n || !Array.isArray(n.entries)) return;
     let entries = n.entries;
-    if (v.filter && path === v.filterAt) {
-      const needle = String(v.filter).toLowerCase();
-      entries = entries.filter((e) => String(e.name || '').toLowerCase().indexOf(needle) >= 0);
-    }
+    entries = entries.filter((e) => treeRowMatches(v, e.path));
     for (const e of entries) {
       const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
       const selectable = kind !== 'symlink' && (!!browse || kind === 'dir' || (kind === 'file' && v.kind === 'file'));
@@ -1369,11 +1369,10 @@ function treeRows(v, path, browse, activePath) {
   const n = (v.nodes || {})[path];
   if (!n || !Array.isArray(n.entries)) return '';
   const entries = n.entries || [];
-  const needle = v.filter && path === v.filterAt ? String(v.filter).toLowerCase() : '';
-  const matches = (e) => !needle || String(e.name || '').toLowerCase().includes(needle);
+  const matches = (e) => treeRowMatches(v, e.path);
   const filtering = !!(v.filter && path === v.filterAt);
   const hasMatch = filtering && entries.some(matches);
-  const emptyNote = '<p class="field__hint" data-tree-filter-empty' + (!filtering || hasMatch ? ' hidden' : '') + '>No name here matches the filter.</p>';
+  const emptyNote = '<p class="field__hint" data-tree-filter-empty' + (!filtering || hasMatch ? ' hidden' : '') + ' data-tree-filter-path="' + escAttr(path) + '">No name here matches the filter.</p>';
   return emptyNote + entries
     .map(function (e) {
       const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
@@ -1441,10 +1440,12 @@ export function renderTreeDialog(vm) {
   const fileKind = v.kind === 'file';
   const havePick = fileKind ? v.pathIsDir === false : v.pathIsDir !== false;
   const chooseOff = fileKind ? !havePick : selBusy || !rn || rn.loading || !!rn.error;
+  const exportTop = cleanPosix(v.path || root) === cleanPosix(root);
   return dialogShell('browse-title', v.title || 'Browse the full tree',
     filterBox + crumbLine + pathLine + tree +
     actionRow([
       primary(fileKind ? 'Choose this file' : 'Choose this folder', 'browse-choose', !havePick || chooseOff, ' id="browse-choose"'),
+      ghost('Up', 'browse-up', (exportTop ? ' disabled' : '') + ' id="browse-up"'),
       ghost('Cancel', 'browse-close', ' id="browse-cancel"'),
     ])
   );

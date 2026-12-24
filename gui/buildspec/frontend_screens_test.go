@@ -142,17 +142,17 @@ for (const verdict of ['all match', 'nothing-compared', 'mismatches', 'cancelled
   containsAnyCase('confirm other-client sentence', confirmHtml, 'another client can still write to this folder');
   for (const l of ackBoxLabels) contains('confirm box label', confirmHtml, l);
   contains('apply button text', confirmHtml, '>Apply to this folder</button>');
-  contains('apply disabled without acks', confirmHtml, 'data-action="apply-now" disabled');
+  contains('apply disabled without acks', confirmHtml, 'data-reason-target="confirm-unmet-reasons" disabled');
   notContains('no whole-export box for a subtree', confirmHtml, 'ack-whole');
   const acked = renderApply({ phase: 'confirm', target, previewId: 'p1', acks: { ackRecovery: true, ackCanary: true } });
-  notContains('apply enabled with both acks', acked, 'data-action="apply-now" disabled');
+  notContains('apply enabled with both acks', acked, 'data-reason-target="confirm-unmet-reasons" disabled');
   const whole = renderApply({ phase: 'confirm', target: Object.assign({}, target, { folder: '/data' }), previewId: 'p1', acks: { ackRecovery: true, ackCanary: true } });
   contains('whole-export box appears at the export root', whole, 'id="ack-whole"');
-  contains('whole-export still gates Apply', whole, 'data-action="apply-now" disabled');
+  contains('whole-export still gates Apply', whole, 'data-reason-target="confirm-unmet-reasons" disabled');
   const wholeAcked = renderApply({ phase: 'confirm', target: Object.assign({}, target, { folder: '/data' }), previewId: 'p1', acks: { ackRecovery: true, ackCanary: true, ackWholeExport: true } });
-  notContains('whole export lit with its own ack', wholeAcked, 'data-action="apply-now" disabled');
+  notContains('whole export lit with its own ack', wholeAcked, 'data-reason-target="confirm-unmet-reasons" disabled');
   const noId = renderApply({ phase: 'confirm', target, previewId: '', acks: { ackRecovery: true, ackCanary: true } });
-  contains('no preview id keeps Apply disabled', noId, 'data-action="apply-now" disabled');
+  contains('no preview id keeps Apply disabled', noId, 'data-reason-target="confirm-unmet-reasons" disabled');
 }
 
 // ---------- apply running: no Stop, honest wording ----------
@@ -577,7 +577,7 @@ for (const banned of ['Remaining', 'Read without proof', 'SACL plan', legacyFold
   // A checkbox flag pointed at a subfolder must NOT raise the whole-export ack.
   const confirm = renderApply({ phase: 'confirm', target: { server: 's', export: '/data', folder: '/data/projects', wholeExport: true, excludes: [] }, previewId: 'p1', acks: { ackRecovery: true, ackCanary: true } });
   notContains('no ack-whole box for a subfolder flagged whole-export', confirm, 'ack-whole');
-  ok('subfolder confirm is lit', !/data-action="apply-now" disabled/.test(confirm));
+  ok('subfolder confirm is lit', !/data-reason-target="confirm-unmet-reasons" disabled/.test(confirm));
 }
 
 // ---------- Build: capture busy and proof states ----------

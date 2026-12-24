@@ -184,10 +184,11 @@ await scanToMismatch();
 await previewToSummary();
 click('enter-confirm');
 change('ack-recovery', true);
-const reasons = main.querySelector('.reasons');
-eq('only the Apply button reason names the remaining canary', document.getElementById('apply-now-reason').textContent.includes('canary subtree'), true);
-eq('additional-reasons list is empty after recovery is checked', reasons.textContent, '');
+const reasons = main.querySelector('[id="confirm-unmet-reasons"]');
+ok('combined block names the remaining canary', reasons && reasons.textContent.includes('canary subtree'));
+eq('one unmet reason remains after recovery is checked', reasons && reasons.querySelectorAll('li').length, 1);
 ok('satisfied recovery reason leaves the list', reasons && !reasons.textContent.includes('verified snapshot or other recovery point'));
+ok('Apply references the combined block', control('apply-now') && control('apply-now').getAttribute('aria-describedby') === 'confirm-unmet-reasons');
 ok('reason list controls are not replaced by Apply redraw', !!control('apply-now'));
 `)
 }

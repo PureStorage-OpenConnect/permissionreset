@@ -14,6 +14,40 @@ import { cleanPosix } from './folder.mjs';
 
 export const ARROW_SETTLE_MS = 250;
 
+function treeParentPath(path) {
+  const clean = cleanPosix(path);
+  if (clean === '/') return '/';
+  const index = clean.lastIndexOf('/');
+  return index <= 0 ? '/' : clean.slice(0, index);
+}
+
+// pathWithinExport applies the export boundary to every typed or navigated
+// listing request. A relative path is never a server-side folder, even when
+// cleanPosix could make it look absolute.
+export function pathWithinExport(root, path) {
+  const rootText = String(root || '');
+  const pathText = String(path || '');
+  if (!rootText.startsWith('/') || !pathText.startsWith('/')) return false;
+  const exportRoot = cleanPosix(rootText);
+  const candidate = cleanPosix(pathText);
+  return exportRoot === '/' || candidate === exportRoot || candidate.startsWith(exportRoot + '/');
+}
+
+// treeRowMatches is the one filter predicate used by both tree renderers and
+// the in-place DOM filter. Only immediate children of the selected folder are
+// candidates; its own row, ancestors, siblings and deeper rows stay untouched.
+export function treeRowMatches(tree, path) {
+  const model = tree || {};
+  const needle = String(model.filter || '').toLowerCase();
+  if (!needle) return true;
+  const pathText = String(path || '');
+  const selected = model.pathIsDir === false ? treeParentPath(model.path || model.root) : String(model.path || model.root || '/');
+  const filterAt = cleanPosix(model.filterAt || selected);
+  if (treeParentPath(pathText) !== filterAt) return true;
+  const name = cleanPosix(pathText).split('/').pop().toLowerCase();
+  return name.includes(needle);
+}
+
 // initialBrowse returns the state for a new visit to the screen. lastDir is
 // only the remembered field default for this app run; it is not a proof. The
 // read sequence continues across visits so replies from an old visit are stale.

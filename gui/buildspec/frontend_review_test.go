@@ -322,7 +322,15 @@ globalThis.document = strictNode({
   defaultView: null,
 });
 globalThis.location = { search: '?mock=1' };
-globalThis.window = strictNode({ go: null, runtime: null, addEventListener: (type, fn, capture) => docRoot.addEventListener(type, fn, capture), hidden: false });
+let fakeTextSelection = { isCollapsed: true, anchorNode: null, focusNode: null };
+globalThis.window = strictNode({ go: null, runtime: null, addEventListener: (type, fn, capture) => docRoot.addEventListener(type, fn, capture), hidden: false,
+  getSelection: () => fakeTextSelection,
+});
+globalThis.selectTextIn = (root) => {
+  const node = root.querySelector('[data-action]') || root;
+  fakeTextSelection = { isCollapsed: false, anchorNode: node, focusNode: node };
+};
+globalThis.collapseTextSelection = () => { fakeTextSelection = { isCollapsed: true, anchorNode: null, focusNode: null }; };
 
 const m = await import("__API__"); // the api module app.js shares (same resolved URL)
 await import("__APP__");           // the controller under test: boots, renders Connect

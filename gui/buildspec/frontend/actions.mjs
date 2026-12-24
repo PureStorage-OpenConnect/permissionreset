@@ -65,7 +65,7 @@ export function actionState(vm, id, extra = {}) {
     case 'use-spec':
       const expired = vm.proofState === 'expired';
       return result(flow.connected && vm.markedDir && vm.markedFile && !vm.buildBusy && !vm.captureRefusal && !expired,
-        expired ? 'Safe-read proof expired. Choose the test folder again.' : vm.pendingRead ? PERMISSION_READ_WAIT : vm.captureRefusal || 'Mark a folder example and a file example first.');
+        expired ? 'Safe-read proof expired. Choose the test folder again.' : vm.pendingRead ? PERMISSION_READ_WAIT : vm.captureRefusal || '');
     case 'continue-scan': {
       if (vm.buildBusy) return result(false, 'Wait for the current build to finish.');
       if (vm.flow.spec && !vm.specFresh) return result(false, 'The examples changed since this spec was accepted. Read them again on the Build spec screen.');
@@ -120,6 +120,11 @@ export function actionState(vm, id, extra = {}) {
       return result(vm.saveAvailable && ops.save !== 'running', ops.save === 'running' ? 'Saving…' : 'Build or load a spec before saving.');
     case 'logs-refresh':
       return result(!vm.logsLoading, 'Loading logs…');
+    case 'browse-up':
+      if (vm.browseAtExportTop) return result(false, 'Already at the top of the export.');
+      return result(!extra.disabled, 'Wait for the current folder listing.');
+    case 'tree-open':
+      return result(vm.treeGoToInsideExport !== false && !extra.disabled, 'Choose a path inside the export.');
     case 'browse-choose':
     case 'browse-pick':
       return result(!extra.disabled, 'This object cannot be chosen here.');

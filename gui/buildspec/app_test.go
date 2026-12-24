@@ -330,8 +330,15 @@ func TestConnectBuildsNilAuthWhenNothingTypedAndCredentialFromProcess(t *testing
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	if gotAuth != nil {
-		t.Fatalf("expected nil Auth, got %+v", gotAuth)
+	if runtime.GOOS == "windows" {
+		if gotAuth == nil {
+			t.Fatal("Windows requires an explicit uid/gid, got nil Auth")
+		}
+		if gotAuth.UID != 1001 || gotAuth.GID != 1001 {
+			t.Fatalf("Windows fixture identity = uid %d, gid %d; want 1001, 1001", gotAuth.UID, gotAuth.GID)
+		}
+	} else if gotAuth != nil {
+		t.Fatalf("expected nil Auth with nothing typed, got %+v", gotAuth)
 	}
 	if res.Root != "/export" {
 		t.Fatalf("unexpected root: %q", res.Root)

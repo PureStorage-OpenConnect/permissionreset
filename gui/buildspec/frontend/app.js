@@ -52,7 +52,7 @@ import { acksFor, ackKey, confirmState } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
 import { actionId, actionState } from './actions.mjs';
 import { cliBlock } from './cli.mjs';
-import { initialBrowse, browseReduce, changedSinceViewed, samePermissions, capturePermissions, ARROW_SETTLE_MS } from './browse.mjs';
+import { initialBrowse, browseReduce, changedSinceViewed, samePermissions, capturePermissions, pathWithinExport, treeRowMatches, ARROW_SETTLE_MS } from './browse.mjs';
 import { captureRenderState, restoreRenderState, renderScreenKey, renderViewKey } from './renderkeep.mjs';
 
 const S = {
@@ -91,6 +91,8 @@ const S = {
   pointerTimer: null,
   renderPending: false,
   renderFlushPending: false,
+  selectionRenderPending: false,
+  selectionTimer: null,
   expiryShown: '',
   acksStored: null,
   applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
@@ -160,6 +162,7 @@ const dialogHost = document.getElementById('dialog-host');
 const live = document.getElementById('live');
 let lastRenderKey = null;
 let lastViewKey = null;
+let lastOperationRenderKey = null;
 
 // ---------------------------------------------------------------------
 // small helpers
@@ -549,6 +552,10 @@ function actionView() {
   const b = S.browse || initialBrowse();
   const selected = b.selected || null;
   const target = applyTarget();
+  const dialogPath = S.dialog
+    ? (S.dialog.pathIsDir === false ? parentPath(S.dialog.path || S.dialog.root) : S.dialog.path || S.dialog.root)
+    : '';
+  const dialogRoot = S.dialog ? S.dialog.root || dialogPath : '';
   return {
     flow: S.flow,
     ops: {
@@ -586,6 +593,8 @@ function actionView() {
     disconnecting: S.disconnecting,
     disconnectPendingReason: S.disconnectPendingReason,
     actionReason: S.actionReason,
+    browseAtExportTop: !!(S.dialog && cleanPosix(dialogPath) === cleanPosix(dialogRoot)),
+    treeGoToInsideExport: !S.tree || pathWithinExport(S.tree.root, S.tree.goToPath || S.tree.root),
   };
 }
 
@@ -664,13 +673,54 @@ function disconnectHtml() {
   return '<div class="shell__disconnect"><button type="button" class="btn btn--ghost" id="disconnect" data-action="disconnect">Disconnect</button></div>';
 }
 
-function render() {
+const SELECTION_REPAINT_CAP_MS = 60000;
+
+function selectionHoldsRepaint() {
+  if (!('getSelection' in window) || typeof window.getSelection !== 'function') return false;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.anchorNode || !selection.focusNode) return false;
+  return [main, dialogHost].some((root) => root.contains(selection.anchorNode) && root.contains(selection.focusNode));
+}
+
+function operationRenderKey() {
+  const slots = Object.keys(S.ops.slots).sort().map((name) => {
+    const slot = S.ops.slots[name];
+    return [name, slot.phase, !!slot.cancelling];
+  });
+  return JSON.stringify([slots, S.build.busy, !!S.connecting, S.disconnecting, S.flow.current, !!S.flow.applyRunning]);
+}
+
+function clearSelectionDefer() {
+  if (S.selectionTimer) clearTimeout(S.selectionTimer);
+  S.selectionTimer = null;
+  S.selectionRenderPending = false;
+}
+
+function render(force) {
   if (S.pointerDown) {
     S.renderPending = true;
     return;
   }
+  const operationKey = operationRenderKey();
+  if (!force && lastOperationRenderKey === operationKey && selectionHoldsRepaint()) {
+    S.renderPending = true;
+    S.selectionRenderPending = true;
+    if (!S.selectionTimer) {
+      S.selectionTimer = setTimeout(() => {
+        S.selectionTimer = null;
+        render(true);
+      }, SELECTION_REPAINT_CAP_MS);
+    }
+    // Deferring markup must never defer authorization or an action's enabled
+    // state. Operation transitions themselves bypass this branch entirely.
+    syncActionControls(main);
+    syncActionControls(dialogHost);
+    return;
+  }
+  clearSelectionDefer();
   S.renderPending = false;
   paint();
+  lastOperationRenderKey = operationKey;
 }
 
 function paint() {
@@ -1054,7 +1104,7 @@ function buildTreeNode(path) {
 
 function loadBuildTreeDir(path) {
   const my = S.tree;
-  if (!my) return;
+  if (!my || !pathWithinExport(my.root, path)) return;
   const n = buildTreeNode(path);
   if (!n || n.loading || n.entries) return;
   n.loading = true;
@@ -1252,10 +1302,7 @@ function visibleBuildEntries() {
     const n = S.tree.nodes[path];
     if (!n || !Array.isArray(n.entries)) return;
     let entries = n.entries;
-    if (S.tree.filter && path === S.tree.filterAt) {
-      const needle = S.tree.filter.toLowerCase();
-      entries = entries.filter((e) => String(e.name || '').toLowerCase().includes(needle));
-    }
+    entries = entries.filter((e) => treeRowMatches(S.tree, e.path));
     for (const e of entries) {
       const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
       if (kind !== 'symlink') out.push({ path: e.path, kind });
@@ -1893,6 +1940,12 @@ function syncActionControls(root) {
     const state = actionState(actionView(), id, { step, disabled: !!button.disabled });
     const reason = state.reason || '';
     button.disabled = !state.enabled;
+    const externalReasonId = typeof button.getAttribute === 'function' && button.getAttribute('data-reason-target');
+    if (externalReasonId) {
+      if (reason) button.setAttribute('aria-describedby', externalReasonId);
+      else button.removeAttribute('aria-describedby');
+      continue;
+    }
     const reasonId = typeof button.getAttribute === 'function' && button.getAttribute('data-action-reason');
     if (reasonId) {
       const note = document.getElementById(reasonId);
@@ -1905,6 +1958,10 @@ function syncActionControls(root) {
       else button.removeAttribute('aria-describedby');
     }
   }
+  // Off-screen operation settlement can synchronize controls without a full
+  // repaint. Remember that synchronized state so a later selected-text repaint
+  // does not mistake an old operation transition for a new one.
+  lastOperationRenderKey = operationRenderKey();
 }
 
 function filterTreeRows(root) {
@@ -1913,22 +1970,21 @@ function filterTreeRows(root) {
   const needle = String(model.filter || '').toLowerCase();
   const rows = root.querySelectorAll('[data-action="tree-select"]') || [];
   for (const row of rows) {
-    const path = String(row.dataset.path || '');
-    const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
-    const matches = !needle || name.includes(needle);
+    const matches = treeRowMatches(model, String(row.dataset.path || ''));
     row.hidden = !matches;
     const container = typeof row.closest === 'function' ? row.closest('li') : null;
     if (container) container.hidden = !matches;
   }
   const emptyNotices = root.querySelectorAll('[data-tree-filter-empty]') || [];
+  const filterAt = model.filterAt || (model.pathIsDir === false ? parentPath(model.path || model.root) : model.path || model.root);
   const anyMatch = Array.from(rows).some((row) => {
     const path = String(row.dataset.path || '');
-    if (model.filterAt && parentPath(path) !== model.filterAt) return false;
-    if (row.hidden) return false;
-    const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
-    return name.includes(needle);
+    return parentPath(path) === filterAt && treeRowMatches(model, path);
   });
-  for (const notice of emptyNotices) notice.hidden = anyMatch;
+  for (const notice of emptyNotices) {
+    const noticePath = typeof notice.getAttribute === 'function' ? notice.getAttribute('data-tree-filter-path') : '';
+    notice.hidden = !needle || anyMatch || cleanPosix(noticePath || filterAt) !== cleanPosix(filterAt);
+  }
 }
 
 function liveScanGate() {
@@ -2023,6 +2079,10 @@ function pointerReleased() {
   if (S.pointerTimer) clearTimeout(S.pointerTimer);
   S.pointerTimer = null;
   S.pointerDown = false;
+  if (S.selectionRenderPending) {
+    render(true);
+    return;
+  }
   if (S.renderPending && !S.renderFlushPending) {
     S.renderFlushPending = true;
     setTimeout(() => {
@@ -2039,6 +2099,16 @@ document.addEventListener('click', pointerReleased, true);
 document.addEventListener('pointercancel', pointerReleased, true);
 document.addEventListener('dragend', pointerReleased, true);
 document.addEventListener('keydown', pointerReleased, true);
+document.addEventListener('selectionchange', () => {
+  if (S.selectionRenderPending && !selectionHoldsRepaint()) render(true);
+}, true);
+function selectionUserAction() {
+  if (S.selectionRenderPending) render(true);
+}
+// Input/change run after their target handlers, so the forced repaint contains
+// the edit as well as the state that was waiting on the text selection.
+document.addEventListener('input', selectionUserAction, false);
+document.addEventListener('change', selectionUserAction, false);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pointerReleased();
 }, true);
@@ -2071,6 +2141,7 @@ main.addEventListener('input', (ev) => {
   }
   if (t.id === 'build-tree-path') {
     if (S.tree) S.tree.goToPath = String(t.value || '');
+    syncActionControls(main);
     return;
   }
   if (t.id === 'build-tree-filter') {
@@ -2113,7 +2184,7 @@ main.addEventListener('compositionend', (ev) => {
 });
 
 function syncConfirmReasons() {
-  const list = main.querySelector('.reasons');
+  const list = main.querySelector('[id="confirm-unmet-reasons"]');
   const p = S.flow.preview;
   if (!list || !p) return;
   const target = applyTarget();
@@ -2127,7 +2198,7 @@ function syncConfirmReasons() {
     wholeExportRoot,
     ackWholeExport: !!acks.ackWholeExport,
   });
-  list.innerHTML = state.reasons.slice(1).map((reason) => '<li class="reasons__item">' + screens.esc(reason) + '</li>').join('');
+  list.innerHTML = state.reasons.map((reason) => '<li class="reasons__item">' + screens.esc(reason) + '</li>').join('');
   if (state.reasons.length) list.removeAttribute('hidden');
   else list.setAttribute('hidden', '');
 }
@@ -2202,7 +2273,7 @@ main.addEventListener('click', (ev) => {
     case 'tree-open':
       if (S.tree) {
         const target = S.tree.goToPath || S.tree.root;
-        selectBuildPath(target, 'dir', false, false);
+        if (pathWithinExport(S.tree.root, target)) selectBuildPath(target, 'dir', false, false);
       }
       break;
     case 'continue-scan':
@@ -2324,6 +2395,12 @@ main.addEventListener('focusout', (ev) => {
 async function refreshBrowse() {
   const my = S.dialog;
   if (!my) return;
+  if (!pathWithinExport(my.root, my.path)) {
+    my.loading = false;
+    my.error = 'Choose a path inside the export.';
+    render();
+    return;
+  }
   const generation = S.sessionGen;
   my.loading = true;
   my.error = '';
@@ -2351,9 +2428,10 @@ async function refreshBrowse() {
 function openBrowse(fieldId) {
   if (S.flow.current !== 'scan' || fieldId !== 'f-folder') return;
   const val = S.form.folder;
-  const start = val ? parentPath(String(val))
-    : cleanPosix((S.flow.target && S.flow.target.export) || S.form.export || '/');
-  S.dialog = { field: fieldId, kind: 'folder', path: start, entries: [], truncated: false, loading: true, error: '', reqSeq: 0 };
+  const root = cleanPosix((S.flow.target && S.flow.target.export) || S.form.export || '/');
+  const candidate = val ? parentPath(String(val)) : root;
+  const start = pathWithinExport(root, candidate) ? cleanPosix(candidate) : root;
+  S.dialog = { field: fieldId, kind: 'folder', root, path: start, entries: [], truncated: false, loading: true, error: '', reqSeq: 0 };
   render();
   refreshBrowse();
 }
@@ -2385,6 +2463,7 @@ function treeNodeAt(my, path) {
 }
 
 function loadTreeDir(my, path) {
+  if (!pathWithinExport(my.root, path)) return;
   const n = treeNodeAt(my, path);
   if (n.loading || n.entries) return;
   n.loading = true;
@@ -2417,6 +2496,7 @@ function loadTreeDir(my, path) {
 // expandChainTo marks every folder from the tree root down to target expanded
 // and starts each listing (the lazy load is per folder).
 function expandChainTo(my, target) {
+  if (!pathWithinExport(my.root, target)) return;
   treeNodeAt(my, my.root).expanded = true;
   loadTreeDir(my, my.root);
   const segs = String(target).split('/').filter(Boolean);
@@ -2436,8 +2516,8 @@ function openTree() {
   const val = fieldValue(fieldId);
   // Same starting rule as openBrowse: from the focused field's own parent,
   // else the connected export (f-folder) / the draft export.
-  const root = val ? parentPath(String(val))
-    : cleanPosix((fieldId === 'f-folder' && S.flow.target && S.flow.target.export) || S.form.export || '/');
+  const root = cleanPosix((fieldId === 'f-folder' && S.flow.target && S.flow.target.export) || S.form.export || '/');
+  const requested = val && pathWithinExport(root, String(val)) ? cleanPosix(String(val)) : root;
   const my = {
     tree: true,
     field: fieldId,
@@ -2446,7 +2526,7 @@ function openTree() {
     // will write ("Choosing a folder for: Probe folder").
     title: 'Choosing a ' + (kind === 'file' ? 'file' : 'folder') + ' for: ' + (FIELD_LABEL[fieldId] || 'path field'),
     root,
-    path: val ? String(val) : root,
+    path: requested,
     // A folder field's current value is a folder; the file field's typed
     // value is a file — Choose's rule follows this flag, never the field id.
     pathIsDir: true,
@@ -2472,8 +2552,18 @@ dialogHost.addEventListener('click', (ev) => {
     return;
   }
   if (action === 'browse-up') {
-    my.path = parentPath(my.path);
-    refreshBrowse();
+    const directory = my.tree && my.pathIsDir === false ? parentPath(my.path) : my.path;
+    const next = parentPath(directory);
+    if (!pathWithinExport(my.root, next) || cleanPosix(next) === cleanPosix(directory)) return;
+    if (my.tree) {
+      my.path = cleanPosix(next);
+      my.pathIsDir = true;
+      expandChainTo(my, my.path);
+      render();
+    } else {
+      my.path = cleanPosix(next);
+      refreshBrowse();
+    }
     return;
   }
   if (action === 'browse-pick' && actionPath) {
