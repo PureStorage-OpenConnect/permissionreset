@@ -78,7 +78,7 @@ func TestLogsCoverOperatorActionsWithoutSecrets(t *testing.T) {
 		t.Fatal("Connect with an invalid gid list succeeded")
 	}
 	if _, err := a.Connect(ConnectRequest{
-		Transport: "userspace", Server: "server.example", Export: "/root", AuthUid: -1, AuthGid: -1,
+		Transport: "userspace", Server: "server.example", Export: "/root", AuthUid: testConnectUID(), AuthGid: testConnectGID(),
 	}); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}

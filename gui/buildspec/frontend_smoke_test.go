@@ -52,8 +52,50 @@ function setDisabledOnTag(html, start, end, on) {
   return html.slice(0, start) + tag.replace(/\sdisabled(?=[\s>])/, '') + html.slice(end);
 }
 
+let failed = 0;
+process.on('uncaughtException', (err) => { failed++; console.error('UNCAUGHT ' + err.stack); });
+process.on('unhandledRejection', (err) => { failed++; console.error('UNHANDLED ' + (err && err.stack || err)); });
+function fakeNodeList(items) {
+  const nodes = Array.from(items || []);
+  const list = Object.create(null);
+  Object.defineProperties(list, {
+    length: { value: nodes.length, enumerable: true },
+    item: { value: (index) => index >= 0 && index < nodes.length ? nodes[index] : null },
+    forEach: { value: (callback, self) => nodes.forEach(callback, self) },
+    [Symbol.iterator]: { value: () => nodes[Symbol.iterator]() },
+  });
+  nodes.forEach((node, index) => { list[index] = node; });
+  return new Proxy(list, {
+    get(target, property) {
+      if (/^(0|[1-9]\d*)$/.test(String(property))) return target[property];
+      if (property in target) return target[property];
+      throw new TypeError('Unknown NodeList member ' + String(property));
+    },
+  });
+}
+function strictNode(target) {
+  return new Proxy(target, {
+    get(object, property) {
+      if (property in object) {
+        const value = Reflect.get(object, property, object);
+        return typeof value === 'function' ? value.bind(object) : value;
+      }
+      throw new TypeError('Unknown DOM member ' + String(property));
+    },
+    set(object, property, value) { object[property] = value; return true; },
+  });
+}
+
 class El {
-  constructor(id) { this.id = id; this._html = ''; this.handlers = {}; this.cap = {}; this.attrs = {}; }
+  constructor(id) { this.id = id; this._html = ''; this.handlers = {}; this.cap = {}; this.attrs = {}; this.__parent = null; this.scrollTop = 0; this.dataset = {}; return strictNode(this); }
+  getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: this.clientHeight, height: this.clientHeight }; }
+  get disabled() { return false; }
+  get hidden() { return false; }
+  get classList() { return { contains: () => false }; }
+  closest() { return null; }
+  scrollIntoView() {}
+  get children() { return fakeNodeList([]); }
+  get childNodes() { return fakeNodeList([]); }
   set innerHTML(v) { this._html = v; }
   get innerHTML() { return this._html; }
   addEventListener(type, fn, capture) { (this.handlers[type] ||= []).push(fn); (this.cap[type] ||= []).push(!!capture); }
@@ -79,6 +121,8 @@ class El {
       if (!proxy) continue;
       proxy.tag = tag[0];
       proxy.dataset = dataset;
+      proxy.scrollTop = 0;
+      proxy.clientHeight = undefined;
       const locate = () => {
         const id = /\sid="([^"]+)"/.exec(proxy.tag);
         if (id) {
@@ -108,9 +152,9 @@ class El {
         this._html = this._html.slice(0, start) + raw.replace(new RegExp('\\s' + name + '(?:="[^"]*")?'), '') + this._html.slice(end);
         proxy.tag = raw.replace(new RegExp('\\s' + name + '(?:="[^"]*")?'), '');
       };
-      out.push(proxy);
+      out.push(strictNode(proxy));
     }
-    return out;
+    return fakeNodeList(out);
   }
   // querySelector understands the attribute-existence selectors app.js uses
   // ([data-action="x"], [tabindex="-1"]) and returns a proxy whose
@@ -129,12 +173,28 @@ class El {
         : tag.includes(' ' + attr + '="' + want + '"');
       if (!am) continue;
       const self = this, start = t.index, end = t.index + tag.length;
-      return {
+      const scrollTop = 0;
+      return strictNode({
         get disabled() { return /\sdisabled(\s|>|$)/.test(self._html.slice(start, end)); },
+        scrollTop,
+        get handlers() { return {}; },
+        get cap() { return {}; },
         set disabled(v) { self._html = setDisabledOnTag(self._html, start, end, !!v); },
         getAttribute(name) {
           const match = new RegExp('\\s' + name + '(?:="([^"]*)")?').exec(self._html.slice(start, end));
           return match ? (match[1] || '') : null;
+        },
+        getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 20, height: 20 }; },
+        get hidden() { return this.__hiddenActive === undefined ? /\shidden(\s|>|=)/.test(self._html.slice(start, end)) : this.__hiddenActive; },
+        set hidden(value) { this.__hiddenActive = !!value; },
+        get classList() {
+          return {
+            contains(name) {
+              const raw = self._html.slice(start, end);
+              const match = /\sclass="([^"]*)"/.exec(raw);
+              return (match ? match[1] : '').split(/\s+/).includes(name);
+            },
+          };
         },
         setAttribute(name, value) {
           const raw = self._html.slice(start, end);
@@ -145,21 +205,25 @@ class El {
           self._html = self._html.slice(0, start) + raw.replace(new RegExp('\\s' + name + '(?:="[^"]*")?'), '') + self._html.slice(end);
         },
         focus() {},
-      };
+        closest() { return null; },
+        scrollIntoView() {},
+      });
     }
     return null;
   }
 }
 const els = {};
-globalThis.document = {
+globalThis.document = strictNode({
   getElementById(id) { return (els[id] ||= new El(id)); },
   querySelector() { return null; },
-  querySelectorAll() { return []; },
+  querySelectorAll() { return fakeNodeList([]); },
   addEventListener() {},
   activeElement: null,
-};
+  hidden: false,
+  defaultView: null,
+});
 globalThis.location = { search: '?mock=1' };
-globalThis.window = {};
+globalThis.window = strictNode({ go: null, runtime: null, addEventListener() {}, hidden: false });
 
 const m = await import(%q); // the api module app.js shares (same resolved URL)
 await import(%q);           // the controller under test: boots, renders Connect
@@ -168,7 +232,7 @@ setTimeout(() => { console.error('FAIL: smoke driver watchdog — the journey hu
 
 const main = els.main;
 const dialog = els['dialog-host'];
-let failed = 0;
+failed = 0;
 const ok = (name) => console.log('ok   ' + name);
 const fail = (name) => { failed++; console.error('FAIL ' + name); };
 const hay = () => main._html + (dialog ? dialog._html : '');
@@ -602,6 +666,7 @@ has('expandable rows on the permanent tree', 'data-action="tree-toggle" data-pat
 	has('fixed Build footer read-only line', 'Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.');
 }
 
+if (/is not a function|undefined|Cannot read|\[object/.test(main._html + (dialog ? dialog._html : ''))) { failed++; console.error('FAIL suspicious rendered error/object text'); }
 if (failed) process.exit(1);
 console.log('SMOKE OK');
 process.exit(0);

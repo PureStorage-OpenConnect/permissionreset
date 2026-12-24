@@ -53,6 +53,39 @@ func readFrontendOrFail(t *testing.T, name string) string {
 // the two module URLs and the journey body.
 const reviewHarness = `
 // ---- browser stubs, in place BEFORE the modules load ----
+let failed = 0;
+process.on('uncaughtException', (err) => { failed++; console.error('UNCAUGHT ' + err.stack); });
+process.on('unhandledRejection', (err) => { failed++; console.error('UNHANDLED ' + (err && err.stack || err)); });
+function fakeNodeList(items) {
+  const nodes = Array.from(items || []);
+  const list = Object.create(null);
+  Object.defineProperties(list, {
+    length: { value: nodes.length, enumerable: true },
+    item: { value: (index) => index >= 0 && index < nodes.length ? nodes[index] : null },
+    forEach: { value: (callback, self) => nodes.forEach(callback, self) },
+    [Symbol.iterator]: { value: () => nodes[Symbol.iterator]() },
+  });
+  nodes.forEach((node, index) => { list[index] = node; });
+  return new Proxy(list, {
+    get(target, property) {
+      if (/^(0|[1-9]\d*)$/.test(String(property))) return target[property];
+      if (property in target) return target[property];
+      throw new TypeError('Unknown NodeList member ' + String(property));
+    },
+  });
+}
+function strictNode(target) {
+  return new Proxy(target, {
+    get(object, property) {
+      if (property in object) {
+        const value = Reflect.get(object, property, object);
+        return typeof value === 'function' ? value.bind(object) : value;
+      }
+      throw new TypeError('Unknown DOM member ' + String(property));
+    },
+    set(object, property, value) { object[property] = value; return true; },
+  });
+}
 const revealLog = [];
 function setDisabledOnTag(html, start, end, on) {
   const tag = html.slice(start, end);
@@ -105,6 +138,8 @@ function parseSel(sel) {
 class ProxyEl {
   constructor(owner, tag, start, end) {
     this.owner = owner; this.rawTag = tag; this.start = start; this.end = end;
+    this.scrollTop = 0; this.clientHeight = undefined;
+    this.offsetTop = 0; this.offsetHeight = 20;
     this.id = tagId(tag); this.dataset = tagDataset(tag); this.__parent = owner;
     this.focusCalls = 0;
     this.revealCalls = [];
@@ -117,7 +152,14 @@ class ProxyEl {
     this.selectionStart = 0;
     this.selectionEnd = 0;
     this.selectionDirection = 'none';
+    return strictNode(this);
   }
+  get outerHTML() { this.refresh(); return this.owner._html.slice(this.start, this.end); }
+  getBoundingClientRect() { return { top: this.offsetTop, left: 0, right: 0, bottom: this.offsetTop + this.offsetHeight, height: this.offsetHeight }; }
+  get handlers() { return {}; }
+  get cap() { return {}; }
+  get children() { return fakeNodeList([]); }
+  get childNodes() { return fakeNodeList([]); }
   refresh() {
     if (!this.id) {
       const at = this.owner._html.indexOf(this.rawTag);
@@ -131,7 +173,18 @@ class ProxyEl {
     this.rawTag = this.owner._html.slice(this.start, this.end);
     this.dataset = tagDataset(this.rawTag);
   }
+  get hidden() { return this.__hiddenActive === undefined ? /\shidden(?:\s|=|>)/.test(this.tag) : this.__hiddenActive; }
+  set hidden(value) { this.__hiddenActive = !!value; }
   get tag() { this.refresh(); return this.owner._html.slice(this.start, this.end); }
+  get classList() {
+    const self = this;
+    return {
+      contains(name) {
+        const match = /\sclass="([^"]*)"/.exec(self.tag);
+        return (match ? match[1] : '').split(/\s+/).includes(name);
+      },
+    };
+  }
   get textContent() {
     this.refresh();
     const close = this.owner._html.indexOf('</', this.end);
@@ -211,7 +264,15 @@ class ProxyEl {
   }
 }
 class El {
-  constructor(id) { this.id = id; this._html = ''; this.handlers = {}; this.cap = {}; this.attrs = {}; this._pmap = new Map(); this.value = ''; this.selectionStart = 0; this.focusCalls = 0; this.sel = null; }
+  constructor(id) { this.id = id; this._html = ''; this.handlers = {}; this.cap = {}; this.attrs = {}; this._pmap = new Map(); this.value = ''; this.selectionStart = 0; this.focusCalls = 0; this.sel = null; this.__parent = null; this.scrollTop = 0; this.dataset = {}; return strictNode(this); }
+  getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: this.clientHeight, height: this.clientHeight }; }
+  get disabled() { return false; }
+  get hidden() { return false; }
+  get classList() { return { contains: () => false }; }
+  closest() { return null; }
+  scrollIntoView() {}
+  get children() { return fakeNodeList([]); }
+  get childNodes() { return fakeNodeList([]); }
   set innerHTML(v) { this._html = v; this._pmap = new Map(); }
   get innerHTML() { return this._html; }
   addEventListener(type, fn, capture) { (this.handlers[type] ||= []).push(fn); (this.cap[type] ||= []).push(!!capture); }
@@ -237,13 +298,13 @@ class El {
       this._pmap.set(t[0], p);
       out.push(p);
     }
-    return out;
+    return fakeNodeList(out);
   }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 }
 const els = {};
 const docRoot = new El('#document');
-globalThis.document = {
+globalThis.document = strictNode({
   getElementById(id) {
     if (id === 'main' || id === 'dialog-host' || id === 'live') return (els[id] ||= new El(id));
     for (const owner of [els.main, els['dialog-host']]) {
@@ -255,11 +316,13 @@ globalThis.document = {
   },
   addEventListener: (type, fn, capture) => docRoot.addEventListener(type, fn, capture),
   querySelector() { return null; },
-  querySelectorAll() { return []; },
+  querySelectorAll() { return fakeNodeList([]); },
   activeElement: null,
-};
+  hidden: false,
+  defaultView: null,
+});
 globalThis.location = { search: '?mock=1' };
-globalThis.window = {};
+globalThis.window = strictNode({ go: null, runtime: null, addEventListener: (type, fn, capture) => docRoot.addEventListener(type, fn, capture), hidden: false });
 
 const m = await import("__API__"); // the api module app.js shares (same resolved URL)
 await import("__APP__");           // the controller under test: boots, renders Connect
@@ -268,7 +331,7 @@ setTimeout(() => { console.error('FAIL: review driver watchdog - the journey hun
 const main = els.main;
 const dialog = els['dialog-host'];
 main.__parent = docRoot; dialog.__parent = docRoot;
-let failed = 0;
+failed = 0;
 const fail = (name) => { failed++; console.error('FAIL ' + name); };
 // ok asserts: with a condition argument it PASSES the condition or fails the
 // test (a one-argument ok() stays a label for checks already made by the
@@ -370,6 +433,7 @@ async function markExamplesJourney() {
 
 /*BODY*/
 
+if (/is not a function|undefined|Cannot read|\[object/.test(main._html + (dialog ? dialog._html : ''))) { failed++; console.error('FAIL suspicious rendered error/object text'); }
 if (failed) process.exit(1);
 console.log('REVIEW OK');
 process.exit(0);
@@ -590,7 +654,7 @@ ok('the dialog has real tab stops', stops.length > 2);
 // (The Go string here is RAW: this regex is written with ONE backslash. An
 // earlier copy double-escaped it, so it matched no tag at all and the old
 // condition-ignoring ok() hid the impossible check.)
-ok('every tab stop is a button or input (no wrapper, no title)', stops.every((p) => /^<(button|input)\b/.test(p.rawTag)));
+ok('every tab stop is a button or input (no wrapper, no title)', Array.from(stops).every((p) => /^<(button|input)\b/.test(p.outerHTML)));
 const first = stops[0];
 const last = stops[stops.length - 1];
 ok('the first real stop is the filter box', first.id === 'tree-filter');
@@ -600,10 +664,9 @@ ok('the last real stop is the dialog exit', last.dataset.action === 'browse-clos
 // to the last. Both while the listing is still in flight.
 last.focus();
 let ev = keyTab(false);
-ok('Tab from the last stop wraps to the first', ev.__pd && document.activeElement === first);
+ok('Tab from the last stop wraps to the first', ev.__pd && document.activeElement && document.activeElement.id === first.id);
 ev = keyTab(true);
-ok('Shift+Tab from the first stop wraps to the last', ev.__pd && document.activeElement === last);
-
+ok('Shift+Tab from the first stop wraps to the last', ev.__pd && document.activeElement && document.activeElement.id === last.id);
 // Focus the filter, position the caret, then let the pending listing LAND.
 // Its re-render must hand focus and the caret straight back.
 first.focus();

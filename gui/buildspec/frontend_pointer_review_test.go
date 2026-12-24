@@ -185,7 +185,8 @@ await previewToSummary();
 click('enter-confirm');
 change('ack-recovery', true);
 const reasons = main.querySelector('.reasons');
-ok('remaining list asks for canary after recovery is checked', reasons && reasons.textContent.includes('canary subtree'));
+eq('only the Apply button reason names the remaining canary', document.getElementById('apply-now-reason').textContent.includes('canary subtree'), true);
+eq('additional-reasons list is empty after recovery is checked', reasons.textContent, '');
 ok('satisfied recovery reason leaves the list', reasons && !reasons.textContent.includes('verified snapshot or other recovery point'));
 ok('reason list controls are not replaced by Apply redraw', !!control('apply-now'));
 `)

@@ -139,10 +139,10 @@ func TestInputChangeFocusEventsPreserveOtherControls(t *testing.T) {
 await bootReady();
 %s
 const roots = [main, dialog];
-const before = roots.map((root) => new Map(root.querySelectorAll('[data-action]').map((node) => [node.id, node])));
+const before = roots.map((root) => new Map(Array.from(root.querySelectorAll('[data-action]')).map((node) => [node.id, node])));
 %s
 roots.forEach((root, index) => {
-  const after = new Map(root.querySelectorAll('[data-action]').map((node) => [node.id, node]));
+  const after = new Map(Array.from(root.querySelectorAll('[data-action]')).map((node) => [node.id, node]));
   for (const [id, node] of before[index]) ok('handler preserves ' + id, after.get(id) === node);
 });
 `, tc.setup, tc.event)

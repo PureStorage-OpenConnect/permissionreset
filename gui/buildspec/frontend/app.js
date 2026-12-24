@@ -1059,24 +1059,26 @@ function loadBuildTreeDir(path) {
   n.loading = true;
   n.error = '';
   const req = ++n.seq;
-  api.listDir(path, 500).then((res) => {
-    if (S.tree !== my || my.nodes[path] !== n || n.seq !== req) return;
-    n.entries = ((res && res.entries) || []).map((e) => ({
-      name: e.name,
-      isDir: !!e.isDir,
-      isSymlink: !!e.isSymlink,
-      path: joinPath(path, e.name),
-    }));
-    n.truncated = !!(res && res.truncated);
-    n.loading = false;
-    if (S.browse && S.browse.selected && S.browse.selected.path === path && S.browse.selected.kind === 'dir') {
-      S.selectedDirConfirmed = true;
-    }
-  }).catch((e) => {
+  api.listDir(path, 500).catch((e) => {
     if (S.tree !== my || my.nodes[path] !== n || n.seq !== req) return;
     n.entries = null;
     n.loading = false;
     n.error = ((e && e.message) || 'could not list this folder');
+  }).then((res) => {
+    if (!n.error) {
+      if (S.tree !== my || my.nodes[path] !== n || n.seq !== req) return;
+      n.entries = ((res && res.entries) || []).map((e) => ({
+        name: e.name,
+        isDir: !!e.isDir,
+        isSymlink: !!e.isSymlink,
+        path: joinPath(path, e.name),
+      }));
+      n.truncated = !!(res && res.truncated);
+      n.loading = false;
+      if (S.browse && S.browse.selected && S.browse.selected.path === path && S.browse.selected.kind === 'dir') {
+        S.selectedDirConfirmed = true;
+      }
+    }
   }).then(() => {
     if (S.flow.current === 'build') {
       render();
@@ -1918,7 +1920,7 @@ function filterTreeRows(root) {
     if (container) container.hidden = !matches;
   }
   const emptyNotices = root.querySelectorAll('[data-tree-filter-empty]') || [];
-  const anyMatch = rows.some((row) => {
+  const anyMatch = Array.from(rows).some((row) => {
     const path = String(row.dataset.path || '');
     const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
     return !needle || name.includes(needle);
@@ -2012,7 +2014,7 @@ function updateExcludesView(before) {
 function pointerPressed() {
   S.pointerDown = true;
   if (S.pointerTimer) clearTimeout(S.pointerTimer);
-  S.pointerTimer = setTimeout(pointerReleased, 500);
+  S.pointerTimer = setTimeout(pointerReleased, 30000);
 }
 function pointerReleased() {
   if (S.pointerTimer) clearTimeout(S.pointerTimer);
@@ -2026,6 +2028,21 @@ document.addEventListener('mousedown', pointerPressed, true);
 document.addEventListener('mouseup', pointerReleased, true);
 document.addEventListener('click', pointerReleased, true);
 document.addEventListener('pointercancel', pointerReleased, true);
+document.addEventListener('dragend', pointerReleased, true);
+document.addEventListener('keydown', pointerReleased, true);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pointerReleased();
+}, true);
+if (typeof window.addEventListener === 'function') window.addEventListener('blur', pointerReleased, true);
+document.addEventListener('mousemove', (ev) => {
+  if (ev.buttons === 0) pointerReleased();
+}, true);
+document.addEventListener('mouseenter', (ev) => {
+  if (ev.buttons === 0) pointerReleased();
+}, true);
+document.addEventListener('pointermove', (ev) => {
+  if (ev.buttons === 0) pointerReleased();
+}, true);
 
 main.addEventListener('input', (ev) => {
   S.actionNotice = '';
@@ -2097,7 +2114,7 @@ function syncConfirmReasons() {
     wholeExportRoot,
     ackWholeExport: !!acks.ackWholeExport,
   });
-  list.innerHTML = state.reasons.map((reason) => '<li class="reasons__item">' + screens.esc(reason) + '</li>').join('');
+  list.innerHTML = state.reasons.slice(1).map((reason) => '<li class="reasons__item">' + screens.esc(reason) + '</li>').join('');
   if (state.reasons.length) list.removeAttribute('hidden');
   else list.setAttribute('hidden', '');
 }
@@ -2362,7 +2379,14 @@ function loadTreeDir(my, path) {
   const req = ++n.seq;
   const generation = S.sessionGen;
   render(); // the folder's own Loading line shows immediately (item 19)
-  api.listDir(path, 500).then((res) => {
+  api.listDir(path, 500).catch((e) => {
+    if (generation !== S.sessionGen || S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return;
+    n.loading = false;
+    n.error = ((e && e.message) || 'could not list this folder');
+    render();
+    filterTreeRows(dialogHost);
+  }).then((res) => {
+    if (n.error) return;
     if (generation !== S.sessionGen || S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return; // closed/re-pointed/superseded
     n.entries = ((res && res.entries) || []).map((e) => ({
       name: e.name,
@@ -2372,12 +2396,6 @@ function loadTreeDir(my, path) {
     }));
     n.truncated = !!(res && res.truncated);
     n.loading = false;
-    render();
-    filterTreeRows(dialogHost);
-  }).catch((e) => {
-    if (generation !== S.sessionGen || S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return;
-    n.loading = false;
-    n.error = ((e && e.message) || 'could not list this folder');
     render();
     filterTreeRows(dialogHost);
   });
@@ -2553,13 +2571,14 @@ document.addEventListener('keydown', (ev) => {
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       const active = document.activeElement;
+      const activeId = active && active.id;
       if (!dialogHost.contains(active)) {
         ev.preventDefault();
         first.focus();
-      } else if (ev.shiftKey && active === first) {
+      } else if (ev.shiftKey && activeId === first.id) {
         ev.preventDefault();
         last.focus();
-      } else if (!ev.shiftKey && active === last) {
+      } else if (!ev.shiftKey && activeId === last.id) {
         ev.preventDefault();
         first.focus();
       }

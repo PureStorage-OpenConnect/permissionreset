@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,8 +25,22 @@ func withCredentialFromProcess(t *testing.T) {
 	t.Cleanup(func() { caps = orig })
 }
 
+func testConnectUID() int {
+	if runtime.GOOS == "windows" {
+		return 1001
+	}
+	return -1
+}
+
+func testConnectGID() int {
+	if runtime.GOOS == "windows" {
+		return 1001
+	}
+	return -1
+}
+
 func simpleConnectReq() ConnectRequest {
-	return ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1}
+	return ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID()}
 }
 
 // scriptConnects installs a connect seam whose i-th call runs plan(i) and

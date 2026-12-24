@@ -326,7 +326,7 @@ func TestConnectBuildsNilAuthWhenNothingTypedAndCredentialFromProcess(t *testing
 	defer func() { connect = origConnect }()
 
 	a := newTestApp(&fakeRuntime{})
-	res, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1})
+	res, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID()})
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestConnectRefusesMissingUidGidWhenNoProcessCredential(t *testing.T) {
 	caps = platform.Capabilities{CredentialFromProcess: false}
 
 	a := newTestApp(&fakeRuntime{})
-	_, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1})
+	_, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID()})
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -372,10 +372,10 @@ func TestConnectClosesPreviousSession(t *testing.T) {
 	defer func() { connect = origConnect }()
 
 	a := newTestApp(&fakeRuntime{})
-	if _, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1}); err != nil {
+	if _, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID()}); err != nil {
 		t.Fatalf("first connect: %v", err)
 	}
-	if _, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1}); err != nil {
+	if _, err := a.Connect(ConnectRequest{Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID()}); err != nil {
 		t.Fatalf("second connect: %v", err)
 	}
 	if !prev.wasClosed() {

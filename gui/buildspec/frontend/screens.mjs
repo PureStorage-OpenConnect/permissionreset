@@ -104,8 +104,29 @@ export function withActions(vm, html) {
     if (token.reason) token.next = token.next.replace(/>$/, ' aria-describedby="' + esc(reasonId) + '">');
   }
   const seenReason = new Set();
-  let out = '', cursor = 0;
+  const reasonGroups = new Map();
   for (const token of tokens) {
+    const key = token.scope + '\n' + (token.reason || '');
+    if (!reasonGroups.has(token.scope)) reasonGroups.set(token.scope, []);
+    if (!seenReason.has(key)) {
+      reasonGroups.get(token.scope).push(token);
+      seenReason.add(key);
+    }
+  }
+  let out = '', cursor = 0;
+  let group = '';
+  const flush = (scope) => {
+    if (group === '') return;
+    out += (reasonGroups.get(scope) || []).map((token) =>
+      '<p class="field__hint action-reason" id="' + esc(token.reasonId) + '"' + (token.reason ? '' : ' hidden') + '>' + esc(token.reason) + '</p>'
+    ).join('');
+    group = '';
+  };
+  for (const token of tokens) {
+    if (group !== token.scope) {
+      flush(group);
+      group = token.scope;
+    }
     out += source.slice(cursor, token.start);
     cursor = token.start;
     if (token.state.render === false) {
@@ -114,11 +135,8 @@ export function withActions(vm, html) {
     }
     out += token.next + token.raw.slice(token.open.length);
     cursor = token.end;
-    const key = token.reason ? token.scope + '\n' + token.reason : '';
-    if (token.reason && seenReason.has(key)) continue;
-    seenReason.add(key);
-    out += '<p class="field__hint action-reason" id="' + esc(token.reasonId) + '"' + (token.reason ? '' : ' hidden') + '>' + esc(token.reason) + '</p>';
   }
+  flush(group);
   return out + source.slice(cursor);
 }
 
@@ -689,8 +707,8 @@ function buildTreeHtml(tree, browse) {
     ? '<p class="field__msg is-bad">' + esc(rn.error) + '</p>'
     : !rn || rn.loading || rn.entries === null || rn.entries === undefined
     ? '<p class="field__hint">Loading…</p>'
-    : !rn.entries.length
-    ? '<p class="field__hint">Empty folder.</p>'
+    : !rn.entries.length && !rn.truncated
+    ? '<p class="field__hint">This folder is empty.</p>'
     : '<ul class="browlist browlist--tree">' + treeRows(t, root, browse, activeTreePath(t, browse)) + '</ul>' + (rn.truncated ? TREE_TRUNCATED_HINT : '');
   return '<div class="build-tree"><div class="pane__scroll" data-scroll="build-tree" data-focus-pane="build-tree">' +
     '<h2>Tree</h2>' +
@@ -995,8 +1013,8 @@ export function renderApply(vm) {
       wholeExportRoot: wholeExportRoot,
       ackWholeExport: !!acks.ackWholeExport,
     });
-    const reasons = cs.reasons.length
-      ? '<ul class="reasons">' + cs.reasons.map((r) => '<li class="reasons__item">' + esc(r) + '</li>').join('') + '</ul>'
+    const reasons = cs.reasons.length > 1
+      ? '<ul class="reasons">' + cs.reasons.slice(1).map((r) => '<li class="reasons__item">' + esc(r) + '</li>').join('') + '</ul>'
       : '';
     const box = (id, label, checked) =>
       '<div class="check"><input type="checkbox" id="' + esc(id) + '" data-field="' + esc(id) + '"' + (checked ? ' checked' : '') + ' />' +
@@ -1315,7 +1333,7 @@ function treeStatus(nodes, path) {
   if (!n) return '<p class="field__hint">Loading…</p>';
   if (n.error) return '<p class="field__msg is-bad">' + esc(n.error) + '</p>';
   if (n.loading || n.entries === null || n.entries === undefined) return '<p class="field__hint">Loading…</p>';
-  if (!n.entries.length) return '<p class="field__hint">Empty folder.</p>';
+  if (!n.entries.length && !n.truncated) return '<p class="field__hint">This folder is empty.</p>';
   return '';
 }
 
@@ -1355,8 +1373,9 @@ function treeRows(v, path, browse, activePath) {
   const entries = n.entries || [];
   const needle = v.filter && path === v.filterAt ? String(v.filter).toLowerCase() : '';
   const matches = (e) => !needle || String(e.name || '').toLowerCase().includes(needle);
-  const hasMatch = entries.some(matches);
-  const emptyNote = '<p class="field__hint" data-tree-filter-empty' + (hasMatch ? ' hidden' : '') + '>No name here matches the filter.</p>';
+  const filtering = !!(v.filter && path === v.filterAt);
+  const hasMatch = filtering && entries.some(matches);
+  const emptyNote = '<p class="field__hint" data-tree-filter-empty' + (!filtering || hasMatch ? ' hidden' : '') + '>No name here matches the filter.</p>';
   return emptyNote + entries
     .map(function (e) {
       const kind = e.isSymlink ? 'symlink' : e.isDir ? 'dir' : 'file';
@@ -1406,8 +1425,8 @@ export function renderTreeDialog(vm) {
       ? '<p class="field__msg is-bad">' + esc(rn.error) + '</p>'
       : !rn || rn.loading || rn.entries === null || rn.entries === undefined
       ? '<p class="field__hint">Loading…</p>'
-      : !rn.entries.length
-      ? '<p class="field__hint">Empty folder.</p>'
+      : !rn.entries.length && !rn.truncated
+      ? '<p class="field__hint">This folder is empty.</p>'
       : '<ul class="browlist browlist--tree">' + treeRows(v, root) + '</ul>' + (rn.truncated ? TREE_TRUNCATED_HINT : '');
   const filterBox =
     '<div class="field"><label class="field__label" for="tree-filter">Filter</label>' +

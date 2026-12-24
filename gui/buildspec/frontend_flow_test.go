@@ -961,7 +961,7 @@ ok('stale read reply after fast reselect does not draw', main._html.includes('cl
 
 // Arrow keys move immediately, but only the last still selection is read.
 function selectedTreeRow() {
-  return main.querySelectorAll('[data-action="tree-select"]').find((row) => /\sis-selected(?:\s|")/.test(row.tag)) || null;
+  return Array.from(main.querySelectorAll('[data-action="tree-select"]')).find((row) => /\sis-selected(?:\s|")/.test(row.tag)) || null;
 }
 function selectedTreePath() {
   const row = selectedTreeRow();

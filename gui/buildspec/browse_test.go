@@ -26,8 +26,8 @@ func browseTestAppWithRuntime(t *testing.T, fake *fakeSess, rt *fakeRuntime) *Ap
 		Transport: "userspace",
 		Server:    "s",
 		Export:    "e",
-		AuthUid:   -1,
-		AuthGid:   -1,
+		AuthUid:   testConnectUID(),
+		AuthGid:   testConnectGID(),
 	})
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -245,7 +245,7 @@ func TestProofEndsOnReconnect(t *testing.T) {
 	proveForTest(t, a, "/export/p")
 
 	if _, err := a.Connect(ConnectRequest{
-		Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1,
+		Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID(),
 	}); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}
@@ -394,7 +394,7 @@ func TestReadInFlightAcrossReconnect(t *testing.T) {
 		t.Fatal("ReadObject did not reach the parked session read")
 	}
 	if _, err := a.Connect(ConnectRequest{
-		Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1,
+		Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID(),
 	}); err != nil {
 		close(fake.readGate)
 		t.Fatalf("reconnect: %v", err)
@@ -453,7 +453,7 @@ func TestProofClaimSnapshotPrecedesConnectionReplacement(t *testing.T) {
 	}()
 	waitBrowseSignal(t, started, "ProveReads did not reach its claim hook")
 	if _, err := a.Connect(ConnectRequest{
-		Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1,
+		Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID(),
 	}); err != nil {
 		close(release)
 		t.Fatalf("replacement Connect: %v", err)
@@ -602,7 +602,7 @@ func TestDisconnectDoesNotEraseNewProof(t *testing.T) {
 	waitBrowseSignal(t, parked, "Disconnect did not reach its post-detach point")
 
 	_, connectErr := a.Connect(ConnectRequest{
-		Transport: "userspace", Server: "s", Export: "e", AuthUid: -1, AuthGid: -1,
+		Transport: "userspace", Server: "s", Export: "e", AuthUid: testConnectUID(), AuthGid: testConnectGID(),
 	})
 	var proveErr error
 	if connectErr == nil {

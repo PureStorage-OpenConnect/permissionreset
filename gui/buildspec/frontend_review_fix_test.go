@@ -683,7 +683,7 @@ const realRead = m.api.readObject;
 let reads = 0;
 m.api.readObject = (path) => { reads++; return realRead(path); };
 function selectedPath() {
-  const row = main.querySelectorAll('[data-action="tree-select"]').find((item) => /\sis-selected(?:\s|")/.test(item.tag));
+  const row = Array.from(main.querySelectorAll('[data-action="tree-select"]')).find((item) => /\sis-selected(?:\s|")/.test(item.tag));
   return row && row.dataset.path;
 }
 const before = selectedPath();
