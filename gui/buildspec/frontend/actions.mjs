@@ -3,6 +3,7 @@
 
 import { canEnter, canPreview } from './flow.mjs';
 import { confirmState } from './apply-gate-ui.mjs';
+import { testFolderValue } from './browse.mjs';
 
 export const PERMISSION_READ_WAIT = 'Wait for the permission read to finish, then try again';
 export const APPLY_WRITING_WAIT = 'Apply is writing. Wait for it to finish.';
@@ -53,9 +54,15 @@ export function actionState(vm, id, extra = {}) {
       if (vm.proofInFlight) return result(false, 'A proof is already running. Wait for it to finish.');
       return result(flow.connected && vm.selectionKind === 'dir' && vm.selectedDirConfirmed && !vm.pendingRead,
         vm.pendingRead ? PERMISSION_READ_WAIT : 'Select a folder first.');
-    case 'set-test-folder':
+    case 'set-test-folder': {
       if (vm.proofInFlight) return result(false, 'A proof is already running. Wait for it to finish.');
+      const folder = testFolderValue(vm);
+      if (!folder.trim()) return result(false, 'Enter or select a test folder first.');
+      if (vm.selectionKind === 'dir' && vm.selectedDirConfirmed === false && folder === vm.testFolderSelectedPath) {
+        return result(false, 'Select a folder first.');
+      }
       return result(flow.connected && ops.capture !== 'running', 'Wait for the current capture to finish.');
+    }
     case 'use-as-folder-example':
     case 'use-as-file-example': {
       const kind = id === 'use-as-folder-example' ? 'dir' : 'file';

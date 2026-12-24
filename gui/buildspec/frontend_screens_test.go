@@ -325,7 +325,9 @@ function oneScreenVm(browse) {
   eq('no proof: footer line', noProof.includes('Needs a folder example and a file example.'), true);
   eq('no proof: no middle-pane actions yet', noProof.includes('id="use-as-test-folder"'), false);
   eq('no proof: exact read-only footer copy', noProof.includes('Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.'), true);
-  eq('test folder field defaults lastDir', renderBuild(oneScreenVm(Object.assign(initialBrowse(), { lastDir: '/data/projects' }))).includes('value="/data/projects"'), true);
+  const lastDirOnly = oneScreenVm(Object.assign(initialBrowse(), { lastDir: '/data/projects' }));
+  eq('test folder field ignores lastDir without shared draft', renderBuild(lastDirOnly).includes('value="/data/projects"'), false);
+  eq('test folder field uses explicit shared draft', renderBuild(Object.assign(lastDirOnly, { testFolderInput: '/data/projects' })).includes('value="/data/projects"'), true);
 
   const unprovenDir = browseReduce(initialBrowse(), { type: 'selected', path: '/data/projects', kind: 'dir' });
   const beforeProof = renderBuild(oneScreenVm(unprovenDir));

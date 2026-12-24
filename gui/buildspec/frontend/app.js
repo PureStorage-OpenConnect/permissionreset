@@ -52,7 +52,7 @@ import { acksFor, ackKey, confirmState } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
 import { actionId, actionState } from './actions.mjs';
 import { cliBlock } from './cli.mjs';
-import { initialBrowse, browseReduce, changedSinceViewed, samePermissions, capturePermissions, pathWithinExport, treeRowMatches, ARROW_SETTLE_MS } from './browse.mjs';
+import { initialBrowse, browseReduce, changedSinceViewed, samePermissions, capturePermissions, pathWithinExport, treeRowMatches, testFolderValue, ARROW_SETTLE_MS } from './browse.mjs';
 import { captureRenderState, restoreRenderState, renderScreenKey, renderViewKey } from './renderkeep.mjs';
 
 const S = {
@@ -422,7 +422,7 @@ function buildVm() {
     specStale: !!S.flow.spec && !acceptedSpecIsFresh(),
     specText: S.flow.spec ? S.flow.spec.specYaml : '',
     savedPath: S.build.savedPath,
-    testFolderInput: S.testFolderInput || b.lastDir || '',
+    testFolderInput: testFolderValue(S),
     cli: cliBlock('build', cliVm({ dir, file, probeDir })),
     logs: S.logs,
   };
@@ -595,7 +595,8 @@ function actionView() {
     selectionKind: selected && selected.kind,
     selectedHasView: !!(b.panel && !b.panel.error),
     selectedDirConfirmed: S.selectedDirConfirmed,
-    testFolder: S.testFolderInput || b.lastDir || '',
+    testFolderInput: testFolderValue(S),
+    testFolderSelectedPath: selected ? selected.path : '',
     previewExpired: previewExpired(),
     acks: S.flow.preview && S.flow.preview.previewId ? acksFor(S.acksStored, S.flow.preview.previewId) : {},
     wholeExportRoot: !!(target.export && target.folder && cleanPosix(target.folder) === cleanPosix(target.export)),
@@ -992,7 +993,7 @@ async function doConnect() {
     S.dialog = null;
     S.inputRev++;
     S.browse = initialBrowse(S.browse);
-    S.testFolderInput = '';
+    S.testFolderInput = S.browse.lastDir || '';
     S.form.folder = '';
     S.form.wholeExport = false;
     S.form.excludesText = '';
@@ -1252,6 +1253,7 @@ function selectBuildPath(path, kind, fromKeyboard, dirConfirmed) {
   S.arrowTimer = null;
   if (!permissionReadPending()) S.inlineNote = '';
   dispatchBrowse({ type: 'selected', path, kind });
+  if (kind === 'dir') S.testFolderInput = path;
   S.tree.path = path;
   S.tree.pathIsDir = kind === 'dir';
   S.tree.filterAt = kind === 'dir' ? path : parentPath(path);
@@ -1286,8 +1288,13 @@ async function proveTestFolder(dir) {
     syncActionControls(main);
     return;
   }
+  const target = String(dir === undefined ? testFolderValue(S) : dir);
+  if (!target.trim()) {
+    S.actionReason = { id: 'set-test-folder', reason: 'Enter or select a test folder first.' };
+    render();
+    return;
+  }
   S.proofInFlight = true;
-  const target = String(dir === undefined ? S.testFolderInput : dir);
   // Every replacement submission retires the old UI proof immediately,
   // including empty and padded values. ProveReads then does the same at the
   // backend before it rejects the value, so neither side keeps read authority.
@@ -2138,12 +2145,15 @@ function pointerReleased() {
   if (S.pointerTimer) clearTimeout(S.pointerTimer);
   S.pointerTimer = null;
   S.pointerDown = false;
-  if (S.selectionRenderPending) return;
+  if (S.selectionRenderPending) {
+    if (selectionHoldsRepaint()) return;
+    clearSelectionDefer();
+  }
   if (S.renderPending && !S.renderFlushPending) {
     S.renderFlushPending = true;
     setTimeout(() => {
       S.renderFlushPending = false;
-      render();
+      if (S.renderPending) render();
     }, 0);
   }
 }
@@ -2156,10 +2166,13 @@ document.addEventListener('pointercancel', pointerReleased, true);
 document.addEventListener('dragend', pointerReleased, true);
 document.addEventListener('keydown', pointerReleased, true);
 document.addEventListener('selectionchange', () => {
-  if (S.selectionRenderPending && !selectionHoldsRepaint()) render(true);
+  if (!S.selectionRenderPending || selectionHoldsRepaint()) return;
+  clearSelectionDefer();
+  S.renderPending = true;
+  if (!S.pointerDown) render(true);
 }, true);
 function selectionUserAction() {
-  if (S.selectionRenderPending) render(true);
+  if (S.selectionRenderPending || S.renderPending) render(true);
 }
 function selectionKeyboardAction(ev) {
   const key = ev.key || '';
@@ -2214,8 +2227,7 @@ main.addEventListener('input', (ev) => {
     S.testFolderInput = String(t.value || '');
     const field = main.querySelector('[id="test-folder"]');
     if (field && typeof field.setAttribute === 'function') field.setAttribute('value', S.testFolderInput);
-    const proofButton = main.querySelector('[data-action="set-test-folder"]');
-    if (proofButton) proofButton.disabled = !actionState(actionView(), 'set-test-folder').enabled;
+    syncActionControls(main);
     return;
   }
   if (t.id === 'build-tree-path') {

@@ -14,6 +14,12 @@ import { cleanPosix } from './folder.mjs';
 
 export const ARROW_SETTLE_MS = 250;
 
+// testFolderValue is the single draft-field source shared by the renderer,
+// action selector and proof launcher. lastDir is proof history, never a draft.
+export function testFolderValue(state) {
+  return String((state && state.testFolderInput) || '');
+}
+
 function treeParentPath(path) {
   const clean = cleanPosix(path);
   if (clean === '/') return '/';

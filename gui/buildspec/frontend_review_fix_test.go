@@ -534,9 +534,10 @@ eq('click after BuildSpec errNoProof issues no readObject', reads, 0);
 `)
 }
 
-// TestFrontendRejectedReplacementProofRetiresOldProof covers padded and empty
-// submissions. Both values must reach ProveReads so its backend epoch retires
-// the old proof, and the failed UI proof must block reads before the binding.
+// TestFrontendRejectedReplacementProofRetiresOldProof covers a padded path,
+// which is nonblank and must reach ProveReads so its backend refusal retires
+// the old proof. A blank field has a different contract: it cannot start a
+// replacement proof at all, so the old proof stays intact.
 func TestFrontendRejectedReplacementProofRetiresOldProof(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -544,7 +545,6 @@ func TestFrontendRejectedReplacementProofRetiresOldProof(t *testing.T) {
 		err   string
 	}{
 		{name: "padded", value: "/data/scratch /", err: "A folder name has a space at its start or end."},
-		{name: "empty", value: "", err: "empty test folder refused"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -574,6 +574,23 @@ eq('failed replacement blocks readObject client-side', reads, 0);
 			runReviewDriver(t, "replacement_proof_"+tc.name+".mjs", body)
 		})
 	}
+}
+
+func TestFrontendBlankTestFolderDoesNotReplaceProof(t *testing.T) {
+	runReviewDriver(t, "blank_test_folder_preserves_proof.mjs", `
+await connectJourney();
+await proveJourney('/data/projects');
+const proofCalls = [];
+m.api.proveReads = (dir) => { proofCalls.push(dir); return Promise.reject(new Error('blank path must not reach the API')); };
+input('test-folder', '');
+ok('blank field disables proof action', findControl(main, 'set-test-folder').disabled);
+fire(findControl(main, 'set-test-folder'), { type: 'click' });
+await sleep(0);
+eq('blank draft never reaches ProveReads', proofCalls, []);
+has('old proof survives a blank field', 'Safe reads proven.');
+has('old proven folder remains distinct from the draft', 'Proven folder: <code>/data/projects</code>');
+has('blank draft is not presented as proven', 'Field is not proven yet.');
+`)
 }
 
 // TestFrontendBuildObjectActionsKeepFocus pins the three stable middle-pane

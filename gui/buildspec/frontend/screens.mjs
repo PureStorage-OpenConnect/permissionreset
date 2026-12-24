@@ -23,9 +23,10 @@ import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './ve
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
 import { parseAce, modeText, inheritText, ownerText, objectSummary, groupEntries, SMB_STATE_NOTE } from './aclview.mjs';
-import { treeTags, changedSinceViewed, treeRowMatches } from './browse.mjs';
+import { treeTags, changedSinceViewed, treeRowMatches, testFolderValue } from './browse.mjs';
 import { plainError } from './errors.mjs';
 import { actionId, actionState } from './actions.mjs';
+import { rateLines } from './rate.mjs';
 
 // esc is the ONE escaping helper; every interpolation in this file uses it.
 export function esc(v) {
@@ -364,6 +365,10 @@ function ghost(label, action, attrs) {
 
 function backBtn(to) {
   return ghost('Back', 'back', ' data-step="' + esc(to) + '"');
+}
+
+function runRateLines(options) {
+  return rateLines(options).map((line) => '<p class="run-rate">' + esc(line) + '</p>').join('');
 }
 
 function notice(text, kind, inlineNote) {
@@ -754,6 +759,13 @@ export function renderBuild(vm) {
     : proof.state === 'expired'
       ? 'Safe-read proof expired. Choose the test folder again.'
       : 'No safe-read proof.';
+  const draftTestFolder = testFolderValue(v);
+  const provenFolderLine = proof.state === 'proven' && proof.dir
+    ? '<p class="field__hint" id="proven-folder">Proven folder: <code>' + esc(proof.dir) + '</code></p>'
+    : '';
+  const draftProofNote = proof.state === 'proven' && proof.dir && draftTestFolder !== proof.dir
+    ? '<p class="field__hint" id="test-folder-draft-state">Field is not proven yet.</p>'
+    : '';
   const rightDetails =
     '<div class="check"><input type="checkbox" id="f-dacl" disabled /><label for="f-dacl">Also write the DACL</label></div>' +
     '<p class="field__hint">Audit entries are not supported in this version, so this switch is off.</p>' +
@@ -764,9 +776,9 @@ export function renderBuild(vm) {
     '<div class="build-sections"><div class="pane__scroll" data-scroll="build-sections" data-focus-pane="build-sections">' +
     '<section class="build-section"><h2>' + buildSectionBadge(1, proof.state === 'proven', nextSection === 1) + ' Test folder</h2>' +
     '<label class="field__label" for="test-folder">Test folder</label>' +
-    '<div class="field__with-btn"><input class="field__input" id="test-folder" data-field="test-folder" type="text" value="' + esc(v.testFolderInput || b.lastDir || '') + '" />' +
+    '<div class="field__with-btn"><input class="field__input" id="test-folder" data-field="test-folder" type="text" value="' + esc(draftTestFolder) + '" />' +
     '<button type="button" class="btn btn--sm" id="set-test-folder" data-action="set-test-folder">Use as test folder</button></div>' +
-    '<code>' + esc(proof.dir || b.lastDir || '') + '</code><p class="field__hint">' + esc(proofText) + '</p>' +
+    provenFolderLine + draftProofNote + '<p class="field__hint">' + esc(proofText) + '</p>' +
     (proof.state === 'failed' && proof.error ? '<pre class="pre--raw">' + esc(proof.error) + '</pre>' : '') + '</section>' +
     '<section class="build-section"><h2>' + buildSectionBadge(2, marked, nextSection === 2) + ' Examples</h2>' +
     buildExampleSlot('dir', examples.dir, build) + buildExampleSlot('file', examples.file, build) + '</section>' +
@@ -805,6 +817,7 @@ export function renderScan(vm) {
       heading('Scanning ' + (t.wholeExport ? t.export : t.folder || '')) +
       '<p class="screen__line">Checks existing ACLs without changing them. Creates a temporary test folder.</p>' +
       '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' found so far</p>' +
+      runRateLines({ progress: v.progress }) +
       actionRow([
         primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling),
       ])
@@ -852,6 +865,7 @@ export function renderScan(vm) {
     return screen(
       heading(head.headline.replace(/\.$/, '')) +
       verdictBlock(head) +
+      runRateLines({ report: v.report }) +
       hist +
       outdated +
       reportTargetBlock(v) +
@@ -962,6 +976,7 @@ export function renderApply(vm) {
       heading('Previewing the apply') +
       '<p class="screen__line">A dry run reads no current permissions and writes nothing.</p>' +
       '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' seen so far</p>' +
+      runRateLines({ progress: v.progress }) +
       actionRow([primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling)])
     );
   }
@@ -983,6 +998,7 @@ export function renderApply(vm) {
       '<p class="screen__line">' + esc(sum.candidatesLine) + ' ' + esc(sum.upperBound) + ' ' + esc(sum.driftNote) + '</p>' +
       (sum.differedLine ? '<p class="screen__line">' + esc(sum.differedLine) + '</p>' : '') +
       noId +
+      runRateLines({ report: v.report }) +
       targetBlock(v) +
       // Review item 27: the preview screen carries the same Warnings block the
       // other result screens show (warnings first, then the incomplete
@@ -1060,6 +1076,7 @@ export function renderApply(vm) {
       heading('Applying to ' + (t.wholeExport ? t.export : t.folder || '')) +
       '<p class="screen__line">Writing ACLs. A completed ACL write is not rolled back by Stop.</p>' +
       '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' objects seen so far</p>' +
+      runRateLines({ progress: v.progress }) +
       '<p class="stop-note">Stop is not available in this version, and the window cannot be closed until this apply finishes.</p>'
     );
   }
@@ -1081,8 +1098,9 @@ export function renderApply(vm) {
   return screen(
     heading(head.headline.replace(/[.—-]+$/, '').trim()) +
     verdictBlock(head) +
+    runRateLines({ report: v.report, apply: true }) +
     hist +
-    '<p class="badge badge--done" role="status" aria-live="polite">Apply finished. ' + esc(head.headline) + '</p>' +
+    '<p class="badge badge--done" role="status" aria-live="polite">Apply finished.' + ' ' + esc(head.headline) + '</p>' +
     targetBlock(v) +
     warningsList(v.report, v.errorText) +
     saveErr +
@@ -1112,6 +1130,7 @@ export function renderVerify(vm) {
       heading('Verifying ' + (t.wholeExport ? t.export : t.folder || '')) +
       '<p class="screen__line">Checks existing ACLs without changing them. Creates a temporary test folder.</p>' +
       '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' found so far</p>' +
+      runRateLines({ progress: v.progress }) +
       actionRow([primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling)])
     );
   }
@@ -1150,6 +1169,7 @@ export function renderVerify(vm) {
     return screen(
       heading(head.headline.replace(/\.$/, '')) +
       verdictBlock(head) +
+      runRateLines({ report: v.report }) +
       doneNote +
       '<p class="badge badge--done" role="status" aria-live="polite">Verify finished. ' + esc(head.headline) + '</p>' +
       reportTargetBlock(v) +
