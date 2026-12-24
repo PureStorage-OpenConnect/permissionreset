@@ -124,7 +124,7 @@ const eq = (name, got, want) => {
 const live = (enumerated, elapsedMs) => rateLines({ progress: { enumerated, elapsedMs } });
 eq('live average', live(9, 4000), ['9 objects seen · 4 s elapsed · 2.25 objects/s average']);
 eq('live fractional elapsed', live(5, 2500), ['5 objects seen · 2.5 s elapsed · 2 objects/s average']);
-eq('below one second', live(2, 500), ['2 objects seen · 0.5 s elapsed · too short to measure']);
+eq('below one second', live(2, 500), ['2 objects seen · under 1 s elapsed · too short to measure']);
 for (const bad of [undefined, null, 0, -1, NaN, Infinity, 'bad']) eq('invalid progress elapsed ' + String(bad), live(2, bad), []);
 for (const bad of [undefined, null, 0, -1, NaN, Infinity, 'bad']) eq('invalid report elapsed ' + String(bad), rateLines({ report: { elapsedNs: bad, counts: { enumerated: 2 } } }), []);
 const report = { elapsedNs: 4e9, complete: true, counts: { enumerated: 9, written: 7 } };
@@ -139,7 +139,7 @@ eq('true zero written count is explicit', rateLines({ report: { ...report, count
 ]);
 eq('missing written count omits only written line', rateLines({ report: { ...report, counts: { enumerated: 9 } }, apply: true }), ['Total time: 4 s · Objects seen per second: 2.25']);
 eq('partial run labels its endpoint', rateLines({ report: { ...report, complete: false, verdict: 'cancelled' } }), ['Total time: 4 s · Objects seen per second (until it stopped): 2.25']);
-eq('short apply has no rate at all', rateLines({ report: { ...report, elapsedNs: 5e8 }, apply: true }), ['Total time: 0.5 s · too short to measure']);
+eq('short apply has no rate at all', rateLines({ report: { ...report, elapsedNs: 5e8 }, apply: true }), ['Total time: under 1 s · too short to measure']);
 if (failures.length) throw new Error(failures.join('\n'));
 console.log('RATE FORMATTING OK');
 `, url)

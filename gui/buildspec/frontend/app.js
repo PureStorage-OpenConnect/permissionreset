@@ -93,6 +93,7 @@ const S = {
   renderFlushPending: false,
   selectionRenderPending: false,
   selectionTimer: null,
+  selectionDeadline: 0,
   expiryShown: '',
   acksStored: null,
   applySub: 'summary', // 'summary' | 'confirm' (apply step sub-screen)
@@ -105,6 +106,9 @@ const S = {
   browse: initialBrowse(),
   tree: null,
   testFolderInput: '',
+  // false only when this exact draft came from an unconfirmed folder listing;
+  // null means an explicitly typed draft, true means a listed directory.
+  testFolderConfirmed: null,
   arrowTimer: null,
   proofTimer: null,
   proofInFlight: false,
@@ -596,6 +600,7 @@ function actionView() {
     selectedHasView: !!(b.panel && !b.panel.error),
     selectedDirConfirmed: S.selectedDirConfirmed,
     testFolderInput: testFolderValue(S),
+    testFolderConfirmed: S.testFolderConfirmed,
     testFolderSelectedPath: selected ? selected.path : '',
     previewExpired: previewExpired(),
     acks: S.flow.preview && S.flow.preview.previewId ? acksFor(S.acksStored, S.flow.preview.previewId) : {},
@@ -720,6 +725,7 @@ function operationRenderKey() {
 function clearSelectionDefer() {
   if (S.selectionTimer) clearTimeout(S.selectionTimer);
   S.selectionTimer = null;
+  S.selectionDeadline = 0;
   S.selectionRenderPending = false;
 }
 
@@ -733,6 +739,7 @@ function render(force) {
     S.renderPending = true;
     S.selectionRenderPending = true;
     if (!S.selectionTimer) {
+      S.selectionDeadline = Date.now() + SELECTION_REPAINT_CAP_MS;
       S.selectionTimer = setTimeout(() => {
         S.selectionTimer = null;
         render(true);
@@ -994,6 +1001,7 @@ async function doConnect() {
     S.inputRev++;
     S.browse = initialBrowse(S.browse);
     S.testFolderInput = S.browse.lastDir || '';
+    S.testFolderConfirmed = null;
     S.form.folder = '';
     S.form.wholeExport = false;
     S.form.excludesText = '';
@@ -1156,6 +1164,7 @@ function loadBuildTreeDir(path) {
       n.loading = false;
       if (S.browse && S.browse.selected && S.browse.selected.path === path && S.browse.selected.kind === 'dir') {
         S.selectedDirConfirmed = true;
+        if (testFolderValue(S) === path) S.testFolderConfirmed = true;
       }
     }
   }).then(() => {
@@ -1253,7 +1262,6 @@ function selectBuildPath(path, kind, fromKeyboard, dirConfirmed) {
   S.arrowTimer = null;
   if (!permissionReadPending()) S.inlineNote = '';
   dispatchBrowse({ type: 'selected', path, kind });
-  if (kind === 'dir') S.testFolderInput = path;
   S.tree.path = path;
   S.tree.pathIsDir = kind === 'dir';
   S.tree.filterAt = kind === 'dir' ? path : parentPath(path);
@@ -1261,6 +1269,10 @@ function selectBuildPath(path, kind, fromKeyboard, dirConfirmed) {
   S.selectedDirConfirmed = kind === 'dir' && (dirConfirmed === true || !!(
     selectedNode && !selectedNode.loading && !selectedNode.error && Array.isArray(selectedNode.entries)
   ));
+  if (kind === 'dir') {
+    S.testFolderInput = path;
+    S.testFolderConfirmed = S.selectedDirConfirmed;
+  }
   S.focusId = 'row-' + encodeURIComponent(path);
   S.revealSelected = true;
   if (selectedNode) {
@@ -1291,6 +1303,11 @@ async function proveTestFolder(dir) {
   const target = String(dir === undefined ? testFolderValue(S) : dir);
   if (!target.trim()) {
     S.actionReason = { id: 'set-test-folder', reason: 'Enter or select a test folder first.' };
+    render();
+    return;
+  }
+  if (dir === undefined && S.testFolderConfirmed === false) {
+    S.actionReason = { id: 'set-test-folder', reason: 'Select a folder first.' };
     render();
     return;
   }
@@ -2146,8 +2163,13 @@ function pointerReleased() {
   S.pointerTimer = null;
   S.pointerDown = false;
   if (S.selectionRenderPending) {
-    if (selectionHoldsRepaint()) return;
+    const capExpired = S.selectionDeadline > 0 && Date.now() >= S.selectionDeadline;
+    if (selectionHoldsRepaint() && !capExpired) return;
     clearSelectionDefer();
+    if (capExpired) {
+      render(true);
+      return;
+    }
   }
   if (S.renderPending && !S.renderFlushPending) {
     S.renderFlushPending = true;
@@ -2219,14 +2241,26 @@ document.addEventListener('pointermove', (ev) => {
   if (ev.buttons === 0) pointerReleased();
 }, true);
 
+function syncTestFolderDraftHint() {
+  const note = document.getElementById('test-folder-draft-state');
+  const proof = S.browse && S.browse.proof;
+  if (!note || !proof) return;
+  const differs = proof.state === 'proven' && proof.dir && cleanPosix(testFolderValue(S)) !== cleanPosix(proof.dir);
+  setTextIfChanged(note, differs ? 'Field is not proven yet.' : '');
+  if (differs) removeAttributeIfPresent(note, 'hidden');
+  else setAttributeIfChanged(note, 'hidden', '');
+}
+
 main.addEventListener('input', (ev) => {
   S.actionNotice = '';
   const t = ev.target;
   if (!t || !t.dataset) return;
   if (t.id === 'test-folder') {
     S.testFolderInput = String(t.value || '');
+    S.testFolderConfirmed = null;
     const field = main.querySelector('[id="test-folder"]');
     if (field && typeof field.setAttribute === 'function') field.setAttribute('value', S.testFolderInput);
+    syncTestFolderDraftHint();
     syncActionControls(main);
     return;
   }

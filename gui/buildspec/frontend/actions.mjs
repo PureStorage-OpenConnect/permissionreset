@@ -58,7 +58,8 @@ export function actionState(vm, id, extra = {}) {
       if (vm.proofInFlight) return result(false, 'A proof is already running. Wait for it to finish.');
       const folder = testFolderValue(vm);
       if (!folder.trim()) return result(false, 'Enter or select a test folder first.');
-      if (vm.selectionKind === 'dir' && vm.selectedDirConfirmed === false && folder === vm.testFolderSelectedPath) {
+      if (vm.testFolderConfirmed === false ||
+          (vm.testFolderConfirmed === undefined && vm.selectionKind === 'dir' && vm.selectedDirConfirmed === false && folder === vm.testFolderSelectedPath)) {
         return result(false, 'Select a folder first.');
       }
       return result(flow.connected && ops.capture !== 'running', 'Wait for the current capture to finish.');

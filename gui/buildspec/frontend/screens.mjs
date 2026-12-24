@@ -763,8 +763,8 @@ export function renderBuild(vm) {
   const provenFolderLine = proof.state === 'proven' && proof.dir
     ? '<p class="field__hint" id="proven-folder">Proven folder: <code>' + esc(proof.dir) + '</code></p>'
     : '';
-  const draftProofNote = proof.state === 'proven' && proof.dir && draftTestFolder !== proof.dir
-    ? '<p class="field__hint" id="test-folder-draft-state">Field is not proven yet.</p>'
+  const draftProofNote = proof.state === 'proven' && proof.dir
+    ? '<p class="field__hint" id="test-folder-draft-state"' + (cleanPosix(draftTestFolder) !== cleanPosix(proof.dir) ? '' : ' hidden') + '>Field is not proven yet.</p>'
     : '';
   const rightDetails =
     '<div class="check"><input type="checkbox" id="f-dacl" disabled /><label for="f-dacl">Also write the DACL</label></div>' +

@@ -251,7 +251,7 @@ class ProxyEl {
   // Attributes, for app.js's Details-open persistence loop (it reads .open
   // and getAttribute/setAttribute on the <details data-keep> nodes).
   get open() { return /\sopen(\s|=|>)/.test(this.tag); }
-  getAttribute(k) { const m = new RegExp('\\s' + k + '="([^"]*)"').exec(this.tag); return m ? m[1] : null; }
+  getAttribute(k) { const m = new RegExp('\\s' + k + '(?:="([^"]*)")?(?=[\\s>])').exec(this.tag); return m ? (m[1] || '') : null; }
   setAttribute(k, v) {
     this.attributeWrites++;
     const cur = this.tag;
