@@ -62,10 +62,12 @@ export function actionState(vm, id, extra = {}) {
       return result(flow.connected && vm.proofState === 'proven' && vm.selectionKind === kind && vm.selectedHasView && !vm.buildBusy && !vm.pendingRead,
         vm.pendingRead ? PERMISSION_READ_WAIT : `Read a ${kind === 'dir' ? 'folder' : 'file'} before marking it.`);
     }
-    case 'use-spec':
+    case 'use-spec': {
+      if (!vm.markedDir || !vm.markedFile) return result(false, 'Needs a folder example and a file example.');
       const expired = vm.proofState === 'expired';
-      return result(flow.connected && vm.markedDir && vm.markedFile && !vm.buildBusy && !vm.captureRefusal && !expired,
+      return result(flow.connected && !vm.buildBusy && !vm.captureRefusal && !expired,
         expired ? 'Safe-read proof expired. Choose the test folder again.' : vm.pendingRead ? PERMISSION_READ_WAIT : vm.captureRefusal || '');
+    }
     case 'continue-scan': {
       if (vm.buildBusy) return result(false, 'Wait for the current build to finish.');
       if (vm.flow.spec && !vm.specFresh) return result(false, 'The examples changed since this spec was accepted. Read them again on the Build spec screen.');
@@ -122,10 +124,12 @@ export function actionState(vm, id, extra = {}) {
       return result(!vm.logsLoading, 'Loading logs…');
     case 'browse-up':
       if (vm.browseAtExportTop) return result(false, 'Already at the top of the export.');
+      if (vm.browseDialogOpen) return result(!vm.browseLoading, 'Wait for the current folder listing.');
       return result(!extra.disabled, 'Wait for the current folder listing.');
     case 'tree-open':
-      return result(vm.treeGoToInsideExport !== false && !extra.disabled, 'Choose a path inside the export.');
+      return result(vm.treeGoToInsideExport !== false, 'Choose a path inside the export.');
     case 'browse-choose':
+      return result(vm.browseCanChoose === undefined ? !extra.disabled : vm.browseCanChoose, 'This object cannot be chosen here.');
     case 'browse-pick':
       return result(!extra.disabled, 'This object cannot be chosen here.');
     case 'tree-select':

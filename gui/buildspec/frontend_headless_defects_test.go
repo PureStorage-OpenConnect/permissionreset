@@ -242,7 +242,7 @@ console.log('CONFIRM COMBINED REASONS OK');
 	runNodeDriver(t, "confirm_reasons_one_block.mjs", driver)
 }
 
-func TestSelectionDefersListingRepaintUntilRelease(t *testing.T) {
+func TestSelectionDefersListingRepaintUntilSelectionChange(t *testing.T) {
 	runScheduledDriver(t, "selection_defers_listing_repaint.mjs", `
 holdApi('listDir');
 `, `
@@ -258,8 +258,8 @@ await replyApi(apiCalls('listDir')[0], { entries: [
 eq('listing completion does not repaint selected text', mainRepaints, paints);
 ok('selected DOM does not yet contain replacement rows', !control('tree-select', { path: '/data/templates' }));
 collapseTextSelection();
-fire(docRoot, { type: 'mouseup' });
-eq('mouse release drains the pending repaint', mainRepaints - paints, 1);
+fire(docRoot, { type: 'selectionchange' });
+eq('selection collapse drains the pending repaint', mainRepaints - paints, 1);
 ok('release renders the completed listing', !!control('tree-select', { path: '/data/templates' }));
 `)
 }
@@ -282,7 +282,7 @@ await replyApi(apiCalls('listDir')[0], { entries: [
 eq(%q + ': async listing leaves selected DOM mounted', mainRepaints, paints);
 collapseTextSelection();
 if (%q === 'selectionchange') fire(docRoot, { type: 'selectionchange' });
-if (%q === 'click') fire(docRoot, { type: 'click' });
+if (%q === 'click') click('tree-open');
 if (%q === 'keydown') fire(docRoot, { type: 'keydown', key: 'Tab' });
 if (%q === 'input') fire({ id: 'test-folder', value: '/data/scratch', dataset: { field: 'test-folder' }, __parent: main }, { type: 'input' });
 if (%q === 'change') fire({ id: 'f-whole', checked: false, dataset: { field: 'f-whole' }, __parent: main }, { type: 'change' });
@@ -293,7 +293,7 @@ ok('release path renders the completed child listing', !!control('tree-select', 
 	}
 }
 
-func TestDialogSelectionDefersListingRepaint(t *testing.T) {
+func TestDialogSelectionDefersListingRepaintUntilSelectionChange(t *testing.T) {
 	runScheduledDriver(t, "dialog_selection_defers_listing.mjs", "", `
 await bootReady();
 await buildToScan();
@@ -304,7 +304,7 @@ const paints = dialogRepaints;
 await replyApi(apiCalls('listDir')[0], { entries: [{ name: 'templates', isDir: true }, { name: 'projects', isDir: true }] });
 eq('dialog listing does not replace dialog text selection', dialogRepaints, paints);
 collapseTextSelection();
-fire(docRoot, { type: 'mouseup' });
+fire(docRoot, { type: 'selectionchange' });
 has('release renders dialog listing', 'data-path="/data/templates"');
 `)
 }

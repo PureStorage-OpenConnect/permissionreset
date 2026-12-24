@@ -142,6 +142,8 @@ class ProxyEl {
     this.offsetTop = 0; this.offsetHeight = 20;
     this.id = tagId(tag); this.dataset = tagDataset(tag); this.__parent = owner;
     this.focusCalls = 0;
+    this.textContentWrites = 0;
+    this.attributeWrites = 0;
     this.revealCalls = [];
     const valueMatch = /\svalue="([^"]*)"/.exec(tag);
     this.value = valueMatch ? valueMatch[1] : '';
@@ -202,13 +204,14 @@ class ProxyEl {
     this.owner._html = this.owner._html.slice(0, this.end) + String(value) + this.owner._html.slice(close);
   }
   set textContent(value) {
+    this.textContentWrites++;
     this.refresh();
     const close = this.owner._html.indexOf('</', this.end);
     if (!this.owner || close < 0) return;
     const text = String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     this.owner._html = this.owner._html.slice(0, this.end) + text + this.owner._html.slice(close);
   }
-  get disabled() { return /\sdisabled(\s|>|$)/.test(this.owner._html.slice(this.start, this.end)); }
+  get disabled() { this.refresh(); return /\sdisabled(\s|>|$)/.test(this.owner._html.slice(this.start, this.end)); }
   set disabled(v) { this.refresh(); this.owner._html = setDisabledOnTag(this.owner._html, this.start, this.end, !!v); }
   focus() {
     if (this.disabled || /\shidden(\s|=|>)/.test(this.tag)) return false;
@@ -250,6 +253,7 @@ class ProxyEl {
   get open() { return /\sopen(\s|=|>)/.test(this.tag); }
   getAttribute(k) { const m = new RegExp('\\s' + k + '="([^"]*)"').exec(this.tag); return m ? m[1] : null; }
   setAttribute(k, v) {
+    this.attributeWrites++;
     const cur = this.tag;
     if (new RegExp('\\s' + k + '=("[^"]*")?').test(cur)) {
       this.owner._html = this.owner._html.slice(0, this.start) + cur.replace(new RegExp('\\s' + k + '=("[^"]*")?'), ' ' + k + '="' + v + '"') + this.owner._html.slice(this.end);
@@ -260,6 +264,7 @@ class ProxyEl {
     this.end = gt + 1;
   }
   removeAttribute(k) {
+    this.attributeWrites++;
     this.owner._html = this.owner._html.slice(0, this.start) + this.tag.replace(new RegExp('\\s' + k + '(=("[^"]*")?)?'), '') + this.owner._html.slice(this.end);
   }
 }
@@ -326,9 +331,10 @@ let fakeTextSelection = { isCollapsed: true, anchorNode: null, focusNode: null }
 globalThis.window = strictNode({ go: null, runtime: null, addEventListener: (type, fn, capture) => docRoot.addEventListener(type, fn, capture), hidden: false,
   getSelection: () => fakeTextSelection,
 });
+globalThis.selectTextOn = (node) => { fakeTextSelection = { isCollapsed: false, anchorNode: node, focusNode: node }; };
 globalThis.selectTextIn = (root) => {
   const node = root.querySelector('[data-action]') || root;
-  fakeTextSelection = { isCollapsed: false, anchorNode: node, focusNode: node };
+  selectTextOn(node);
 };
 globalThis.collapseTextSelection = () => { fakeTextSelection = { isCollapsed: true, anchorNode: null, focusNode: null }; };
 

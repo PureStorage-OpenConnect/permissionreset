@@ -163,6 +163,7 @@ const live = document.getElementById('live');
 let lastRenderKey = null;
 let lastViewKey = null;
 let lastOperationRenderKey = null;
+let actionInProgress = false;
 
 // ---------------------------------------------------------------------
 // small helpers
@@ -556,6 +557,17 @@ function actionView() {
     ? (S.dialog.pathIsDir === false ? parentPath(S.dialog.path || S.dialog.root) : S.dialog.path || S.dialog.root)
     : '';
   const dialogRoot = S.dialog ? S.dialog.root || dialogPath : '';
+  let browseCanChoose;
+  if (S.dialog && !S.dialog.tree) {
+    browseCanChoose = !S.dialog.loading && !S.dialog.error;
+  } else if (S.dialog) {
+    const d = S.dialog;
+    const rn = (d.nodes || {})[d.root];
+    const selNode = (d.nodes || {})[d.path || d.root];
+    const havePick = d.kind === 'file' ? d.pathIsDir === false : d.pathIsDir !== false;
+    const selBusy = !!(selNode && (selNode.loading || selNode.error));
+    browseCanChoose = havePick && !(d.kind === 'file' ? !havePick : selBusy || !rn || rn.loading || !!rn.error);
+  }
   return {
     flow: S.flow,
     ops: {
@@ -594,6 +606,9 @@ function actionView() {
     disconnectPendingReason: S.disconnectPendingReason,
     actionReason: S.actionReason,
     browseAtExportTop: !!(S.dialog && cleanPosix(dialogPath) === cleanPosix(dialogRoot)),
+    browseDialogOpen: !!S.dialog,
+    browseLoading: !!(S.dialog && S.dialog.loading),
+    browseCanChoose,
     treeGoToInsideExport: !S.tree || pathWithinExport(S.tree.root, S.tree.goToPath || S.tree.root),
   };
 }
@@ -687,7 +702,18 @@ function operationRenderKey() {
     const slot = S.ops.slots[name];
     return [name, slot.phase, !!slot.cancelling];
   });
-  return JSON.stringify([slots, S.build.busy, !!S.connecting, S.disconnecting, S.flow.current, !!S.flow.applyRunning]);
+  const proof = S.browse && S.browse.proof ? S.browse.proof : {};
+  const errorsIn = (model) => Object.keys((model && model.nodes) || {}).sort().map((path) => [path, model.nodes[path].error || '']);
+  // Listing failures are status changes, not selection-safe background work.
+  // Successful listing completion remains deferrable: its model-derived action
+  // states still synchronize in place before the full repaint.
+  return JSON.stringify([
+    slots, S.build.busy, !!S.connecting, S.disconnecting, S.flow.current, !!S.flow.applyRunning,
+    S.proofInFlight, proof.state || '', proof.error || '',
+    S.browse && S.browse.panel && S.browse.panel.error || '',
+    errorsIn(S.tree), S.dialog && S.dialog.error || '', errorsIn(S.dialog),
+    S.preview.errorText, S.preview.progress, S.applyOp.errorText, S.applyOp.progress, S.scan.errorText, S.scan.progress,
+  ]);
 }
 
 function clearSelectionDefer() {
@@ -702,7 +728,7 @@ function render(force) {
     return;
   }
   const operationKey = operationRenderKey();
-  if (!force && lastOperationRenderKey === operationKey && selectionHoldsRepaint()) {
+  if (!force && (actionInProgress || lastOperationRenderKey === operationKey) && selectionHoldsRepaint()) {
     S.renderPending = true;
     S.selectionRenderPending = true;
     if (!S.selectionTimer) {
@@ -713,6 +739,7 @@ function render(force) {
     }
     // Deferring markup must never defer authorization or an action's enabled
     // state. Operation transitions themselves bypass this branch entirely.
+    if (document.getElementById('confirm-unmet-reasons')) syncConfirmReasons();
     syncActionControls(main);
     syncActionControls(dialogHost);
     return;
@@ -1227,6 +1254,7 @@ function selectBuildPath(path, kind, fromKeyboard, dirConfirmed) {
   dispatchBrowse({ type: 'selected', path, kind });
   S.tree.path = path;
   S.tree.pathIsDir = kind === 'dir';
+  S.tree.filterAt = kind === 'dir' ? path : parentPath(path);
   const selectedNode = kind === 'dir' ? buildTreeNode(path) : null;
   S.selectedDirConfirmed = kind === 'dir' && (dirConfirmed === true || !!(
     selectedNode && !selectedNode.loading && !selectedNode.error && Array.isArray(selectedNode.entries)
@@ -1930,6 +1958,27 @@ function exemplarEdited() {
   if (S.build.busy) discardPendingBuild();
 }
 
+function setTextIfChanged(node, text) {
+  if (!node) return;
+  const value = String(text || '');
+  if (!('textContent' in node) || node.textContent !== value) node.textContent = value;
+}
+
+function setHtmlIfChanged(node, html) {
+  if (!node) return;
+  if (!('innerHTML' in node) || node.innerHTML !== html) node.innerHTML = html;
+}
+
+function setAttributeIfChanged(node, name, value) {
+  if (!node || typeof node.getAttribute !== 'function') return;
+  const text = String(value);
+  if (node.getAttribute(name) !== text) node.setAttribute(name, text);
+}
+
+function removeAttributeIfPresent(node, name) {
+  if (node && typeof node.getAttribute === 'function' && node.getAttribute(name) !== null) node.removeAttribute(name);
+}
+
 function syncActionControls(root) {
   if (!root) return;
   const buttons = root.querySelectorAll('[data-action]') || [];
@@ -1937,25 +1986,26 @@ function syncActionControls(root) {
     const action = button.dataset.action;
     const step = button.dataset.step;
     const id = actionId(action, { step });
-    const state = actionState(actionView(), id, { step, disabled: !!button.disabled });
+    const wasDisabled = !!button.disabled;
+    const state = actionState(actionView(), id, { step, disabled: wasDisabled });
     const reason = state.reason || '';
-    button.disabled = !state.enabled;
+    if (wasDisabled === state.enabled) button.disabled = !state.enabled;
     const externalReasonId = typeof button.getAttribute === 'function' && button.getAttribute('data-reason-target');
     if (externalReasonId) {
-      if (reason) button.setAttribute('aria-describedby', externalReasonId);
-      else button.removeAttribute('aria-describedby');
+      if (reason) setAttributeIfChanged(button, 'aria-describedby', externalReasonId);
+      else removeAttributeIfPresent(button, 'aria-describedby');
       continue;
     }
     const reasonId = typeof button.getAttribute === 'function' && button.getAttribute('data-action-reason');
     if (reasonId) {
       const note = document.getElementById(reasonId);
       if (note) {
-        note.textContent = reason;
-        if (reason) note.removeAttribute('hidden');
-        else note.setAttribute('hidden', '');
+        setTextIfChanged(note, reason);
+        if (reason) removeAttributeIfPresent(note, 'hidden');
+        else setAttributeIfChanged(note, 'hidden', '');
       }
-      if (reason) button.setAttribute('aria-describedby', reasonId);
-      else button.removeAttribute('aria-describedby');
+      if (reason) setAttributeIfChanged(button, 'aria-describedby', reasonId);
+      else removeAttributeIfPresent(button, 'aria-describedby');
     }
   }
   // Off-screen operation settlement can synchronize controls without a full
@@ -1969,11 +2019,20 @@ function filterTreeRows(root) {
   if (!model) return;
   const needle = String(model.filter || '').toLowerCase();
   const rows = root.querySelectorAll('[data-action="tree-select"]') || [];
+  const visibleRows = [];
   for (const row of rows) {
     const matches = treeRowMatches(model, String(row.dataset.path || ''));
     row.hidden = !matches;
+    if (matches) visibleRows.push(row);
     const container = typeof row.closest === 'function' ? row.closest('li') : null;
     if (container) container.hidden = !matches;
+  }
+  if (root === main) {
+    const current = visibleRows.find((row) => row.getAttribute('tabindex') === '0');
+    const activePath = current ? current.dataset.path : visibleRows.length ? visibleRows[0].dataset.path : '';
+    for (const row of rows) setAttributeIfChanged(row, 'tabindex', row.dataset.path === activePath ? '0' : '-1');
+    const twists = root.querySelectorAll('[data-action="tree-toggle"]') || [];
+    for (const twist of twists) setAttributeIfChanged(twist, 'tabindex', twist.dataset.path === activePath ? '0' : '-1');
   }
   const emptyNotices = root.querySelectorAll('[data-tree-filter-empty]') || [];
   const filterAt = model.filterAt || (model.pathIsDir === false ? parentPath(model.path || model.root) : model.path || model.root);
@@ -2079,10 +2138,7 @@ function pointerReleased() {
   if (S.pointerTimer) clearTimeout(S.pointerTimer);
   S.pointerTimer = null;
   S.pointerDown = false;
-  if (S.selectionRenderPending) {
-    render(true);
-    return;
-  }
+  if (S.selectionRenderPending) return;
   if (S.renderPending && !S.renderFlushPending) {
     S.renderFlushPending = true;
     setTimeout(() => {
@@ -2105,10 +2161,33 @@ document.addEventListener('selectionchange', () => {
 function selectionUserAction() {
   if (S.selectionRenderPending) render(true);
 }
+function selectionKeyboardAction(ev) {
+  const key = ev.key || '';
+  if ((ev.ctrlKey || ev.metaKey) && (key.toLowerCase() === 'c' || key.toLowerCase() === 'a')) return false;
+  if (ev.shiftKey && key.startsWith('Arrow')) return false;
+  const target = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('[data-action]') : null;
+  const action = target && target.dataset ? target.dataset.action : '';
+  return key === 'Escape' ||
+    ((key === 'Enter' || key === ' ') && !!target) ||
+    (key.startsWith('Arrow') && (action === 'tree-select' || action === 'tree-toggle')) ||
+    (key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey);
+}
 // Input/change run after their target handlers, so the forced repaint contains
 // the edit as well as the state that was waiting on the text selection.
 document.addEventListener('input', selectionUserAction, false);
 document.addEventListener('change', selectionUserAction, false);
+document.addEventListener('click', (ev) => {
+  const action = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('[data-action]') : null;
+  actionInProgress = !!action;
+}, true);
+document.addEventListener('keydown', (ev) => {
+  actionInProgress = selectionKeyboardAction(ev);
+}, true);
+document.addEventListener('click', (ev) => {
+  const action = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('[data-action]') : null;
+  actionInProgress = false;
+  if (action) selectionUserAction();
+}, false);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pointerReleased();
 }, true);
@@ -2147,9 +2226,10 @@ main.addEventListener('input', (ev) => {
   if (t.id === 'build-tree-filter') {
     if (S.tree) {
       S.tree.filter = String(t.value || '');
+      const currentDir = S.tree.pathIsDir === false ? parentPath(S.tree.path || S.tree.root) : S.tree.path || S.tree.root;
       S.tree.filterAt = S.browse.selected && S.browse.selected.kind === 'dir'
         ? S.browse.selected.path
-        : parentPath(S.tree.path || S.tree.root);
+        : currentDir;
     }
     filterTreeRows(main);
     return;
@@ -2198,9 +2278,10 @@ function syncConfirmReasons() {
     wholeExportRoot,
     ackWholeExport: !!acks.ackWholeExport,
   });
-  list.innerHTML = state.reasons.map((reason) => '<li class="reasons__item">' + screens.esc(reason) + '</li>').join('');
-  if (state.reasons.length) list.removeAttribute('hidden');
-  else list.setAttribute('hidden', '');
+  const html = state.reasons.map((reason) => '<li class="reasons__item">' + screens.esc(reason) + '</li>').join('');
+  setHtmlIfChanged(list, html);
+  if (state.reasons.length) removeAttributeIfPresent(list, 'hidden');
+  else setAttributeIfChanged(list, 'hidden', '');
 }
 
 main.addEventListener('change', (ev) => {
@@ -2558,6 +2639,7 @@ dialogHost.addEventListener('click', (ev) => {
     if (my.tree) {
       my.path = cleanPosix(next);
       my.pathIsDir = true;
+      my.filterAt = my.path;
       expandChainTo(my, my.path);
       render();
     } else {
@@ -2583,6 +2665,7 @@ dialogHost.addEventListener('click', (ev) => {
     // expands it (that is where the operator is clearly heading).
     my.path = actionPath;
     my.pathIsDir = btn.dataset.isdir === '1';
+    my.filterAt = my.pathIsDir ? my.path : parentPath(my.path);
     // Some pointer engines do not focus a button on click; keep its row key.
     S.focusId = btn.id || ('row-' + encodeURIComponent(actionPath));
     if (my.pathIsDir) {
@@ -2595,6 +2678,7 @@ dialogHost.addEventListener('click', (ev) => {
   if (action === 'tree-crumb' && actionPath) {
     my.path = actionPath;
     my.pathIsDir = true;
+    my.filterAt = my.path;
     expandChainTo(my, actionPath);
     render();
     return;
@@ -2731,6 +2815,12 @@ document.addEventListener('keydown', (ev) => {
     }
   }
 });
+
+document.addEventListener('keydown', (ev) => {
+  const isAction = selectionKeyboardAction(ev);
+  actionInProgress = false;
+  if (isAction) selectionUserAction();
+}, false);
 
 // A live preview id expires at the BACKEND's deadline (review item 9): this
 // slow tick only keeps the confirm screen's disabled state honest between

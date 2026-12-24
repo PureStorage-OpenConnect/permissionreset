@@ -777,11 +777,12 @@ export function renderBuild(vm) {
   const status = marked ? '' : 'Needs a folder example and a file example.';
   const footer =
     '<footer class="build-footer"><div class="actions"><button type="button" class="btn btn--primary" id="use-spec" data-action="use-spec"' +
+    (!marked ? ' data-reason-target="build-missing-examples-reason"' : '') +
     (!marked || busy || (build && build.error) ? ' disabled' : '') + '>Use This Spec</button>' +
     (v.specReady ? ' <button type="button" class="btn btn--sm" id="continue-scan" data-action="continue-scan">Continue to Scan</button>' : '') +
     backBtn('connect') + '</div>' +
     (v.inlineNote ? '<p id="build-footer-note" class="field__hint">' + esc(v.inlineNote) + '</p>' : '') +
-    (status ? '<p>' + esc(status) + '</p>' : '') + '</footer>';
+    (status ? '<p id="build-missing-examples-reason">' + esc(status) + '</p>' : '') + '</footer>';
   return screen(
     '<div class="build-one-screen">' + heading('Build the spec') +
     '<p class="screen__line">Permissions are only read here. The read check creates 1 temporary folder in the test folder and then deletes it.</p>' +
@@ -1265,7 +1266,7 @@ export function renderBrowseDialog(vm) {
     body +
     actionRow([
       primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close', canChoose ? chooseOff : false, canChoose ? ' id="browse-choose"' : ' id="browse-close-primary"'),
-      v.path ? ghost('Up', 'browse-up', (chooseOff || exportTop ? ' disabled' : '') + ' id="browse-up"') : '',
+      v.path ? ghost('Up', 'browse-up', (v.loading || exportTop ? ' disabled' : '') + ' id="browse-up"') : '',
       ghost('Cancel', 'browse-close', ' id="browse-cancel"'),
     ])
   );
