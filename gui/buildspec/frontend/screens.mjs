@@ -937,6 +937,7 @@ export function renderScan(vm) {
   return screen(
     heading('Scan') +
     '<p class="screen__line">Checks existing permissions against the spec without changing them. Creates a temporary test folder.</p>' +
+    (v.errorText ? '<p class="field__msg is-bad">' + esc(v.errorText) + '</p>' : '') +
     staleSpecLine +
     '<div class="field"><label class="field__label" for="f-folder">Folder to repair</label>' +
     '<div class="field__with-btn">' +
@@ -1204,6 +1205,7 @@ export function renderVerify(vm) {
   return screen(
     heading('Verify the repair') +
     '<p class="screen__line">Runs the same scan again, after the apply, to confirm the result.</p>' +
+    (v.errorText ? '<p class="field__msg is-bad">' + esc(v.errorText) + '</p>' : '') +
     targetBlock(v) +
     details(cliBlock(v.cli) + logsBlock(v.logs), 'Details — CLI equivalent, logs') +
     actionRow([primary('Verify', 'start-verify', v.busy), backBtn('apply')])

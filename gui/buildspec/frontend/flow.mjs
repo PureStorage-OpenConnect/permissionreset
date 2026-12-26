@@ -254,6 +254,7 @@ export function reduce(state, event) {
         scan: { report: ev.report === undefined ? null : ev.report, historical: false },
         scanAuthorized: scanAuthorizes(ev.report),
         preview: null,
+        previewReport: null,
         // Store the report without moving an operator who left the run screen.
       });
     }

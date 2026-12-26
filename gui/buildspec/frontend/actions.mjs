@@ -7,6 +7,7 @@ import { testFolderValue } from './browse.mjs';
 
 export const PERMISSION_READ_WAIT = 'Wait for the permission read to finish, then try again';
 export const APPLY_WRITING_WAIT = 'Apply is writing. Wait for it to finish.';
+export const STOP_PENDING_WAIT = 'Wait for Stop to finish.';
 
 function result(enabled, reason = '', render = true) {
   const out = { enabled: !!enabled, reason: enabled ? '' : reason };
@@ -34,6 +35,7 @@ function anyRunning(vm) {
 }
 
 function launchAllowed(vm) {
+  if (vm.stopPending) return result(false, STOP_PENDING_WAIT);
   if (vm.pendingRead) return result(false, PERMISSION_READ_WAIT);
   if (vm.buildBusy) return result(false, 'Wait for the current build to finish.');
   if (vm.flow.spec && !vm.specFresh) return result(false, 'The examples changed since this spec was accepted. Read them again on the Build spec screen.');
@@ -109,6 +111,7 @@ export function actionState(vm, id, extra = {}) {
       return result(!!flow.preview?.previewId && !vm.previewExpired && ops.preview !== 'running',
         vm.previewExpired ? 'This preview expired. Run the preview again.' : 'A usable preview is required.');
     case 'apply-now': {
+      if (vm.stopPending) return result(false, STOP_PENDING_WAIT);
       if (!vm.specFresh) return result(false, 'The examples changed since this spec was accepted.');
       const cs = confirmState({
         previewId: flow.preview?.previewId || '', previewExpired: !!vm.previewExpired,

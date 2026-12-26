@@ -50,7 +50,7 @@ import { validateFolder, cleanPosix, hasPaddedSegment, PADDED_PATH_MESSAGE } fro
 import { scanHeadline, applyHeadline } from './verdicts.mjs';
 import { acksFor, ackKey, confirmState } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
-import { actionId, actionState } from './actions.mjs';
+import { actionId, actionState, STOP_PENDING_WAIT } from './actions.mjs';
 import { cliBlock } from './cli.mjs';
 import { initialBrowse, browseReduce, changedSinceViewed, samePermissions, capturePermissions, pathWithinExport, treeRowMatches, testFolderValue, ARROW_SETTLE_MS } from './browse.mjs';
 import { captureRenderState, restoreRenderState, renderScreenKey, renderViewKey } from './renderkeep.mjs';
@@ -102,6 +102,8 @@ const S = {
   inlineNote: '',
   banner: '',
   closeBlocked: '',
+  closeBlockedPending: null,
+  cancelCalls: 0,
   dialog: null, // Scan's folder Browse dialog: {field, kind, path, entries, ...}
   browse: initialBrowse(),
   tree: null,
@@ -401,6 +403,13 @@ function refusePendingPermissionRead() {
   return true;
 }
 
+function refuseWhileStopPending() {
+  if (S.cancelCalls === 0) return false;
+  S.actionNotice = STOP_PENDING_WAIT;
+  render();
+  return true;
+}
+
 function buildVm() {
   const b = S.browse || initialBrowse();
   const selectedNode = b.selected && S.tree ? S.tree.nodes[b.selected.path] : null;
@@ -487,6 +496,7 @@ function scanVm() {
     specStale: !!S.flow.spec && !acceptedSpecIsFresh(),
     busy: S.build.busy,
     hasResult: !!(S.flow.scan && S.flow.scan.report),
+    errorText: S.scan.errorText,
     applyFinished: !!S.flow.applyFinished,
     // The "Edit folder" view opened from a finished VERIFY must be able to
     // back out: Build is locked after a completed apply, so the honest exit
@@ -550,7 +560,7 @@ function verifyVm() {
       logs: S.logs,
     };
   }
-  return { phase: 'ready', target: t, cli: cliBlock('scan', cliVm()), busy: false, logs: S.logs };
+  return { phase: 'ready', target: t, cli: cliBlock('scan', cliVm()), busy: false, logs: S.logs, errorText: S.scan.errorText };
 }
 
 function actionView() {
@@ -607,6 +617,7 @@ function actionView() {
     wholeExportRoot: !!(target.export && target.folder && cleanPosix(target.folder) === cleanPosix(target.export)),
     scanCancelling: operation('scan').cancelling,
     previewCancelling: operation('preview').cancelling,
+    stopPending: S.cancelCalls > 0,
     saveAvailable: !!((b.staged && b.staged.yaml) || (S.flow.spec && S.flow.spec.specYaml)),
     disconnecting: S.disconnecting,
     disconnectPendingReason: S.disconnectPendingReason,
@@ -996,7 +1007,7 @@ async function doConnect() {
     const res = await api.connect(req);
     if (S.connectAttempt !== attempt) return;
     S.banner = '';
-    S.closeBlocked = '';
+    clearCloseBlocked();
     connectionEstablished(S.ops);
     S.applyDisconnectUnknown = false;
     S.dialog = null;
@@ -1532,6 +1543,7 @@ async function doSaveSpec() {
 }
 
 async function startScanCommon(asVerify) {
+  if (refuseWhileStopPending()) return;
   if (operationRunning('scan')) return;
   if (operationRunning('preview') || operationRunning('apply')) return;
   if (refusePendingPermissionRead()) return;
@@ -1602,29 +1614,43 @@ async function startScanCommon(asVerify) {
   }).catch((e) => {
     if (!launchReply(S.ops, 'scan', token, e).accepted) return;
     reconcileSessionStatus();
-    showError(asVerify ? 'verify' : 'scan', (e && e.message) || String(e));
+    const stage = asVerify ? 'verify' : 'scan';
+    const raw = (e && e.message) || String(e);
+    if (S.flow.current === stage) showError(stage, raw);
+    else S.scan.errorText = raw; // keep an offscreen refusal attached to its run
     render();
   });
   render();
 }
 
+function changeCancelCalls(delta) {
+  S.cancelCalls += delta;
+  syncActionControls(main);
+}
+
 async function cancelOperation(name, token, id) {
+  changeCancelCalls(1);
   try {
     await api.cancelScan(id);
   } catch (e) {
     // A Done racing the cancel owns the verdict. Its settlement also seals the
     // operation token, so the later cancel reply cannot repaint or clear a
     // replacement operation's independent cancelling flag.
+  } finally {
+    changeCancelCalls(-1);
   }
   if (finishCancel(S.ops, name, token)) render();
 }
 
 async function cancelPreflightOperation() {
+  changeCancelCalls(1);
   try {
     await api.cancelLegacyScan();
   } catch (e) {
     // A pre-dispatch refusal (including "no scan is running") does not clear
     // slot.cancelling. The launch reply retries with its concrete id.
+  } finally {
+    changeCancelCalls(-1);
   }
 }
 
@@ -1654,6 +1680,7 @@ function doCancel() {
 }
 
 async function launchPreview() {
+  if (refuseWhileStopPending()) return;
   if (operationRunning('preview') || operationRunning('apply') || operationRunning('scan')) return;
   if (refusePendingPermissionRead()) return;
   if (S.flow.spec && !acceptedSpecIsFresh()) {
@@ -1697,7 +1724,8 @@ async function launchPreview() {
     .catch((e) => {
       if (!launchReply(S.ops, 'preview', token, e).accepted) return;
       reconcileSessionStatus();
-      showError('apply', (e && e.message) || String(e));
+      if (S.flow.current === 'apply') showError('apply', (e && e.message) || String(e));
+      else S.preview.errorText = (e && e.message) || String(e);
       render();
     });
   render();
@@ -1720,6 +1748,7 @@ function handlePreviewExpired() {
 }
 
 function doApplyNow() {
+  if (refuseWhileStopPending()) return;
   if (refusePendingPermissionRead()) return;
   if (S.flow.spec && !acceptedSpecIsFresh()) {
     showError('apply', SPEC_STALE_SENTENCE);
@@ -1753,6 +1782,11 @@ function doApplyNow() {
     .then((res) => {
       const launch = launchReply(S.ops, 'apply', token, res);
       if (!launch.accepted) return;
+      if (S.closeBlockedPending) {
+        const pending = S.closeBlockedPending;
+        S.closeBlockedPending = null;
+        handleCloseBlocked(pending);
+      }
       for (const event of launch.events) {
         if (event && event.report) handleApplyDone(event);
         else handleApplyProgress(event);
@@ -1761,6 +1795,7 @@ function doApplyNow() {
     })
     .catch((e) => {
       if (!launchReply(S.ops, 'apply', token, e).accepted) return;
+      clearCloseBlocked();
       reconcileSessionStatus();
       // Item 10: a REFUSED launch (lock contention, expiry, stale id) ends
       // the run before it began: clear the running flags (flow too — the
@@ -1824,7 +1859,13 @@ function doBack(to) {
   // backend revision check prevents an offscreen finish from minting a new id.
   const dropId = S.flow.current === 'apply' && (S.flow.preview || operationRunning('preview')) && to !== 'apply';
   S.flow = reduce(S.flow, { type: 'back', to });
-  if (dropId) invalidateBackendPreview();
+  if (dropId) {
+    invalidateBackendPreview();
+    // Retire only this launch token: its late reply/Done can no longer restore
+    // an id or deadline, even after the operator re-enters Apply. The scan gate
+    // that authorized a future Preview remains intact.
+    if (operationRunning('preview')) retireOp(S.ops, 'preview', 'Preview left before its id was issued');
+  }
   if (to !== 'apply') S.applySub = 'summary';
   if (to === 'apply') S.applyOp.shownResult = !!S.flow.apply;
   if (to === 'build') initBuildTree();
@@ -1928,7 +1969,7 @@ function handleApplyDone(d) {
   S.applyOp.saveError = (d && d.saveError) || '';
   S.applyOp.shownResult = true;
   S.applyDisconnectUnknown = false;
-  S.closeBlocked = '';
+  clearCloseBlocked();
   S.flow = reduce(S.flow, { type: 'applyDone', report: d ? d.report : null, historical });
   renderAfterRun();
 }
@@ -1986,7 +2027,7 @@ function handleSessionLost(payload) {
   const err = plainError(pl.reason || 'connection closed');
   S.banner = err.sentence + ' Your fields are still filled in; reconnect on the Connect screen.';
   S.err = null;
-  S.closeBlocked = '';
+  clearCloseBlocked();
   retireAll(S.ops, err.sentence);
   S.proofInFlight = false;
   S.proofFlight = null;
@@ -2001,19 +2042,32 @@ function handleSessionLost(payload) {
 }
 onSessionLost(handleSessionLost);
 
-onCloseBlocked((payload) => {
+function clearCloseBlocked() {
+  S.closeBlocked = '';
+  S.closeBlockedPending = null;
+}
+
+function handleCloseBlocked(payload) {
   // A refused close is meaningful only while that writer may still be active.
-  // Tagged events must match its concrete id; legacy untagged events are
-  // accepted only during an active or outcome-unknown Apply.
+  // A tagged event can arrive before StartApply's reply: keep that one payload
+  // until the reply either binds its id or proves the launch belonged elsewhere.
   const slot = operation('apply');
-  if (slot.phase !== 'running' && slot.phase !== 'unknown') return;
+  if (slot.phase !== 'running' && slot.phase !== 'unknown') {
+    S.closeBlockedPending = null;
+    return;
+  }
   const tagged = payload && typeof payload === 'object' && typeof payload.id === 'number';
+  if (tagged && slot.backendId === null) {
+    S.closeBlockedPending = { id: payload.id, reason: payload.reason };
+    return;
+  }
   if (tagged && slot.backendId !== payload.id) return;
   const reason = payload && typeof payload === 'object' ? payload.reason : payload;
   const pl = plainError(reason || 'an apply is running');
   S.closeBlocked = pl.sentence + ' The window stays open until it finishes.';
   render();
-});
+}
+onCloseBlocked(handleCloseBlocked);
 
 function connectSpinnerActive() {
   return S.busyPhase === 'connecting' || !!S.connecting;
