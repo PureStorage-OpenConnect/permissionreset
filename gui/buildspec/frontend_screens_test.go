@@ -63,6 +63,7 @@ eq('esc numbers pass through', esc(7), '7');
 let fs = initialFlow();
 fs = reduce(fs, { type: 'connected', server: 'a.example', export: '/data' });
 fs = reduce(fs, { type: 'specBuilt', specYaml: 'protocol: nfsv4' });
+fs = reduce(fs, { type: 'enter', step: 'scan' });
 const flowMismatch = reduce(fs, { type: 'scanDone', report: { verdict: 'mismatches', complete: true, counts: { mismatched: 3, matched: 4 } } });
 const bar = renderStepBar(flowMismatch);
 contains('step bar is an ol', bar, '<ol');

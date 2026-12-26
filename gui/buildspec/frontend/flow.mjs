@@ -254,9 +254,7 @@ export function reduce(state, event) {
         scan: { report: ev.report === undefined ? null : ev.report, historical: false },
         scanAuthorized: scanAuthorizes(ev.report),
         preview: null,
-        previewReport: null,
-        // A live scan's result screen IS the scan step.
-        current: 'scan',
+        // Store the report without moving an operator who left the run screen.
       });
     }
     case 'previewStarted':
@@ -323,7 +321,6 @@ export function reduce(state, event) {
         // historical verify stays out of the way: viewable, not navigable by
         // force, and never an unlock.
         next.scanAuthorized = scanAuthorizes(ev.report);
-        next.current = 'verify';
       }
       return clamp(next);
     }

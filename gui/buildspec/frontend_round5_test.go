@@ -123,18 +123,18 @@ await previewToSummary();
 click('enter-confirm');
 change('ack-recovery', true);
 change('ack-canary', true);
-const scans = apiCalls('startScan').length;
-const previews = apiCalls('previewApply').length;
+const scans = scheduledBackendCalls.filter((call) => call.name === 'startScan').length;
+const previews = scheduledBackendCalls.filter((call) => call.name === 'previewApply').length;
 const invalidated = scheduledBackendCalls.filter((call) => call.name === 'invalidatePreview').length;
 click('enter-scan');
 await drain();
 assertScreen('step navigation returns to the existing Scan result', 'Some objects differ');
-eq('step navigation does not start another Scan', apiCalls('startScan').length, scans);
+eq('step navigation does not start another Scan', scheduledBackendCalls.filter((call) => call.name === 'startScan').length, scans);
 eq('leaving Confirm invalidates its preview once', scheduledBackendCalls.filter((call) => call.name === 'invalidatePreview').length, invalidated + 1);
 click('enter-apply');
 await drain();
 assertScreen('re-entering Apply shows Preview without launching it', 'Preview the apply');
-eq('re-entering Apply does not revive or rerun Preview', apiCalls('previewApply').length, previews);
+eq('re-entering Apply does not revive or rerun Preview', scheduledBackendCalls.filter((call) => call.name === 'previewApply').length, previews);
 lacks('old preview id cannot return on navigation', 'Continue to confirm');
 `)
 }
@@ -152,7 +152,7 @@ holdApi('startApply');
 click('apply-now');
 await replyApi(apiCalls('startApply')[0], { id: 93 });
 const scanStep = control('enter-scan');
-ok('enterable Scan becomes disabled during Apply', scanStep && scanStep.disabled);
+ok('denied Scan is not a button during Apply', !scanStep);
 has('Apply navigation lock uses the existing reason', 'Apply is writing. Wait for it to finish.');
 directAction('enter-scan', { step: 'scan' });
 assertScreen('direct click cannot leave running Apply', 'Applying to /data/projects');
@@ -164,12 +164,15 @@ func TestRound5CancelPassesItsOperationID(t *testing.T) {
 await bootReady();
 await buildToScan();
 holdApi('startScan');
+holdApi('cancelLegacyScan');
 holdApi('cancelScan');
 click('start-scan');
 click('cancel-scan');
-eq('pending launch has no id to cancel yet', apiCalls('cancelScan').length, 0);
+eq('pending preflight uses the legacy cancellation path', apiCalls('cancelLegacyScan').length, 1);
+eq('id-scoped cancel waits until an id exists', apiCalls('cancelScan').length, 0);
+await rejectApi(apiCalls('cancelLegacyScan')[0], 'no scan is running');
 await replyApi(apiCalls('startScan')[0], { id: 91 });
-eq('launch reply issues the pending id-scoped cancel', apiCalls('cancelScan').length, 1);
+eq('legacy refusal leaves cancellation pending for the launch id', apiCalls('cancelScan').length, 1);
 eq('cancel sends the launching Scan id', apiCalls('cancelScan')[0].args, [91]);
 await replyApi(apiCalls('cancelScan')[0], {});
 `)
@@ -178,21 +181,25 @@ await replyApi(apiCalls('cancelScan')[0], {});
 func TestRound5SessionStatusOnFocusAndVisibility(t *testing.T) {
 	for _, eventName := range []string{"focus", "visibilitychange"} {
 		t.Run(eventName, func(t *testing.T) {
+			trigger := `fire(docRoot, { type: 'visibilitychange' });`
+			if eventName == "focus" {
+				trigger = `window.handlers = {}; window.cap = {}; window.__parent = docRoot; fire(window, { type: 'focus' });`
+			}
 			body := fmt.Sprintf(`
 await bootReady();
 await connectFlow();
 holdApi('sessionStatus');
 const before = main._html;
-fire(docRoot, { type: %q });
+%s
 eq('return event checks session status once', apiCalls('sessionStatus').length, 1);
 await replyApi(apiCalls('sessionStatus')[0], { connected: true, gen: m.api.mockConnectGen() });
 eq('live session leaves screen untouched', main._html, before);
-fire(docRoot, { type: %q });
+%s
 eq('next return checks again', apiCalls('sessionStatus').length, 2);
 await replyApi(apiCalls('sessionStatus')[1], { connected: false, gen: m.api.mockConnectGen() + 1 });
 assertScreen('dead session follows session:lost path to Connect', 'Connect to your FlashBlade');
 has('dead session is visibly disconnected', 'The session is no longer connected. Your fields are still filled in; reconnect on the Connect screen.');
-`, eventName, eventName)
+`, trigger, trigger)
 			round5ScheduledDriver(t, "round5_session_"+eventName+".mjs", body)
 		})
 	}
@@ -215,13 +222,33 @@ assertScreen('missed session:lost cannot leave dead session connected', 'Connect
 func TestRound5CloseBlockedAcceptsObjectAndLegacyString(t *testing.T) {
 	round5ScheduledDriver(t, "round5_close_payload.mjs", `
 await bootReady();
+await buildToScan();
+await scanToMismatch();
+await previewToSummary();
+click('enter-confirm');
+change('ack-recovery', true);
+change('ack-canary', true);
+holdApi('startApply');
+click('apply-now');
+await replyApi(apiCalls('startApply')[0], { id: 71 });
+queueWails('app:close-blocked', { id: 70, reason: 'an apply is running; the window stays open until it finishes' });
+await flushWails();
+lacks('close notice for another Apply id is ignored', 'An apply is running and cannot be stopped in this version.');
 queueWails('app:close-blocked', { id: 71, reason: 'an apply is running; the window stays open until it finishes' });
 await flushWails();
-has('object close reason uses the normal plain sentence', 'An apply is running and cannot be stopped in this version. The window stays open until it finishes.');
+has('matching object close reason uses the normal plain sentence', 'An apply is running and cannot be stopped in this version. The window stays open until it finishes.');
 lacks('object payload never renders as object text', '[object Object]');
 queueWails('app:close-blocked', 'an apply is running; the window stays open until it finishes');
 await flushWails();
-has('legacy string close reason remains accepted', 'An apply is running and cannot be stopped in this version. The window stays open until it finishes.');
+has('legacy string close reason is accepted while Apply runs', 'An apply is running and cannot be stopped in this version. The window stays open until it finishes.');
+queueWails('apply:done', applyDone(71));
+await flushWails();
+assertScreen('Apply result owns the screen before late close events', 'Objects updated');
+queueWails('app:close-blocked', { id: 71, reason: 'an apply is running; the window stays open until it finishes' });
+queueWails('app:close-blocked', 'an apply is running; the window stays open until it finishes');
+await flushWails();
+lacks('late object close event cannot restore a permanent banner', 'An apply is running and cannot be stopped in this version.');
+lacks('late legacy close event is ignored too', 'The window stays open until it finishes.');
 `)
 }
 

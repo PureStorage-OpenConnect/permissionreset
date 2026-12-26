@@ -114,6 +114,7 @@ function realApi() {
     chooseSpec: () => App.ChooseSpec(),
     startScan: (req) => App.StartScan(req), // ScanRequest{specYaml,root,excludes,wholeExport}
     cancelScan: (id) => App.CancelScanByID(id),
+    cancelLegacyScan: () => App.CancelScan(),
     lastScan: () => App.LastScan(),
     previewApply: (req) => App.PreviewApply(req), // PreviewRequest{wholeExport} -> {id}
     // invalidatePreview drops the outstanding one-time preview id ("back from
@@ -161,6 +162,7 @@ function unavailableApi() {
     chooseSpec: fail,
     startScan: fail,
     cancelScan: fail,
+    cancelLegacyScan: fail,
     lastScan: fail,
     previewApply: fail,
     invalidatePreview: fail,
@@ -614,6 +616,23 @@ function mockApi() {
     return (MOCK_TREE[parent] || []).find((entry) => entry.name === name);
   }
 
+  function mockCancelActive() {
+    if (mockApplyOp) return Promise.reject(new Error('Stop is not available while applying in this version'));
+    if (mockPreviewOp) {
+      const op = mockPreviewOp;
+      mockPreviewOp = null; // the pending done ticks see the gone op and stop
+      fireApplyPreviewDone({
+        id: op.id,
+        report: { mode: 'preview', verdict: '', complete: false, counts: {} },
+        error: 'the preview was cancelled before its apply id was issued',
+      });
+      return Promise.resolve();
+    }
+    if (!mockScan || !mockScan.running) return Promise.reject(new Error('no scan is running'));
+    mockFinish('cancelled');
+    return Promise.resolve();
+  }
+
   return {
     capabilities: () =>
       delay(80).then(() => ({
@@ -813,20 +832,11 @@ function mockApi() {
         : mockScan && mockScan.running ? mockScan.id
         : null;
       if (id !== activeID) return Promise.reject(new Error('that operation already finished'));
-      if (mockApplyOp) return Promise.reject(new Error('Stop is not available while applying in this version'));
-      if (mockPreviewOp) {
-        const op = mockPreviewOp;
-        mockPreviewOp = null; // the pending done ticks see the gone op and stop
-        fireApplyPreviewDone({
-          id: op.id,
-          report: { mode: 'preview', verdict: '', complete: false, counts: {} },
-          error: 'the preview was cancelled before its apply id was issued',
-        });
-        return Promise.resolve();
-      }
-      mockFinish('cancelled');
-      return Promise.resolve();
+      return mockCancelActive();
     },
+    // While StartScan/PreviewApply is still outstanding, the UI has only one
+    // possible launch for legacy preflight cancellation to target.
+    cancelLegacyScan: () => mockCancelActive(),
     // A deliberately slow restart fetch: the app loads the persisted report
     // while the startup panel is already live, and a scan started or finished
     // during those 900 ms must win (app.js drops this response by generation)

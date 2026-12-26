@@ -121,7 +121,7 @@ func TestBeginCloseRefusesNewOperations(t *testing.T) {
 	fake := &repairFake{}
 	fake.install(t)
 
-	if a.beginClose() {
+	if blocked, _ := a.beginClose(); blocked {
 		t.Fatal("beginClose blocked the close with an idle slot")
 	}
 	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); !errors.Is(err, errAppClosing) {
@@ -152,7 +152,7 @@ func TestBeginCloseRefusedByApplyDoesNotStick(t *testing.T) {
 	rt := &fakeRuntime{}
 	a, finish := startParkedApply(t, rt)
 
-	if !a.beginClose() {
+	if blocked, _ := a.beginClose(); !blocked {
 		t.Fatal("the window must refuse to close while an apply is writing")
 	}
 	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); err == nil {
@@ -173,7 +173,7 @@ func TestBeginCloseRefusedByApplyDoesNotStick(t *testing.T) {
 
 	// The next close attempt -- with the slot idle -- is the accepted one,
 	// and only now do new operations refuse with errAppClosing.
-	if a.beginClose() {
+	if blocked, _ := a.beginClose(); blocked {
 		t.Fatal("after the writer finished, the close must be accepted")
 	}
 	if _, err := a.StartScan(ScanRequest{SpecYAML: scanSpecYAML, Root: "/root"}); !errors.Is(err, errAppClosing) {

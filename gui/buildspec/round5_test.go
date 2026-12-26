@@ -208,7 +208,7 @@ func TestSessionStatusConcurrentIdleDetach(t *testing.T) {
 	}
 }
 
-func TestCloseBlockedInfoDuringApplyFinish(t *testing.T) {
+func TestBeginCloseDuringApplyFinish(t *testing.T) {
 	rt := &fakeRuntime{}
 	a, finish := startParkedApply(t, rt)
 	a.scanMu.Lock()
@@ -224,8 +224,8 @@ func TestCloseBlockedInfoDuringApplyFinish(t *testing.T) {
 		go func() {
 			defer callersDone.Done()
 			<-start
-			blocked := a.beginClose()
-			id, ok := a.closeBlockedInfo()
+			blocked, id := a.beginClose()
+			ok := blocked
 			blockedNum := uint64(0)
 			if blocked {
 				blockedNum = 1

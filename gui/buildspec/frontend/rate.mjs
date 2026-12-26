@@ -8,10 +8,16 @@ function validCount(value) {
 
 // groupedFixed is the one number formatter used by every count, rate and
 // elapsed value. Hand-written comma grouping keeps output stable regardless of
-// the machine locale; toFixed supplies the requested maximum precision.
+// the machine locale; toFixed supplies small-value precision and BigInt keeps
+// large finite integers out of exponent notation.
 function groupedFixed(value, decimals) {
   const number = typeof value === 'number' && Number.isFinite(value) ? value : 0;
-  const fixed = Math.abs(number).toFixed(decimals);
+  const absolute = Math.abs(number);
+  if (absolute >= 1e21) {
+    const whole = BigInt(Math.trunc(absolute)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (number < 0 ? '-' : '') + whole;
+  }
+  const fixed = absolute.toFixed(decimals);
   const parts = fixed.split('.');
   const whole = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const fraction = (parts[1] || '').replace(/0+$/, '');

@@ -41,8 +41,8 @@ func main() {
 		// scan/preview/apply can claim the slot between an accepted close and
 		// the process exit.
 		OnBeforeClose: func(ctx context.Context) (prevent bool) {
-			if app.beginClose() {
-				id, _ := app.closeBlockedInfo()
+			blocked, id := app.beginClose()
+			if blocked {
 				app.emit("app:close-blocked", CloseBlockedEvent{ID: id, Reason: "an apply is running; the window stays open until it finishes"})
 				return true
 			}

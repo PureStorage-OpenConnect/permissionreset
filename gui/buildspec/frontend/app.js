@@ -790,7 +790,7 @@ function paint() {
   if (S.actionNotice) notices.push({ text: S.actionNotice, kind: 'info' });
 
   main.className = S.flow.current === 'build' ? 'shell__main shell__main--build' : 'shell__main';
-  main.innerHTML = screens.withActions(actionView(), screens.renderStepBar(S.flow, { connecting: S.busyPhase === 'connecting' }) + disconnectHtml() + screens.renderNotice({ items: notices }) + scr.html);
+  main.innerHTML = screens.withActions(actionView(), screens.renderStepBar(S.flow, { connecting: S.busyPhase === 'connecting' }, actionView()) + disconnectHtml() + screens.renderNotice({ items: notices }) + scr.html);
   S.announce = scr.announce;
   if (live) live.textContent = S.inlineNote || scr.announce;
 
@@ -1619,9 +1619,25 @@ async function cancelOperation(name, token, id) {
   if (finishCancel(S.ops, name, token)) render();
 }
 
+async function cancelPreflightOperation() {
+  try {
+    await api.cancelLegacyScan();
+  } catch (e) {
+    // A pre-dispatch refusal (including "no scan is running") does not clear
+    // slot.cancelling. The launch reply retries with its concrete id.
+  }
+}
+
 function retryPendingCancel(name, token) {
   const slot = operation(name);
-  if (slot.token !== token || slot.phase !== 'running' || !slot.cancelling || slot.backendId === null || slot.backendId === undefined) return;
+  if (slot.token !== token || slot.phase !== 'running' || !slot.cancelling) return;
+  if (slot.backendId === null || slot.backendId === undefined) {
+    // Exactly one Scan/Preview launch can be outstanding, so only that launch's
+    // StatDir preflight is a possible legacy-cancel target. A known id never
+    // uses this unscoped path.
+    cancelPreflightOperation();
+    return;
+  }
   cancelOperation(name, token, slot.backendId);
 }
 
@@ -1631,9 +1647,9 @@ function doCancel() {
   const token = operation(name).token;
   if (!beginCancel(S.ops, name, token)) return;
   render();
-  // A launch whose reply has not arrived has no id yet. Keep the user's cancel
-  // request under this exact operation token; its launch reply issues the call
-  // once the backend id exists, never through the old unscoped binding.
+  // A launch whose reply has not arrived has no id yet: legacy cancellation
+  // reaches its StatDir preflight. Its launch reply falls back to the concrete
+  // id when the unscoped call reports that nothing was running yet.
   retryPendingCancel(name, token);
 }
 
@@ -1799,11 +1815,14 @@ function doBack(to) {
   }
   S.scanEdit = false;
   S.inlineNote = '';
+  S.err = null;
   // Back mid-read discards the pending read (stale-capture review): the
   // operator has left the screen that result belongs to, so its reply must
   // not land a result "Use this spec" could take on the way back.
   if (S.build.busy) discardPendingBuild();
-  const dropId = S.flow.current === 'apply' && S.flow.preview && to !== 'apply';
+  // Leaving either Confirm or an in-flight Preview retires authorization. The
+  // backend revision check prevents an offscreen finish from minting a new id.
+  const dropId = S.flow.current === 'apply' && (S.flow.preview || operationRunning('preview')) && to !== 'apply';
   S.flow = reduce(S.flow, { type: 'back', to });
   if (dropId) invalidateBackendPreview();
   if (to !== 'apply') S.applySub = 'summary';
@@ -1916,13 +1935,21 @@ function handleApplyDone(d) {
 onApplyDone(handleApplyDone);
 
 let sessionStatusInFlight = false;
+let sessionStatusQueued = false;
 
 // reconcileSessionStatus covers a missed session:lost event: window focus and
 // session-dependent failures ask the backend directly. A reply is scoped to
 // the generation that launched it, and the disconnected case reuses the exact
 // event handler so proof, operations and Apply-outcome handling cannot diverge.
 async function reconcileSessionStatus() {
-  if (sessionStatusInFlight || !S.flow.connected || S.connecting || !S.connectRes) return;
+  if (!S.flow.connected || S.connecting || !S.connectRes) return;
+  if (sessionStatusInFlight) {
+    // A result already in flight may predate this new failure. Collapse any
+    // number of triggers into one fresh probe for the generation current when
+    // that result settles.
+    sessionStatusQueued = true;
+    return;
+  }
   const generation = S.sessionGen;
   sessionStatusInFlight = true;
   try {
@@ -1936,6 +1963,10 @@ async function reconcileSessionStatus() {
     // remains the primary signal, and this probe must never invent a session.
   } finally {
     sessionStatusInFlight = false;
+    if (sessionStatusQueued) {
+      sessionStatusQueued = false;
+      reconcileSessionStatus();
+    }
   }
 }
 
@@ -1971,9 +2002,13 @@ function handleSessionLost(payload) {
 onSessionLost(handleSessionLost);
 
 onCloseBlocked((payload) => {
-  // New backends send {id, reason}; older ones send only the reason string.
-  // The id is optional metadata, not permission to clear or alter the write's
-  // owner, so both shapes use this one close-notice path.
+  // A refused close is meaningful only while that writer may still be active.
+  // Tagged events must match its concrete id; legacy untagged events are
+  // accepted only during an active or outcome-unknown Apply.
+  const slot = operation('apply');
+  if (slot.phase !== 'running' && slot.phase !== 'unknown') return;
+  const tagged = payload && typeof payload === 'object' && typeof payload.id === 'number';
+  if (tagged && slot.backendId !== payload.id) return;
   const reason = payload && typeof payload === 'object' ? payload.reason : payload;
   const pl = plainError(reason || 'an apply is running');
   S.closeBlocked = pl.sentence + ' The window stays open until it finishes.';
@@ -2281,7 +2316,9 @@ document.addEventListener('visibilitychange', () => {
   else reconcileSessionStatus();
 }, true);
 if (typeof window.addEventListener === 'function') {
-  window.addEventListener('focus', reconcileSessionStatus, true);
+  window.addEventListener('focus', (ev) => {
+    if (ev.target === window) reconcileSessionStatus();
+  }, true);
   window.addEventListener('blur', (ev) => {
     if (ev.target === window || ev.target === ev.currentTarget) pointerReleased();
   }, true);

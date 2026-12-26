@@ -109,7 +109,9 @@ eq('scan available after spec', canEnter(s, 'scan'), true);
 eq('spec digest kept', s.spec.specDigest, 'abc');
 eq('apply still locked after spec', canEnter(s, 'apply'), false);
 
-// Only a complete mismatches verdict unlocks Apply.
+// Only a complete mismatches verdict unlocks Apply. The live run is on Scan;
+// a separate Round 5 review case covers completion after leaving that screen.
+s = reduce(s, { type: 'enter', step: 'scan' });
 let sm = reduce(s, { type: 'scanDone', report: mismatch });
 eq('scan result is the current screen', stepStatus(sm).scan.status, 'current');
 eq('mismatches unlock apply', canPreview(sm), true);

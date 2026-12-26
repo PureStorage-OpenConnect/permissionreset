@@ -379,17 +379,27 @@ export function renderNotice(vm) {
   return items.filter((i) => i && i.text).map((i) => notice(i.text, i.kind, i.inlineNote)).join('');
 }
 
-export function renderStepBar(flowState, busy) {
+export function renderStepBar(flowState, busy, controls) {
   const status = stepStatus(flowState);
   const connectBusy = !!(busy && busy.connecting);
   const items = STEPS.map(function (step, i) {
-    const st = status[step.key] ? status[step.key].status : 'locked';
+    let st = status[step.key] ? status[step.key].status : 'locked';
+    let lockReason = st === 'locked' ? stepLockReason(flowState, step.key) : '';
+    if (controls && (st === 'available' || st === 'done')) {
+      // Markup follows the same selector as click handling. A destination the
+      // selector denies (for example every other step during Apply) is text,
+      // never a disabled button that still looks like a navigation target.
+      const action = actionState(controls, 'enter-' + step.key, { step: step.key });
+      if (!action.enabled) {
+        st = 'locked';
+        lockReason = action.reason || stepLockReason(flowState, step.key);
+      }
+    }
     const aria = st === 'current' ? ' aria-current="step"' : '';
     const spinner = step.key === 'connect' && connectBusy
       ? ' <svg class="icon steps__spinner" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg><span class="visually-hidden">Connecting</span>'
       : '';
     const mark = st === 'done' ? ' ' + icon('i-check') : '';
-    const lockReason = st === 'locked' ? stepLockReason(flowState, step.key) : '';
     const lockedWord = lockReason
       ? '<span class="steps__locked">locked</span><span class="visually-hidden">' + esc(lockReason) + '</span>'
       : '';

@@ -836,35 +836,25 @@ func (a *App) InvalidatePreview() {
 }
 
 // CloseBlockedEvent tells the frontend which running Apply kept its window
-// open. ID is zero only when the Apply finished between beginClose's refusal
-// and the payload read; the frontend also accepts older plain-string events.
+// open. ID comes from the same atomic decision that refused the close; older
+// plain-string events remain accepted while that Apply is active.
 type CloseBlockedEvent struct {
 	ID     uint64 `json:"id"`
 	Reason string `json:"reason"`
 }
 
-// closeBlockedInfo returns the id of the Apply that owns the slot at this
-// instant. Reading id and kind under one scanMu hold prevents a completed run
-// from leaving a stale id attached to the next close decision.
-func (a *App) closeBlockedInfo() (uint64, bool) {
-	a.scanMu.Lock()
-	defer a.scanMu.Unlock()
-	if a.scanPhase != scanIdle && a.scanOp == opApply {
-		return a.scanSeq, true
-	}
-	return 0, false
-}
-
 // closeBlocked reports whether an apply owns the slot, in which case the window
 // must not close (the write is not interruptible in this version). Reads, scans
-// and previews never block the close. Used by main.go's OnBeforeClose.
+// and previews never block the close.
 func (a *App) closeBlocked() bool {
-	_, blocked := a.closeBlockedInfo()
-	return blocked
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	return a.scanPhase != scanIdle && a.scanOp == opApply
 }
 
 // beginClose is the OnBeforeClose decision: mark the app closing and report
-// whether the close must be prevented, in ONE scanMu critical section. The mark
+// whether the close must be prevented plus the running Apply id, in ONE scanMu
+// critical section. The mark
 // makes every later scan/preview/apply claim refuse, which closes the window
 // where OnBeforeClose passed on an idle slot while a StartApply was still
 // between its checks and its claim: that claim now refuses instead of
@@ -874,12 +864,12 @@ func (a *App) closeBlocked() bool {
 // close attempt -- after the writer finishes -- is the one that marks and is
 // accepted. Setting the mark on a refused close used to strand the live app
 // behind errAppClosing for the rest of its life.
-func (a *App) beginClose() bool {
+func (a *App) beginClose() (bool, uint64) {
 	a.scanMu.Lock()
 	defer a.scanMu.Unlock()
 	if a.scanPhase != scanIdle && a.scanOp == opApply {
-		return true
+		return true, a.scanSeq
 	}
 	a.closing = true
-	return false
+	return false, 0
 }
