@@ -2002,12 +2002,14 @@ function handleStartCancellation(stage, payload) {
   const operationName = stage === 'preview' ? 'preview' : 'scan';
   settleOp(S.ops, operationName, operation(operationName).token, 'canceled', payload);
   const report = {
-    verdict: 'cancelled', complete: false, preflightCancelled: true,
+    verdict: 'cancelled', complete: false,
+    preflightCancelled: stage !== 'preview', previewStopped: stage === 'preview',
     counts: { enumerated: 0 }, warnings: [], problems: [],
   };
   const returnToScan = stage === 'preview' && S.flow.current === 'apply';
+  const originCurrent = stage === 'preview' ? S.flow.current === 'apply' : S.flow.current === stage;
   S.scan.progress = null;
-  S.err = null;
+  if (originCurrent) S.err = null;
   S.finished = false;
   if (stage === 'preview') {
     S.preview.progress = null;
@@ -2023,6 +2025,10 @@ function handleStartCancellation(stage, payload) {
   S.flow = reduce(S.flow, { type: stage === 'verify' ? 'verifyDone' : 'scanDone', report });
   if (returnToScan) S.flow = { ...S.flow, current: 'scan' };
   renderAfterRun();
+  // The backend may have coalesced a real StatDir failure with the caller's
+  // cancellation. Status, not that potentially false error result, decides
+  // whether the already-gone session must still disconnect the UI.
+  reconcileSessionStatus();
 }
 
 function handleScanDone(d) {
@@ -2054,14 +2060,22 @@ onScanDone(handleScanDone);
 
 function handlePreviewDone(d) {
   if (opEvent(S.ops, 'preview', d) !== 'accept') return;
+  const slot = operation('preview');
+  const retired = S.preview.retiredToken === slot.token;
+  const stale = slot.inputRev !== S.inputRev;
   if (isStartCancellation(d && d.error)) {
+    if (retired || stale) {
+      // A token the operator already left, or an input tree that has moved,
+      // gets only its operation settlement: no stop result may overwrite the
+      // newly chosen step or the superseding spec's state.
+      settleOp(S.ops, 'preview', slot.token, 'canceled', d);
+      render();
+      return;
+    }
     handleStartCancellation('preview', d);
     return;
   }
-  const slot = operation('preview');
-  const retired = S.preview.retiredToken === slot.token;
   S.preview.retiredToken = 0;
-  const stale = slot.inputRev !== S.inputRev;
   if (stale) {
     settleOp(S.ops, 'preview', slot.token, 'canceled', d);
     S.preview.errorText = 'The scope changed while the preview was running; it authorized nothing.';

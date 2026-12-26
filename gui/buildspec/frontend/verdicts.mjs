@@ -21,7 +21,7 @@
 // what an interrupted clean-looking run leaves behind).
 
 import { reportBannerLines } from './reportlines.mjs';
-import { START_CANCEL_HEADLINE, START_CANCEL_LINE } from './errors.mjs';
+import { START_CANCEL_HEADLINE, START_CANCEL_LINE, PREVIEW_STOP_HEADLINE, PREVIEW_STOP_LINE } from './errors.mjs';
 import { formatCount } from './rate.mjs';
 
 function countsOf(report) {
@@ -109,13 +109,14 @@ export function scanHeadline(report) {
       };
     }
     case 'cancelled': {
-      const beforeStart = !!(report && report.preflightCancelled);
+      const previewStop = !!(report && report.previewStopped);
+      const beforeStart = !previewStop && !!(report && report.preflightCancelled);
       return {
         key: 'cancelled',
-        headline: beforeStart ? START_CANCEL_HEADLINE : 'Scan stopped.',
-        line: beforeStart ? START_CANCEL_LINE : 'The scan was stopped before it finished.',
+        headline: previewStop ? PREVIEW_STOP_HEADLINE : beforeStart ? START_CANCEL_HEADLINE : 'Scan stopped.',
+        line: previewStop ? PREVIEW_STOP_LINE : beforeStart ? START_CANCEL_LINE : 'The scan was stopped before it finished.',
         tone: 'neutral',
-        counts: beforeStart ? [] : [{ label: 'Found so far', value: c.enumerated }],
+        counts: beforeStart || previewStop ? [] : [{ label: 'Found so far', value: c.enumerated }],
         primaryAction: { label: 'Scan again', step: 'scan' },
         secondaryAction: null,
       };

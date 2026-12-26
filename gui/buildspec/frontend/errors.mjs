@@ -19,12 +19,17 @@
 // server-side grant, not a client permission.
 export const START_CANCEL_HEADLINE = 'Stopped before it started.';
 export const START_CANCEL_LINE = 'Nothing was changed.';
+export const PREVIEW_STOP_HEADLINE = 'Preview stopped.';
+export const PREVIEW_STOP_LINE = 'Nothing was changed. Scan again to preview.';
+
+const SCAN_START_CANCEL = 'scan start was cancelled before the scan started';
+const PREVIEW_START_CANCEL = 'the preview was cancelled before its apply id was issued';
 
 const START_CANCEL_RESULTS = new Set([
   // scan.go errScanStartCancelled (Scan and Verify preflight).
-  'scan start was cancelled before the scan started',
+  SCAN_START_CANCEL,
   // apply.go runPreview's cancelled-before-id result.
-  'the preview was cancelled before its apply id was issued',
+  PREVIEW_START_CANCEL,
 ]);
 
 export function isStartCancellation(rawText) {
@@ -339,6 +344,7 @@ export function plainError(rawText, context) {
   if (!raw) return base;
   // Only the two full start-cancellation results get this wording. Any suffix
   // (for example a later permission failure) remains an ordinary error.
+  if (raw === PREVIEW_START_CANCEL) return { sentence: PREVIEW_STOP_HEADLINE, action: PREVIEW_STOP_LINE, details: raw };
   if (isStartCancellation(raw)) return { sentence: START_CANCEL_HEADLINE, action: START_CANCEL_LINE, details: raw };
   for (const rule of RULES) {
     if (!rule.test.test(raw)) continue;

@@ -9,17 +9,16 @@ func TestStartCancellationErrorTextsMatchOnlyExactResults(t *testing.T) {
 	url := frontendModuleURL(t, "errors.mjs")
 	driver := fmt.Sprintf(`
 import { plainError, isStartCancellation } from %q;
-const exact = [
-  'scan start was cancelled before the scan started',
-  'the preview was cancelled before its apply id was issued',
-];
-for (const raw of exact) {
-  const error = plainError(raw);
+const scanRaw = 'scan start was cancelled before the scan started';
+const previewRaw = 'the preview was cancelled before its apply id was issued';
+for (const raw of [scanRaw, previewRaw]) {
   if (!isStartCancellation(raw)) throw new Error('exact start cancellation was not recognized: ' + raw);
-  if (error.sentence !== 'Stopped before it started.') throw new Error('wrong start-stop sentence: ' + error.sentence);
-  if (error.action !== 'Nothing was changed.') throw new Error('wrong start-stop line: ' + error.action);
-  if (error.details !== raw) throw new Error('raw text was lost');
+  if (plainError(raw).details !== raw) throw new Error('raw text was lost');
 }
+if (plainError(scanRaw).sentence !== 'Stopped before it started.') throw new Error('wrong Scan stop sentence');
+if (plainError(scanRaw).action !== 'Nothing was changed.') throw new Error('wrong Scan stop line');
+if (plainError(previewRaw).sentence !== 'Preview stopped.') throw new Error('wrong Preview stop sentence');
+if (plainError(previewRaw).action !== 'Nothing was changed. Scan again to preview.') throw new Error('wrong Preview stop line');
 const errors = [
   'scan start was cancelled before the scan started: permission denied',
   'the preview was cancelled before its apply id was issued: disk timeout',
@@ -69,11 +68,15 @@ queueWails('apply:preview-done', {
 await flushWails();
 await replyApi(apiCalls('previewApply')[0], { id: 55 });
 await flushWails();
-assertScreen('Preview start cancellation reuses Scan stop result', 'Stopped before it started');
-has('Preview stop states that nothing changed', 'Nothing was changed.');
+assertScreen('Preview stop uses Preview wording, not a pre-start claim', 'Preview stopped');
+has('Preview stop requires a fresh Scan before another Preview', 'Nothing was changed. Scan again to preview.');
 lacks('Preview start cancellation has no error screen', 'Something went wrong');
 const again = control('to-step', { step: 'scan' });
 ok('Scan again remains available after Preview stop', again && !again.disabled);
+const previews = apiCalls('previewApply').length;
+directAction('to-step', { step: 'apply' });
+has('normal selector locks Apply until a fresh mismatched Scan', 'A fresh complete Scan with differences is required.');
+eq('stopped Preview cannot mint another id without a fresh Scan', apiCalls('previewApply').length, previews);
 `)
 }
 
