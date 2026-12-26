@@ -164,13 +164,13 @@ func TestRound5CancelPassesItsOperationID(t *testing.T) {
 await bootReady();
 await buildToScan();
 holdApi('startScan');
-holdApi('cancelLegacyScan');
+holdApi('cancelScanForGeneration');
 holdApi('cancelScan');
 click('start-scan');
 click('cancel-scan');
-eq('pending preflight uses the legacy cancellation path', apiCalls('cancelLegacyScan').length, 1);
+eq('pending preflight uses the legacy cancellation path', apiCalls('cancelScanForGeneration').length, 1);
 eq('id-scoped cancel waits until an id exists', apiCalls('cancelScan').length, 0);
-await rejectApi(apiCalls('cancelLegacyScan')[0], 'no scan is running');
+await rejectApi(apiCalls('cancelScanForGeneration')[0], 'no scan is running');
 await replyApi(apiCalls('startScan')[0], { id: 91 });
 eq('legacy refusal leaves cancellation pending for the launch id', apiCalls('cancelScan').length, 1);
 eq('cancel sends the launching Scan id', apiCalls('cancelScan')[0].args, [91]);
@@ -272,7 +272,13 @@ App.SessionStatus = () => Promise.resolve({ connected: true, gen: 17 });
 const live = await api.sessionStatus();
 if (!live || live.connected !== true || live.gen !== 17) throw new Error('SessionStatus binding not used: ' + JSON.stringify(live));
 await api.cancelScan(23);
-if (JSON.stringify(calls) !== JSON.stringify([['by-id', 23]])) throw new Error('cancel did not use only CancelScanByID: ' + JSON.stringify(calls));
+const missingGeneration = await api.cancelScanForGeneration(4);
+if (missingGeneration !== null || calls.some((call) => call[0] === 'legacy')) {
+  throw new Error('missing generation binding fell back to unscoped CancelScan');
+}
+App.CancelScanForGeneration = (gen) => { calls.push(['generation', gen]); return Promise.resolve(); };
+await api.cancelScanForGeneration(4);
+if (JSON.stringify(calls) !== JSON.stringify([['by-id', 23], ['generation', 4]])) throw new Error('generation binding was not used: ' + JSON.stringify(calls));
 console.log('ROUND 5 REAL BINDINGS OK');
 `, url)
 	runNodeDriver(t, "round5_real_bindings.mjs", driver)

@@ -114,7 +114,11 @@ function realApi() {
     chooseSpec: () => App.ChooseSpec(),
     startScan: (req) => App.StartScan(req), // ScanRequest{specYaml,root,excludes,wholeExport}
     cancelScan: (id) => App.CancelScanByID(id),
-    cancelLegacyScan: () => App.CancelScan(),
+    // A null answer means an older backend lacks this binding. The controller
+    // then leaves pre-id Stop pending rather than issue an unscoped Stop.
+    cancelScanForGeneration: (gen) => typeof App.CancelScanForGeneration === 'function'
+      ? App.CancelScanForGeneration(gen)
+      : Promise.resolve(null),
     lastScan: () => App.LastScan(),
     previewApply: (req) => App.PreviewApply(req), // PreviewRequest{wholeExport} -> {id}
     // invalidatePreview drops the outstanding one-time preview id ("back from
@@ -162,7 +166,7 @@ function unavailableApi() {
     chooseSpec: fail,
     startScan: fail,
     cancelScan: fail,
-    cancelLegacyScan: fail,
+    cancelScanForGeneration: fail,
     lastScan: fail,
     previewApply: fail,
     invalidatePreview: fail,
@@ -834,9 +838,12 @@ function mockApi() {
       if (id !== activeID) return Promise.reject(new Error('that operation already finished'));
       return mockCancelActive();
     },
-    // While StartScan/PreviewApply is still outstanding, the UI has only one
-    // possible launch for legacy preflight cancellation to target.
-    cancelLegacyScan: () => mockCancelActive(),
+    // While StartScan/PreviewApply is still outstanding, only the generation
+    // current when Stop was pressed may touch the active operation.
+    cancelScanForGeneration: (gen) => {
+      if (gen !== mockConnectGen) return Promise.reject(new Error('that operation already finished'));
+      return mockCancelActive();
+    },
     // A deliberately slow restart fetch: the app loads the persisted report
     // while the startup panel is already live, and a scan started or finished
     // during those 900 ms must win (app.js drops this response by generation)

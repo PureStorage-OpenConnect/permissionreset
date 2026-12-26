@@ -633,7 +633,7 @@ func surfaceScanError(report *scan.Report, runErr error) string {
 // within scanCancelDrainTimeout, it reports that rather than claiming a stop
 // it cannot prove.
 func (a *App) CancelScan() error {
-	return a.cancelScan(0, false)
+	return a.cancelScan(0, false, nil)
 }
 
 // CancelScanByID is the id-scoped frontend binding. A late reply for an old
@@ -643,11 +643,23 @@ func (a *App) CancelScan() error {
 // guessing which launch the caller meant. CancelScan remains for existing Go
 // callers and retains the legacy unscoped preflight cancellation behavior.
 func (a *App) CancelScanByID(id uint64) error {
-	return a.cancelScan(id, true)
+	return a.cancelScan(id, true, nil)
 }
 
-func (a *App) cancelScan(id uint64, byID bool) error {
+// CancelScanForGeneration preserves legacy preflight cancellation only while
+// gen still owns the connection. The generation check and every operation state
+// change happen under one scanMu hold, so a queued old-generation call can
+// never reach a scan, preview or Apply claimed by a newer connection.
+func (a *App) CancelScanForGeneration(gen uint64) error {
+	return a.cancelScan(0, false, &gen)
+}
+
+func (a *App) cancelScan(id uint64, byID bool, generation *uint64) error {
 	a.scanMu.Lock()
+	if generation != nil && a.connGen.Load() != *generation {
+		a.scanMu.Unlock()
+		return errOperationFinished
+	}
 	// Validate identity before inspecting the operation kind. In particular a
 	// late cancel for an old preview must not even see the Apply refusal for a
 	// newer writer: it gets "already finished" and changes no Apply state.

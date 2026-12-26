@@ -50,7 +50,7 @@ import { validateFolder, cleanPosix, hasPaddedSegment, PADDED_PATH_MESSAGE } fro
 import { scanHeadline, applyHeadline } from './verdicts.mjs';
 import { acksFor, ackKey, confirmState } from './apply-gate-ui.mjs';
 import * as screens from './screens.mjs';
-import { actionId, actionState, STOP_PENDING_WAIT, EARLIER_PREVIEW_WAIT } from './actions.mjs';
+import { actionId, actionState, STOP_PENDING_WAIT, EARLIER_PREVIEW_WAIT, CONNECT_PENDING_WAIT } from './actions.mjs';
 import { cliBlock } from './cli.mjs';
 import { initialBrowse, browseReduce, changedSinceViewed, samePermissions, capturePermissions, pathWithinExport, treeRowMatches, testFolderValue, ARROW_SETTLE_MS } from './browse.mjs';
 import { captureRenderState, restoreRenderState, renderScreenKey, renderViewKey } from './renderkeep.mjs';
@@ -149,6 +149,9 @@ const S = {
   // session:lost events tagged with an older generation are stale teardowns
   // of a superseded session and must not move this screen (item 13).
   sessionGen: null,
+  // Highest generation already detached locally. A later Disconnect cannot
+  // erase it; delayed session:lost events at or below it stay harmless.
+  sessionGenFloor: 0,
   // connectRes is the last Connect's result: {root, warnings, gen, identity}.
   connectRes: null,
   // applyLast freezes the scope the running/finished apply walked, so the
@@ -182,6 +185,12 @@ function id32(s) {
   const t = String(s === undefined || s === null ? '' : s).trim();
   if (!/^\d+$/.test(t)) return false;
   return Number(t) <= 4294967295;
+}
+
+function noteDetachedGeneration(gen) {
+  if (typeof gen === 'number' && Number.isFinite(gen)) {
+    S.sessionGenFloor = Math.max(S.sessionGenFloor, gen);
+  }
 }
 
 function auxGidsValid(text) {
@@ -413,6 +422,11 @@ function refusePendingPermissionRead() {
 }
 
 function refuseLaunchWhileWaiting() {
+  if (S.connecting) {
+    S.actionNotice = CONNECT_PENDING_WAIT;
+    render();
+    return true;
+  }
   if (earlierPreviewUnsettled()) {
     S.actionNotice = EARLIER_PREVIEW_WAIT;
     render();
@@ -899,6 +913,7 @@ async function loadExports() {
 }
 
 function finishDisconnected(applyRecord, teardownError) {
+  noteDetachedGeneration(S.sessionGen);
   resetCancelState();
   clearRunErrors();
   S.proofInFlight = false;
@@ -993,6 +1008,7 @@ async function doConnect() {
   S.proofFlight = null;
   const applyRefusalCouldPreserve = operation('apply').phase === 'running' || operation('apply').phase === 'unknown';
   if (!applyRefusalCouldPreserve) {
+    noteDetachedGeneration(S.sessionGen);
     resetCancelState();
     clearRunErrors();
     retireAll(S.ops, 'replaced by a new Connect');
@@ -1027,6 +1043,9 @@ async function doConnect() {
     if (S.connectAttempt !== attempt) return;
     S.banner = '';
     clearCloseBlocked();
+    // Commit is the ownership boundary: a Stop started while the replacement
+    // reply was outstanding cannot gate operations of the committed session.
+    resetCancelState();
     connectionEstablished(S.ops);
     S.applyDisconnectUnknown = false;
     S.dialog = null;
@@ -1676,15 +1695,15 @@ async function cancelOperation(name, token, id) {
   if (finishCancel(S.ops, name, token)) render();
 }
 
-async function cancelPreflightOperation() {
-  const generation = beginCancelCall();
+async function cancelPreflightOperation(generation) {
+  const cancelGeneration = beginCancelCall();
   try {
-    await api.cancelLegacyScan();
+    await api.cancelScanForGeneration(generation);
   } catch (e) {
     // A pre-dispatch refusal (including "no scan is running") does not clear
     // slot.cancelling. The launch reply retries with its concrete id.
   } finally {
-    endCancelCall(generation);
+    endCancelCall(cancelGeneration);
   }
 }
 
@@ -1692,16 +1711,21 @@ function retryPendingCancel(name, token) {
   const slot = operation(name);
   if (slot.token !== token || slot.phase !== 'running' || !slot.cancelling) return;
   if (slot.backendId === null || slot.backendId === undefined) {
-    // Exactly one Scan/Preview launch can be outstanding, so only that launch's
-    // StatDir preflight is a possible legacy-cancel target. A known id never
-    // uses this unscoped path.
-    cancelPreflightOperation();
+    // Exactly one Scan/Preview launch can be outstanding. Its preflight Stop is
+    // fenced to the generation current at the click; a known id never uses this
+    // generation-scoped legacy path.
+    cancelPreflightOperation(S.sessionGen);
     return;
   }
   cancelOperation(name, token, slot.backendId);
 }
 
 function doCancel() {
+  if (S.connecting) {
+    S.actionNotice = CONNECT_PENDING_WAIT;
+    render();
+    return;
+  }
   const name = operationRunning('scan') ? 'scan' : operationRunning('preview') ? 'preview' : null;
   if (!name) return;
   const token = operation(name).token;
@@ -2012,24 +2036,26 @@ function handleApplyDone(d) {
 }
 onApplyDone(handleApplyDone);
 
-let sessionStatusInFlight = false;
-let sessionStatusQueued = false;
+const sessionStatusProbes = new Map();
 
 // reconcileSessionStatus covers a missed session:lost event: window focus and
-// session-dependent failures ask the backend directly. A reply is scoped to
-// the generation that launched it, and the disconnected case reuses the exact
+// session-dependent failures ask the backend directly. Each connection owns an
+// independent in-flight record, so an old held probe cannot block a new session
+// and can settle only its own queue. A disconnected result reuses the exact
 // event handler so proof, operations and Apply-outcome handling cannot diverge.
 async function reconcileSessionStatus() {
   if (!S.flow.connected || S.connecting || !S.connectRes) return;
-  if (sessionStatusInFlight) {
-    // A result already in flight may predate this new failure. Collapse any
-    // number of triggers into one fresh probe for the generation current when
-    // that result settles.
-    sessionStatusQueued = true;
+  const generation = S.sessionGen;
+  let probe = sessionStatusProbes.get(generation);
+  if (!probe) {
+    probe = { inFlight: false, queued: false };
+    sessionStatusProbes.set(generation, probe);
+  }
+  if (probe.inFlight) {
+    probe.queued = true;
     return;
   }
-  const generation = S.sessionGen;
-  sessionStatusInFlight = true;
+  probe.inFlight = true;
   try {
     const status = await api.sessionStatus();
     if (!status || !S.flow.connected || generation !== S.sessionGen) return;
@@ -2040,10 +2066,13 @@ async function reconcileSessionStatus() {
     // Missing bindings and status-call failures stay nonfatal: session:lost
     // remains the primary signal, and this probe must never invent a session.
   } finally {
-    sessionStatusInFlight = false;
-    if (sessionStatusQueued) {
-      sessionStatusQueued = false;
+    probe.inFlight = false;
+    if (sessionStatusProbes.get(generation) !== probe) return;
+    if (probe.queued && generation === S.sessionGen && S.flow.connected && !S.connecting) {
+      probe.queued = false;
       reconcileSessionStatus();
+    } else if (generation !== S.sessionGen || !probe.queued) {
+      sessionStatusProbes.delete(generation);
     }
   }
 }
@@ -2054,10 +2083,14 @@ function handleSessionLost(payload) {
   // Connect already replaced: its teardown must not clear THIS session's
   // screen (review item 13). Untagged events (older backend) still pass.
   const pl = payload && typeof payload === 'object' ? payload : { reason: String(payload || '') };
-  if (typeof pl.gen === 'number' && typeof S.sessionGen === 'number') {
-    if (S.connecting && pl.gen <= S.sessionGen) return; // teardown of the generation being replaced
-    if (!S.connecting && pl.gen < S.sessionGen) return;
+  if (typeof pl.gen === 'number') {
+    // The floor survives Disconnect (sessionGen becomes null). An old loss at
+    // or below it, or one for anything except the currently live generation,
+    // cannot retire a replacement Connect or erase its completed screen.
+    if (pl.gen <= S.sessionGenFloor) return;
+    if (typeof S.sessionGen !== 'number' || pl.gen !== S.sessionGen) return;
   }
+  noteDetachedGeneration(typeof pl.gen === 'number' ? pl.gen : S.sessionGen);
   if (S.connecting) S.connectAttempt++; // retire only the attempt detached here
   S.connecting = false;
   if (S.busyPhase === 'connecting') S.busyPhase = '';
@@ -2068,6 +2101,7 @@ function handleSessionLost(payload) {
   resetCancelState();
   clearRunErrors();
   retireAll(S.ops, err.sentence);
+  S.sessionGen = null;
   S.proofInFlight = false;
   S.proofFlight = null;
   S.dialog = null; // item 20: a dialog browsing a dead session has nothing left to list

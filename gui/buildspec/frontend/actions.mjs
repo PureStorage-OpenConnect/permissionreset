@@ -9,6 +9,7 @@ export const PERMISSION_READ_WAIT = 'Wait for the permission read to finish, the
 export const APPLY_WRITING_WAIT = 'Apply is writing. Wait for it to finish.';
 export const STOP_PENDING_WAIT = 'Wait for Stop to finish.';
 export const EARLIER_PREVIEW_WAIT = 'Wait for the earlier preview to finish.';
+export const CONNECT_PENDING_WAIT = 'Wait for Connect to finish.';
 
 function result(enabled, reason = '', render = true) {
   const out = { enabled: !!enabled, reason: enabled ? '' : reason };
@@ -36,6 +37,7 @@ function anyRunning(vm) {
 }
 
 function launchAllowed(vm) {
+  if (vm.connecting) return result(false, CONNECT_PENDING_WAIT);
   if (vm.previewUnsettled) return result(false, EARLIER_PREVIEW_WAIT);
   if (vm.stopPending) return result(false, STOP_PENDING_WAIT);
   if (vm.pendingRead) return result(false, PERMISSION_READ_WAIT);
@@ -113,6 +115,7 @@ export function actionState(vm, id, extra = {}) {
       return result(!!flow.preview?.previewId && !vm.previewExpired && ops.preview !== 'running',
         vm.previewExpired ? 'This preview expired. Run the preview again.' : 'A usable preview is required.');
     case 'apply-now': {
+      if (vm.connecting) return result(false, CONNECT_PENDING_WAIT);
       if (vm.previewUnsettled) return result(false, EARLIER_PREVIEW_WAIT);
       if (vm.stopPending) return result(false, STOP_PENDING_WAIT);
       if (!vm.specFresh) return result(false, 'The examples changed since this spec was accepted.');
@@ -124,6 +127,7 @@ export function actionState(vm, id, extra = {}) {
       return result(cs.canApply && ops.apply !== 'running', cs.reasons[0] || (ops.apply === 'running' ? APPLY_WRITING_WAIT : 'Apply cannot start.'));
     }
     case 'cancel-scan': {
+      if (vm.connecting) return result(false, CONNECT_PENDING_WAIT);
       const name = ops.scan === 'running' ? 'scan' : ops.preview === 'running' ? 'preview' : null;
       if (!name) return result(false, 'No running Scan or Preview.');
       const cancelling = name === 'scan' ? vm.scanCancelling : vm.previewCancelling;
