@@ -64,7 +64,8 @@ Output is `gui/buildspec/build/bin/buildspec.exe`. Building natively on Windows 
 The app is one screen at a time with a fixed step bar at the top — `1 Connect > 2 Build spec > 3
 Scan > 4 Apply > 5 Verify`. Each screen has a headline, one plain sentence, one primary button, and
 a collapsed "Details" disclosure for everything longer (full text, the report, the extra options,
-and an approximation of the equivalent CLI command).
+and an approximation of the equivalent CLI command). "Step bar, session, Stop and closing the
+window" below says how the bar, Disconnect, Cancel and the window close behave.
 
 1. **Connect.** Enter the server, the export, and the uid and gid both required by this app, and
    name the folder to repair — it is never chosen for you and a blank field keeps the later steps
@@ -123,7 +124,9 @@ and an approximation of the equivalent CLI command).
    silently stripped: save the spec and use the command line, or choose different examples.
 3. **Scan.** A read-only walk of the folder against the spec (plus any extra excludes under
    Details). The verdict decides what unlocks next: differences open the Apply preview; a clean,
-   nothing-compared, incomplete or cancelled run does not. A running scan can be cancelled.
+   nothing-compared, incomplete or cancelled run does not. A running scan can be cancelled with
+   Cancel. Cancel pressed during the folder check that comes before the scan starts shows "Stopped
+   before it started" and "Nothing was changed.", not an error.
 4. **Apply.** A dry-run preview first — it counts candidates, says they are the most that could
    change, and issues a single-use confirmation id. The confirm screen names the folder, states
    that writes cannot be undone and another client can still write, and needs both acknowledgement
@@ -134,6 +137,48 @@ and an approximation of the equivalent CLI command).
 
 Saving the spec to a file never overwrites an existing file. Reports from a previous run are
 history: they stay readable but never unlock Apply.
+
+## Step bar, session, Stop and closing the window
+
+**Step bar.** A step you may enter is a button: click it, or press Enter or Space on it, and the
+app goes to that step by the same path as Back. A step that is locked is plain text with one
+sentence saying why, for example "Connect before scanning." The current step is marked and does
+nothing. Going to a step only moves between screens. It never starts a Scan, Preview, Apply or
+Verify, never ends a proof, and never revives an expired preview or an old result. Leaving the
+confirm screen follows the same rules as Back. While an Apply is writing, no step can be left.
+
+**Session.** A session that the app lost, for example after the 15-minute idle timeout, shows as
+disconnected on its own. The app also asks the backend whether the session is still alive when the
+window gets focus or becomes visible again, and when a step that needs the session fails. That
+question only reads the app's own state: it contacts no server and does not extend the idle timeout.
+**Disconnect** ends the session: a running Scan or Preview is stopped first, and an Apply that is
+writing refuses it ("an apply is running; wait for it to finish"). The proof, the preview id and
+the apply authorization do not carry over to a new connection.
+
+**Cancel.** Cancel is offered while a Scan, Preview or Verify runs and waits until the run has
+stopped. A stopped scan reports "Stopped partway — scan again." There is no Cancel during Apply
+(the write cannot be interrupted in this version). A Cancel always names the operation it was
+pressed for, so a late Cancel for a finished operation cannot stop a newer one. While a Cancel is
+still being handled, or while a Preview the operator left is still running, Scan, Preview, Apply and
+Verify wait ("Wait for Stop to finish." and "Wait for the earlier preview to finish.").
+
+**Closing the window.** While an Apply is writing, closing the window is refused and the app says
+the window stays open until the apply finishes; the notice goes away when that Apply ends, and a
+later close is accepted. Closing during a Scan, a Preview or a read is allowed.
+
+## Numbers and rates
+
+Counts and rates use one fixed format that does not depend on the system locale: a comma between
+groups of thousands (27,391). A rate of 100 or more is shown without decimals, a smaller rate with
+at most one decimal, and a rate above zero but below 0.1 as "<0.1"; a rate above zero is never
+shown as 0. Elapsed times show at most one decimal.
+
+The live line and the report give "Objects seen per second" for a Scan, Preview or Verify and
+"Objects written per second" for Apply. "Seen" counts the objects the run took up for checking: it
+does not count excluded paths or symbolic links, and it does include objects that no spec rule
+matches ("Not compared"). It is therefore not the number of objects that differ and not the number
+that were changed; Apply's written count is the objects it updated. A run too short to measure shows
+"too short to measure" instead of a rate, and a run that was stopped says "(until it stopped)".
 
 ## Scan
 
@@ -179,6 +224,15 @@ The Browse dialog lists one directory level at a time, capped at 2000 entries (h
 ends. On expiry the app shows a reconnect banner and returns to the Connect screen with server,
 export, uid, gid and folder intact. A preview's confirmation id lasts 15 minutes, is used once, and
 dies with any new scan, reconnect or Back from the confirm screen.
+
+Known limits of this build. A reply that never arrives (a Connect, a session status check, the
+call that retires a Preview, or the final event of an Apply or Preview) is not recovered inside the
+app: close and reopen it, or reconnect, and run Verify or Scan again to see what the folder holds.
+A Cancel pressed in the very short moment before the backend registers the folder check is retried
+once the scan has an id, so the scan can briefly start before it is stopped. The app has not been
+qualified on real arrays, and its screens have been checked in a browser engine against a mock
+backend, not by hand in the Windows, macOS or Linux window; no scan or apply rate has been measured
+with it.
 
 Build spec browse uses userspace transport only; kernel transport browse reads are refused. Kernel
 root `/` containment works, but kernel transport pins no handles. The ACL fence is client-wide and
