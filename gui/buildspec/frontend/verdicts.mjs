@@ -21,6 +21,7 @@
 // what an interrupted clean-looking run leaves behind).
 
 import { reportBannerLines } from './reportlines.mjs';
+import { START_CANCEL_HEADLINE, START_CANCEL_LINE } from './errors.mjs';
 import { formatCount } from './rate.mjs';
 
 function countsOf(report) {
@@ -107,16 +108,18 @@ export function scanHeadline(report) {
         secondaryAction: null,
       };
     }
-    case 'cancelled':
+    case 'cancelled': {
+      const beforeStart = !!(report && report.preflightCancelled);
       return {
         key: 'cancelled',
-        headline: 'Scan stopped.',
-        line: 'The scan was stopped before it finished.',
+        headline: beforeStart ? START_CANCEL_HEADLINE : 'Scan stopped.',
+        line: beforeStart ? START_CANCEL_LINE : 'The scan was stopped before it finished.',
         tone: 'neutral',
-        counts: [{ label: 'Found so far', value: c.enumerated }],
+        counts: beforeStart ? [] : [{ label: 'Found so far', value: c.enumerated }],
         primaryAction: { label: 'Scan again', step: 'scan' },
         secondaryAction: null,
       };
+    }
     default:
       // No verdict: the run was refused before the walk (a guard or a bad
       // spec). Its story is the error text, not a count.

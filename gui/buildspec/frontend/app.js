@@ -45,7 +45,7 @@ import {
   createOps, opSlot, beginOp, launchReply, opEvent, settleOp,
   beginCancel, finishCancel, retireOp, retireAll, connectionEstablished,
 } from './ops.mjs';
-import { plainError, isAuditProofFailure } from './errors.mjs';
+import { plainError, isStartCancellation, isAuditProofFailure } from './errors.mjs';
 import { validateFolder, cleanPosix, hasPaddedSegment, PADDED_PATH_MESSAGE } from './folder.mjs';
 import { scanHeadline, applyHeadline } from './verdicts.mjs';
 import { acksFor, ackKey, confirmState } from './apply-gate-ui.mjs';
@@ -1685,9 +1685,13 @@ async function startScanCommon(asVerify) {
     retryPendingCancel('scan', token);
   }).catch((e) => {
     if (!launchReply(S.ops, 'scan', token, e).accepted) return;
+    const raw = (e && e.message) || String(e);
+    if (isStartCancellation(raw)) {
+      handleStartCancellation(asVerify ? 'verify' : 'scan', e);
+      return;
+    }
     reconcileSessionStatus();
     const stage = asVerify ? 'verify' : 'scan';
-    const raw = (e && e.message) || String(e);
     if (S.flow.current === stage) showError(stage, raw);
     else (asVerify ? S.verify : S.scan).errorText = raw; // keep an offscreen refusal attached to its run
     render();
@@ -1821,6 +1825,10 @@ async function launchPreview() {
     })
     .catch((e) => {
       if (!launchReply(S.ops, 'preview', token, e).accepted) return;
+      if (isStartCancellation((e && e.message) || String(e))) {
+        handleStartCancellation('preview', e);
+        return;
+      }
       reconcileSessionStatus();
       if (S.flow.current === 'apply') showError('apply', (e && e.message) || String(e));
       else S.preview.errorText = (e && e.message) || String(e);
@@ -1986,6 +1994,37 @@ function doRedo() {
 // events from api.js — every one passes an id guard first
 // ---------------------------------------------------------------------
 
+// handleStartCancellation presents a cancelled preflight through the existing
+// cancelled-run result, never the generic error screen. Preview has no result
+// verdict for "stopped before the walk", so its stop uses that same Scan state;
+// only an offscreen completion leaves an already-chosen step alone.
+function handleStartCancellation(stage, payload) {
+  const operationName = stage === 'preview' ? 'preview' : 'scan';
+  settleOp(S.ops, operationName, operation(operationName).token, 'canceled', payload);
+  const report = {
+    verdict: 'cancelled', complete: false, preflightCancelled: true,
+    counts: { enumerated: 0 }, warnings: [], problems: [],
+  };
+  const returnToScan = stage === 'preview' && S.flow.current === 'apply';
+  S.scan.progress = null;
+  S.err = null;
+  S.finished = false;
+  if (stage === 'preview') {
+    S.preview.progress = null;
+    S.preview.errorText = '';
+    S.preview.expiresAt = 0;
+    S.preview.retiredToken = 0;
+    S.applySub = 'summary';
+    S.acksStored = null;
+    S.applyOp.shownResult = false;
+  } else {
+    (stage === 'verify' ? S.verify : S.scan).errorText = '';
+  }
+  S.flow = reduce(S.flow, { type: stage === 'verify' ? 'verifyDone' : 'scanDone', report });
+  if (returnToScan) S.flow = { ...S.flow, current: 'scan' };
+  renderAfterRun();
+}
+
 function handleScanDone(d) {
   if (opEvent(S.ops, 'scan', d) !== 'accept') return;
   const slot = operation('scan');
@@ -2015,6 +2054,10 @@ onScanDone(handleScanDone);
 
 function handlePreviewDone(d) {
   if (opEvent(S.ops, 'preview', d) !== 'accept') return;
+  if (isStartCancellation(d && d.error)) {
+    handleStartCancellation('preview', d);
+    return;
+  }
   const slot = operation('preview');
   const retired = S.preview.retiredToken === slot.token;
   S.preview.retiredToken = 0;

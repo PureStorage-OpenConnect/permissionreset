@@ -17,6 +17,21 @@
 // with the engineering owner"). The identity here is the uid/gid the operator
 // entered plus the export's server-side settings, so the remedy is a
 // server-side grant, not a client permission.
+export const START_CANCEL_HEADLINE = 'Stopped before it started.';
+export const START_CANCEL_LINE = 'Nothing was changed.';
+
+const START_CANCEL_RESULTS = new Set([
+  // scan.go errScanStartCancelled (Scan and Verify preflight).
+  'scan start was cancelled before the scan started',
+  // apply.go runPreview's cancelled-before-id result.
+  'the preview was cancelled before its apply id was issued',
+]);
+
+export function isStartCancellation(rawText) {
+  if (rawText === undefined || rawText === null) return false;
+  return START_CANCEL_RESULTS.has(String(rawText));
+}
+
 const AUDIT_BYPASS_REMEDY =
   'Ask the storage administrator to grant the audit bypass to this identity on the export, then reconnect and run this step again.';
 
@@ -322,6 +337,9 @@ export function plainError(rawText, context) {
   const raw = rawText === undefined || rawText === null ? '' : String(rawText);
   const base = { sentence: GENERIC_SENTENCE, action: GENERIC_ACTION, details: raw };
   if (!raw) return base;
+  // Only the two full start-cancellation results get this wording. Any suffix
+  // (for example a later permission failure) remains an ordinary error.
+  if (isStartCancellation(raw)) return { sentence: START_CANCEL_HEADLINE, action: START_CANCEL_LINE, details: raw };
   for (const rule of RULES) {
     if (!rule.test.test(raw)) continue;
     let sentence = rule.sentence;
