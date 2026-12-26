@@ -486,6 +486,24 @@ type ConnectResult struct {
 	Identity string `json:"identity"`
 }
 
+// SessionStatusResult is a point-in-time view of the installed session and its
+// connection generation. The frontend compares Gen with its latest Connect so
+// a status reply can retire only the session it was asking about.
+type SessionStatusResult struct {
+	Connected bool   `json:"connected"`
+	Gen       uint64 `json:"gen"`
+}
+
+// SessionStatus reports whether a session is installed without touching session
+// activity. In particular it never calls Expired or any session method, performs
+// no server I/O, and takes only a.mu briefly: idle expiry must not be extended
+// and a running operation must not delay this read-only status check.
+func (a *App) SessionStatus() SessionStatusResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return SessionStatusResult{Connected: a.sess != nil, Gen: a.connGen.Load()}
+}
+
 // SessionLostEvent is the session:lost payload: why the session died and the
 // connection generation that was torn down. The generation tag lets the
 // frontend drop stale events -- an old session's teardown landing after a

@@ -77,6 +77,13 @@ const RULES = [
     sentence: 'The connection closed after sitting idle.',
     action: 'Reconnect on the Connect screen; your fields are still filled in.',
   },
+  // SessionStatus discovered a detached session whose event never arrived.
+  {
+    name: 'session-status-disconnected',
+    test: /^The session is no longer connected\.$/,
+    sentence: 'The session is no longer connected.',
+    action: 'Reconnect on the Connect screen; your fields are still filled in.',
+  },
   // session.ErrSessionLost ("session: connection to the server was lost") and
   // nfs41 ErrConnClosed — network loss mid-run (design §8.2).
   {

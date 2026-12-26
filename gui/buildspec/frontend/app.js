@@ -842,6 +842,7 @@ function refreshLogs() {
     if (S.logs.seq !== req) return;
     S.logs.loading = false;
     S.logs.error = ((e && e.message) || 'could not read the session log');
+    reconcileSessionStatus();
     render();
   });
 }
@@ -866,6 +867,7 @@ async function loadExports() {
     else syncActionControls(main);
   } catch (e) {
     settleOp(S.ops, 'exports', token, 'failed', e);
+    reconcileSessionStatus();
     /* export discovery is optional; the field always accepts a typed path */
   }
 }
@@ -1148,6 +1150,7 @@ function loadBuildTreeDir(path) {
   const req = ++n.seq;
   api.listDir(path, 500).catch((e) => {
     if (S.tree !== my || my.nodes[path] !== n || n.seq !== req) return;
+    reconcileSessionStatus();
     n.entries = null;
     n.loading = false;
     n.error = ((e && e.message) || 'could not list this folder');
@@ -1243,6 +1246,7 @@ function readSelectedObject() {
   }).catch((e) => {
     const settled = settlePending();
     if (generation !== S.sessionGen) return;
+    reconcileSessionStatus();
     const raw = (e && e.message) || String(e);
     if (plainError(raw).sentence === 'Choose a test folder to show permissions') {
       // The backend refusal belongs to the proof under which this read was
@@ -1337,6 +1341,7 @@ async function proveTestFolder(dir) {
     }
   } catch (e) {
     if (generation !== S.sessionGen) return;
+    reconcileSessionStatus();
     dispatchBrowse({ type: 'proofFailed', dir: target, attempt, error: (e && e.message) || String(e) });
   } finally {
     if (S.proofFlight === flight) {
@@ -1479,6 +1484,7 @@ async function useOneScreenSpec() {
   } catch (e) {
     if (!settleOp(S.ops, 'capture', token, 'failed', e)) return;
     if (!buildReplyIsCurrent(seq)) return;
+    reconcileSessionStatus();
     const raw = (e && e.message) || String(e);
     // The failed capture proof revokes the same browse proof that authorized
     // this launch. A stale reply must not end a newer proof or one on another
@@ -1592,28 +1598,43 @@ async function startScanCommon(asVerify) {
       else handleScanProgress(event);
     }
     if (!launch.events.length) render();
+    retryPendingCancel('scan', token);
   }).catch((e) => {
     if (!launchReply(S.ops, 'scan', token, e).accepted) return;
+    reconcileSessionStatus();
     showError(asVerify ? 'verify' : 'scan', (e && e.message) || String(e));
     render();
   });
   render();
 }
 
-async function doCancel() {
-  const name = operationRunning('scan') ? 'scan' : operationRunning('preview') ? 'preview' : null;
-  if (!name) return;
-  const token = operation(name).token;
-  if (!beginCancel(S.ops, name, token)) return;
-  render();
+async function cancelOperation(name, token, id) {
   try {
-    await api.cancelScan();
+    await api.cancelScan(id);
   } catch (e) {
     // A Done racing the cancel owns the verdict. Its settlement also seals the
     // operation token, so the later cancel reply cannot repaint or clear a
     // replacement operation's independent cancelling flag.
   }
   if (finishCancel(S.ops, name, token)) render();
+}
+
+function retryPendingCancel(name, token) {
+  const slot = operation(name);
+  if (slot.token !== token || slot.phase !== 'running' || !slot.cancelling || slot.backendId === null || slot.backendId === undefined) return;
+  cancelOperation(name, token, slot.backendId);
+}
+
+function doCancel() {
+  const name = operationRunning('scan') ? 'scan' : operationRunning('preview') ? 'preview' : null;
+  if (!name) return;
+  const token = operation(name).token;
+  if (!beginCancel(S.ops, name, token)) return;
+  render();
+  // A launch whose reply has not arrived has no id yet. Keep the user's cancel
+  // request under this exact operation token; its launch reply issues the call
+  // once the backend id exists, never through the old unscoped binding.
+  retryPendingCancel(name, token);
 }
 
 async function launchPreview() {
@@ -1655,9 +1676,11 @@ async function launchPreview() {
         else handlePreviewProgress(event);
       }
       if (!launch.events.length) render();
+      retryPendingCancel('preview', token);
     })
     .catch((e) => {
       if (!launchReply(S.ops, 'preview', token, e).accepted) return;
+      reconcileSessionStatus();
       showError('apply', (e && e.message) || String(e));
       render();
     });
@@ -1722,6 +1745,7 @@ function doApplyNow() {
     })
     .catch((e) => {
       if (!launchReply(S.ops, 'apply', token, e).accepted) return;
+      reconcileSessionStatus();
       // Item 10: a REFUSED launch (lock contention, expiry, stale id) ends
       // the run before it began: clear the running flags (flow too — the
       // step bar must not keep claiming an apply is in flight), route back
@@ -1891,7 +1915,31 @@ function handleApplyDone(d) {
 }
 onApplyDone(handleApplyDone);
 
-onSessionLost((payload) => {
+let sessionStatusInFlight = false;
+
+// reconcileSessionStatus covers a missed session:lost event: window focus and
+// session-dependent failures ask the backend directly. A reply is scoped to
+// the generation that launched it, and the disconnected case reuses the exact
+// event handler so proof, operations and Apply-outcome handling cannot diverge.
+async function reconcileSessionStatus() {
+  if (sessionStatusInFlight || !S.flow.connected || S.connecting || !S.connectRes) return;
+  const generation = S.sessionGen;
+  sessionStatusInFlight = true;
+  try {
+    const status = await api.sessionStatus();
+    if (!status || !S.flow.connected || generation !== S.sessionGen) return;
+    if (status.connected === false) {
+      handleSessionLost({ reason: 'The session is no longer connected.', gen: generation });
+    }
+  } catch (e) {
+    // Missing bindings and status-call failures stay nonfatal: session:lost
+    // remains the primary signal, and this probe must never invent a session.
+  } finally {
+    sessionStatusInFlight = false;
+  }
+}
+
+function handleSessionLost(payload) {
   // session:lost carries {reason, gen} (Go SessionLostEvent). An event whose
   // generation is OLDER than the live session's belongs to a session a newer
   // Connect already replaced: its teardown must not clear THIS session's
@@ -1919,9 +1967,14 @@ onSessionLost((payload) => {
   discardPendingBuild();
   S.flow = reduce(S.flow, { type: 'sessionLost' });
   render();
-});
+}
+onSessionLost(handleSessionLost);
 
-onCloseBlocked((reason) => {
+onCloseBlocked((payload) => {
+  // New backends send {id, reason}; older ones send only the reason string.
+  // The id is optional metadata, not permission to clear or alter the write's
+  // owner, so both shapes use this one close-notice path.
+  const reason = payload && typeof payload === 'object' ? payload.reason : payload;
   const pl = plainError(reason || 'an apply is running');
   S.closeBlocked = pl.sentence + ' The window stays open until it finishes.';
   render();
@@ -2225,8 +2278,10 @@ document.addEventListener('click', (ev) => {
 }, false);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pointerReleased();
+  else reconcileSessionStatus();
 }, true);
 if (typeof window.addEventListener === 'function') {
+  window.addEventListener('focus', reconcileSessionStatus, true);
   window.addEventListener('blur', (ev) => {
     if (ev.target === window || ev.target === ev.currentTarget) pointerReleased();
   }, true);
@@ -2359,7 +2414,7 @@ main.addEventListener('change', (ev) => {
   }
 });
 
-main.addEventListener('click', (ev) => {
+function handleMainClick(ev) {
   const btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
   if (!btn) return;
   const action = btn.dataset.action;
@@ -2469,8 +2524,25 @@ main.addEventListener('click', (ev) => {
     case 'browse': openBrowse(btn.dataset.fieldTarget); break;
     case 'browse-tree': openTree(); break;
     case 'logs-refresh': refreshLogs(); break;
-    default: break;
+    default:
+      // Step-bar navigation deliberately shares Back: unlike to-step it never
+      // launches Scan/Preview/Apply/Verify, and leaving Confirm invalidates the
+      // pending preview id with the same acknowledgement rules as Back.
+      if (action.startsWith('enter-') && step) doBack(step);
+      break;
   }
+}
+main.addEventListener('click', handleMainClick);
+// Native buttons activate from Enter and Space. The strict test DOM has no
+// native default-action model, so route those keys through the exact click
+// handler and prevent the browser's duplicate synthetic click as well.
+main.addEventListener('keydown', (ev) => {
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  if (ev.key !== 'Enter' && ev.key !== ' ') return;
+  const btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
+  if (!btn || !btn.dataset.action || !btn.dataset.action.startsWith('enter-')) return;
+  ev.preventDefault();
+  handleMainClick({ target: btn });
 });
 
 // Details > Logs (design 13.3): opening the disclosure fetches the current
@@ -2546,6 +2618,7 @@ async function refreshBrowse() {
     my.loading = false;
   } catch (e) {
     if (generation !== S.sessionGen || S.dialog !== my || my.reqSeq !== req) return;
+    reconcileSessionStatus();
     my.loading = false;
     my.error = ((e && e.message) || 'could not list this folder');
   }
@@ -2600,6 +2673,7 @@ function loadTreeDir(my, path) {
   render(); // the folder's own Loading line shows immediately (item 19)
   api.listDir(path, 500).catch((e) => {
     if (generation !== S.sessionGen || S.dialog !== my || my.nodes[path] !== n || n.seq !== req) return;
+    reconcileSessionStatus();
     n.loading = false;
     n.error = ((e && e.message) || 'could not list this folder');
     render();

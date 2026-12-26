@@ -42,7 +42,8 @@ func main() {
 		// the process exit.
 		OnBeforeClose: func(ctx context.Context) (prevent bool) {
 			if app.beginClose() {
-				app.emit("app:close-blocked", "an apply is running; the window stays open until it finishes")
+				id, _ := app.closeBlockedInfo()
+				app.emit("app:close-blocked", CloseBlockedEvent{ID: id, Reason: "an apply is running; the window stays open until it finishes"})
 				return true
 			}
 			return false

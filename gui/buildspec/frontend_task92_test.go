@@ -122,23 +122,23 @@ const eq = (name, got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) failures.push(name + ': got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want));
 };
 const live = (enumerated, elapsedMs) => rateLines({ progress: { enumerated, elapsedMs } });
-eq('live average', live(9, 4000), ['9 objects seen · 4 s elapsed · 2.25 objects/s average']);
+eq('live average', live(9, 4000), ['9 objects seen · 4 s elapsed · 2.3 objects/s average']);
 eq('live fractional elapsed', live(5, 2500), ['5 objects seen · 2.5 s elapsed · 2 objects/s average']);
 eq('below one second', live(2, 500), ['2 objects seen · under 1 s elapsed · too short to measure']);
 for (const bad of [undefined, null, 0, -1, NaN, Infinity, 'bad']) eq('invalid progress elapsed ' + String(bad), live(2, bad), []);
 for (const bad of [undefined, null, 0, -1, NaN, Infinity, 'bad']) eq('invalid report elapsed ' + String(bad), rateLines({ report: { elapsedNs: bad, counts: { enumerated: 2 } } }), []);
 const report = { elapsedNs: 4e9, complete: true, counts: { enumerated: 9, written: 7 } };
-eq('scan report seen rate', rateLines({ report }), ['Total time: 4 s · Objects seen per second: 2.25']);
+eq('scan report seen rate', rateLines({ report }), ['Total time: 4 s · Objects seen per second: 2.3']);
 eq('apply report seen and written rates', rateLines({ report, apply: true }), [
-  'Total time: 4 s · Objects seen per second: 2.25',
-  'Objects written per second: 1.75',
+  'Total time: 4 s · Objects seen per second: 2.3',
+  'Objects written per second: 1.8',
 ]);
 eq('true zero written count is explicit', rateLines({ report: { ...report, counts: { enumerated: 9, written: 0 } }, apply: true }), [
-  'Total time: 4 s · Objects seen per second: 2.25',
+  'Total time: 4 s · Objects seen per second: 2.3',
   'Objects written per second: 0',
 ]);
-eq('missing written count omits only written line', rateLines({ report: { ...report, counts: { enumerated: 9 } }, apply: true }), ['Total time: 4 s · Objects seen per second: 2.25']);
-eq('partial run labels its endpoint', rateLines({ report: { ...report, complete: false, verdict: 'cancelled' } }), ['Total time: 4 s · Objects seen per second (until it stopped): 2.25']);
+eq('missing written count omits only written line', rateLines({ report: { ...report, counts: { enumerated: 9 } }, apply: true }), ['Total time: 4 s · Objects seen per second: 2.3']);
+eq('partial run labels its endpoint', rateLines({ report: { ...report, complete: false, verdict: 'cancelled' } }), ['Total time: 4 s · Objects seen per second (until it stopped): 2.3']);
 eq('short apply has no rate at all', rateLines({ report: { ...report, elapsedNs: 5e8 }, apply: true }), ['Total time: under 1 s · too short to measure']);
 if (failures.length) throw new Error(failures.join('\n'));
 console.log('RATE FORMATTING OK');
@@ -159,19 +159,19 @@ const report = {
   counts: { enumerated: 9, matched: 6, mismatched: 3, noConstraint: 0, candidates: 7, written: 7 },
   problems: [], warnings: [],
 };
-has('Scan live', renderScan({ phase: 'running', target, progress: { enumerated: 9, elapsedMs: 4000 } }), '9 objects seen · 4 s elapsed · 2.25 objects/s average');
-has('Verify live', renderVerify({ phase: 'running', target, progress: { enumerated: 9, elapsedMs: 4000 } }), '9 objects seen · 4 s elapsed · 2.25 objects/s average');
-has('Preview live', renderApply({ phase: 'preview-running', target, progress: { enumerated: 9, elapsedMs: 4000 } }), '9 objects seen · 4 s elapsed · 2.25 objects/s average');
-has('Apply live', renderApply({ phase: 'running', target, progress: { enumerated: 9, elapsedMs: 4000 } }), '9 objects seen · 4 s elapsed · 2.25 objects/s average');
-has('Scan report', renderScan({ phase: 'result', target, report }), 'Total time: 4 s · Objects seen per second: 2.25');
-has('Verify report', renderVerify({ phase: 'result', target, report }), 'Total time: 4 s · Objects seen per second: 2.25');
+has('Scan live', renderScan({ phase: 'running', target, progress: { enumerated: 9, elapsedMs: 4000 } }), '9 objects seen · 4 s elapsed · 2.3 objects/s average');
+has('Verify live', renderVerify({ phase: 'running', target, progress: { enumerated: 9, elapsedMs: 4000 } }), '9 objects seen · 4 s elapsed · 2.3 objects/s average');
+has('Preview live', renderApply({ phase: 'preview-running', target, progress: { enumerated: 9, elapsedMs: 4000 } }), '9 objects seen · 4 s elapsed · 2.3 objects/s average');
+has('Apply live', renderApply({ phase: 'running', target, progress: { enumerated: 9, elapsedMs: 4000 } }), '9 objects seen · 4 s elapsed · 2.3 objects/s average');
+has('Scan report', renderScan({ phase: 'result', target, report }), 'Total time: 4 s · Objects seen per second: 2.3');
+has('Verify report', renderVerify({ phase: 'result', target, report }), 'Total time: 4 s · Objects seen per second: 2.3');
 const preview = renderApply({ phase: 'preview', target, report, canConfirm: true });
-has('Preview report', preview, 'Total time: 4 s · Objects seen per second: 2.25');
+has('Preview report', preview, 'Total time: 4 s · Objects seen per second: 2.3');
 const applied = renderApply({ phase: 'result', target, report });
-has('Apply seen report', applied, 'Objects seen per second: 2.25');
-has('Apply written report', applied, 'Objects written per second: 1.75');
+has('Apply seen report', applied, 'Objects seen per second: 2.3');
+has('Apply written report', applied, 'Objects written per second: 1.8');
 const partial = renderScan({ phase: 'result', target, report: { ...report, complete: false, verdict: 'cancelled' } });
-has('Cancelled run endpoint', partial, 'Objects seen per second (until it stopped): 2.25');
+has('Cancelled run endpoint', partial, 'Objects seen per second (until it stopped): 2.3');
 const old = renderScan({ phase: 'result', target, report: { ...report, elapsedNs: undefined } });
 lacks('Old saved report has no invented rate', old, 'run-rate');
 for (const [name, html] of [['Scan', renderScan({ phase: 'result', target, report })], ['Apply', applied]]) {

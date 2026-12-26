@@ -1,7 +1,7 @@
 // actions.mjs — one authorization selector for rendered controls and clicks.
 // Reports describe outcomes; they never grant an action by their verdict text.
 
-import { canEnter, canPreview } from './flow.mjs';
+import { canEnter, canPreview, stepLockReason } from './flow.mjs';
 import { confirmState } from './apply-gate-ui.mjs';
 import { testFolderValue } from './browse.mjs';
 
@@ -163,7 +163,8 @@ export function actionState(vm, id, extra = {}) {
     default:
       if (id.startsWith('enter-')) {
         const step = id.slice(6);
-        return result(canEnter(flow, step), 'This step is locked by the current connection and results.');
+        if (ops.apply === 'running') return result(false, APPLY_WRITING_WAIT);
+        return result(canEnter(flow, step), stepLockReason(flow, step));
       }
       // Stateless tree, disclosure, log, finish and dialog controls still pass
       // through this selector: they have no authorization restriction.

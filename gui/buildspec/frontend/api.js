@@ -95,6 +95,9 @@ function realApi() {
   return {
     capabilities: () => App.Capabilities(),
     connect: (req) => App.Connect(req),
+    // Older backends have no SessionStatus binding. A null answer tells the
+    // controller to keep relying on session:lost rather than fail the window.
+    sessionStatus: () => typeof App.SessionStatus === 'function' ? App.SessionStatus() : Promise.resolve(null),
     exports: () => App.Exports(),
     listDir: (path, limit) => App.ListDir(path, limit),
     proveReads: (dir) => App.ProveReads(dir),
@@ -110,7 +113,7 @@ function realApi() {
     chooseScratch: () => App.ChooseScratch(),
     chooseSpec: () => App.ChooseSpec(),
     startScan: (req) => App.StartScan(req), // ScanRequest{specYaml,root,excludes,wholeExport}
-    cancelScan: () => App.CancelScan(),
+    cancelScan: (id) => App.CancelScanByID(id),
     lastScan: () => App.LastScan(),
     previewApply: (req) => App.PreviewApply(req), // PreviewRequest{wholeExport} -> {id}
     // invalidatePreview drops the outstanding one-time preview id ("back from
@@ -145,6 +148,7 @@ function unavailableApi() {
   return {
     capabilities: fail,
     connect: fail,
+    sessionStatus: fail,
     exports: fail,
     listDir: fail,
     proveReads: fail,
@@ -618,6 +622,7 @@ function mockApi() {
         credentialFromProcess: true,
         version: '0.9.2-mock',
       })),
+    sessionStatus: () => Promise.resolve({ connected: !!session, gen: mockConnectGen }),
     connect: (req) => {
       fireBusy('connecting');
       mockProof = null;
@@ -800,11 +805,16 @@ function mockApi() {
       mockScan.timer = setTimeout(mockScanTick, 450);
       return Promise.resolve({ id: mockScan.id });
     },
-    cancelScan: () => {
-      // The real CancelScan stops whichever operation owns the slot — scan or
-      // preview — and refuses during an apply (no bounded stop yet).
+    cancelScan: (id) => {
+      // Match CancelScanByID: identity is checked before the operation kind,
+      // so a late cancel cannot stop a newer Scan, Preview or Apply.
+      const activeID = mockApplyOp ? mockApplyOp.id
+        : mockPreviewOp ? mockPreviewOp.id
+        : mockScan && mockScan.running ? mockScan.id
+        : null;
+      if (id !== activeID) return Promise.reject(new Error('that operation already finished'));
       if (mockApplyOp) return Promise.reject(new Error('Stop is not available while applying in this version'));
-      if (mockPreviewOp && mockPreviewOp.id) {
+      if (mockPreviewOp) {
         const op = mockPreviewOp;
         mockPreviewOp = null; // the pending done ticks see the gone op and stop
         fireApplyPreviewDone({
@@ -814,7 +824,6 @@ function mockApi() {
         });
         return Promise.resolve();
       }
-      if (!mockScan || !mockScan.running) return Promise.reject(new Error('no scan is running'));
       mockFinish('cancelled');
       return Promise.resolve();
     },
@@ -907,7 +916,7 @@ function mockApi() {
       // Let a human driving ?mock=1 see the close-blocked notice once mid-
       // write, the way main.go's OnBeforeClose emits it for a real refused
       // window close while a writer holds the slot.
-      delay(400).then(() => fireCloseBlocked('an apply is running; the window stays open until it finishes'));
+      delay(400).then(() => fireCloseBlocked({ id, reason: 'an apply is running; the window stays open until it finishes' }));
       delay(200).then(() => {
         if (!mockApplyOp || mockApplyOp.id !== id) return;
         fireApplyProgress({ id, enumerated: Math.floor(candidates / 2), excluded: 5, symlinks: 1, errors: 0, elapsedMs: 200 });

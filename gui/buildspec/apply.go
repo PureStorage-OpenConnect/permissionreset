@@ -835,13 +835,32 @@ func (a *App) InvalidatePreview() {
 	a.scanMu.Unlock()
 }
 
+// CloseBlockedEvent tells the frontend which running Apply kept its window
+// open. ID is zero only when the Apply finished between beginClose's refusal
+// and the payload read; the frontend also accepts older plain-string events.
+type CloseBlockedEvent struct {
+	ID     uint64 `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// closeBlockedInfo returns the id of the Apply that owns the slot at this
+// instant. Reading id and kind under one scanMu hold prevents a completed run
+// from leaving a stale id attached to the next close decision.
+func (a *App) closeBlockedInfo() (uint64, bool) {
+	a.scanMu.Lock()
+	defer a.scanMu.Unlock()
+	if a.scanPhase != scanIdle && a.scanOp == opApply {
+		return a.scanSeq, true
+	}
+	return 0, false
+}
+
 // closeBlocked reports whether an apply owns the slot, in which case the window
 // must not close (the write is not interruptible in this version). Reads, scans
 // and previews never block the close. Used by main.go's OnBeforeClose.
 func (a *App) closeBlocked() bool {
-	a.scanMu.Lock()
-	defer a.scanMu.Unlock()
-	return a.scanPhase != scanIdle && a.scanOp == opApply
+	_, blocked := a.closeBlockedInfo()
+	return blocked
 }
 
 // beginClose is the OnBeforeClose decision: mark the app closing and report

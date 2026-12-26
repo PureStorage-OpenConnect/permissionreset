@@ -21,6 +21,7 @@
 // what an interrupted clean-looking run leaves behind).
 
 import { reportBannerLines } from './reportlines.mjs';
+import { formatCount } from './rate.mjs';
 
 function countsOf(report) {
   const c = (report && report.counts) || {};
@@ -67,7 +68,7 @@ export function scanHeadline(report) {
       return {
         key: 'mismatches',
         headline: 'Some objects differ.',
-        line: c.mismatched + ' objects differ from the spec.',
+        line: formatCount(c.mismatched) + ' objects differ from the spec.',
         tone: 'bad',
         counts,
         primaryAction: { label: 'Preview apply', step: 'apply' },
@@ -99,7 +100,7 @@ export function scanHeadline(report) {
         line:
           c.unreadableDirs === 1
             ? '1 directory could not be read, so its contents were not checked.'
-            : c.unreadableDirs + ' directories could not be read, so their contents were not checked.',
+            : formatCount(c.unreadableDirs) + ' directories could not be read, so their contents were not checked.',
         tone: 'bad',
         counts,
         primaryAction: { label: 'Scan again', step: 'scan' },
@@ -160,7 +161,7 @@ export function applyHeadline(report) {
         key: 'applied',
         headline: 'Objects updated.',
         line:
-          c.written + ' objects written. ' + c.alreadyCorrect + ' already matched and were left alone.',
+          formatCount(c.written) + ' objects written. ' + formatCount(c.alreadyCorrect) + ' already matched and were left alone.',
         tone: 'ok',
         counts,
         primaryAction: { label: 'Verify', step: 'verify' },
@@ -251,7 +252,7 @@ export function previewSummary(report, gate) {
   const c = applyCountsOf(report);
   const out = {
     candidates: c.candidates,
-    candidatesLine: 'Candidates seen: ' + c.candidates + '.',
+    candidatesLine: 'Candidates seen: ' + formatCount(c.candidates) + '.',
     upperBound:
       'A dry run reads no current permissions, so this is the most that could change, not a write set.',
     driftNote: 'Already-correct objects are skipped at apply; new or changed objects since the scan may be written.',
@@ -259,7 +260,7 @@ export function previewSummary(report, gate) {
   };
   if (gate && typeof gate.mismatched === 'number' && isFinite(gate.mismatched)) {
     const t = shortTime(gate.at);
-    out.differedLine = 'Differed at last scan: ' + gate.mismatched + (t ? ' at ' + t : '');
+    out.differedLine = 'Differed at last scan: ' + formatCount(gate.mismatched) + (t ? ' at ' + t : '');
   }
   return out;
 }

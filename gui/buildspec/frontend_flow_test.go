@@ -396,10 +396,10 @@ eq('no-verdict apply is not green', applyHeadline({ verdict: '' }).tone, 'bad');
 // --- preview wording: candidates as an upper bound, differed-at-scan on its
 // own line.
 const ps = previewSummary({ mode: 'preview', verdict: 'preview', counts: { candidates: 8120 } }, { mismatched: 8120, at: '2026-12-18T09:12:00' });
-eq('candidates seen line', ps.candidatesLine, 'Candidates seen: 8120.');
+eq('candidates seen line', ps.candidatesLine, 'Candidates seen: 8,120.');
 ok('upper bound wording', ps.upperBound.indexOf('most that could change, not a write set') >= 0);
 ok('drift disclosed', ps.driftNote.indexOf('new or changed objects since the scan may be written') >= 0);
-ok('differed line separate', ps.differedLine !== null && ps.differedLine.indexOf('Differed at last scan: 8120 at ') === 0);
+ok('differed line separate', ps.differedLine !== null && ps.differedLine.indexOf('Differed at last scan: 8,120 at ') === 0);
 ok('preview summary never says Remaining', JSON.stringify(ps).indexOf('Remaining') < 0);
 eq('no gate, no differed line', previewSummary({ counts: { candidates: 3 } }, null).differedLine, null);
 

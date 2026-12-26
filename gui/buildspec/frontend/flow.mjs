@@ -126,6 +126,30 @@ export function canEnter(state, step) {
   }
 }
 
+// stepLockReason supplies the step bar's one plain lock sentence. Availability
+// still comes only from canEnter; this helper words the condition that failed,
+// without introducing a second navigation rule set.
+export function stepLockReason(state, step) {
+  const s = state || initialFlow();
+  if (canEnter(s, step)) return '';
+  switch (step) {
+    case 'build':
+      if (!s.connected) return 'Connect before building a spec.';
+      return 'Finish Verify before changing the applied spec.';
+    case 'scan':
+      if (!s.connected) return 'Connect before scanning.';
+      return 'Build a spec before Scan.';
+    case 'apply':
+      if (!s.connected) return 'Connect before opening Apply.';
+      return 'Complete a Scan with differences before Apply.';
+    case 'verify':
+      if (!s.connected) return 'Connect before Verify.';
+      return 'Finish Apply before Verify.';
+    default:
+      return 'This step is not available.';
+  }
+}
+
 // canPreview gates the apply step's primary action (the dry run that mints the
 // one-time id). It, not canEnter, is what the design's "Apply unlocked only
 // when the last scan verdict is mismatches AND complete" governs.

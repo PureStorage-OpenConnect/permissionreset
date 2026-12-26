@@ -18,7 +18,7 @@
 //   - The screen heading is focusable (tabindex="-1") so app.js can move
 //     focus to it when the logical screen changes.
 
-import { STEPS, stepStatus } from './flow.mjs';
+import { STEPS, stepStatus, stepLockReason } from './flow.mjs';
 import { scanHeadline, applyHeadline, previewSummary, warningsBlock } from './verdicts.mjs';
 import { confirmState } from './apply-gate-ui.mjs';
 import { cleanPosix } from './folder.mjs';
@@ -26,7 +26,7 @@ import { parseAce, modeText, inheritText, ownerText, objectSummary, groupEntries
 import { treeTags, changedSinceViewed, treeRowMatches, testFolderValue } from './browse.mjs';
 import { plainError } from './errors.mjs';
 import { actionId, actionState } from './actions.mjs';
-import { rateLines } from './rate.mjs';
+import { formatCount, rateLines } from './rate.mjs';
 
 // esc is the ONE escaping helper; every interpolation in this file uses it.
 export function esc(v) {
@@ -151,11 +151,6 @@ export function escAttr(v) {
   return esc(v).replace(/[\u0000-\u001f\u007f]/g, (ch) => '&#' + ch.charCodeAt(0) + ';');
 }
 
-function fmtInt(n) {
-  const x = typeof n === 'number' && isFinite(n) ? Math.trunc(n) : 0;
-  return x.toLocaleString('en-US');
-}
-
 // icon draws from the svg sprite in index.html; only ids this file uses are
 // kept there.
 function icon(name) {
@@ -192,7 +187,7 @@ function verdictBlock(head) {
   const counts = head.counts && head.counts.length
     ? '<ul class="counts">' +
       head.counts
-        .map((c) => '<li class="count"><span class="count__value">' + esc(fmtInt(c.value)) + '</span><span class="count__label">' + esc(c.label) + '</span></li>')
+        .map((c) => '<li class="count"><span class="count__value">' + esc(formatCount(c.value)) + '</span><span class="count__label">' + esc(c.label) + '</span></li>')
         .join('') +
       '</ul>'
     : '';
@@ -394,13 +389,21 @@ export function renderStepBar(flowState, busy) {
       ? ' <svg class="icon steps__spinner" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg><span class="visually-hidden">Connecting</span>'
       : '';
     const mark = st === 'done' ? ' ' + icon('i-check') : '';
-    const lockedWord = st === 'locked' ? '<span class="steps__locked">locked</span>' : '';
-    return (
-      '<li class="steps__item steps__item--' + esc(st) + '"' + aria + '>' +
+    const lockReason = st === 'locked' ? stepLockReason(flowState, step.key) : '';
+    const lockedWord = lockReason
+      ? '<span class="steps__locked">locked</span><span class="visually-hidden">' + esc(lockReason) + '</span>'
+      : '';
+    const title = lockReason ? ' title="' + esc(lockReason) + '"' : '';
+    const contents =
       '<span class="steps__num">' + esc(i + 1) + '</span>' +
-      '<span class="steps__label">' + esc(step.label) + '</span>' + spinner + mark + lockedWord +
-      '</li>'
-    );
+      '<span class="steps__label">' + esc(step.label) + '</span>' + spinner + mark + lockedWord;
+    const opening = '<li class="steps__item steps__item--' + esc(st) + '"' + aria + title + '>';
+    if (st === 'available' || st === 'done') {
+      return opening +
+        '<button type="button" class="steps__button" id="step-enter-' + esc(step.key) + '" data-action="enter-' + esc(step.key) + '" data-step="' + esc(step.key) + '">' +
+        contents + '</button></li>';
+    }
+    return opening + contents + '</li>';
   });
   return '<nav class="steps"><ol class="steps__list" aria-label="Progress">' + items.join('') + '</ol></nav>';
 }
@@ -816,7 +819,7 @@ export function renderScan(vm) {
     return screen(
       heading('Scanning ' + (t.wholeExport ? t.export : t.folder || '')) +
       '<p class="screen__line">Checks existing ACLs without changing them. Creates a temporary test folder.</p>' +
-      '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' found so far</p>' +
+      '<p class="progress">' + esc(formatCount(v.progress && v.progress.enumerated)) + ' found so far</p>' +
       runRateLines({ progress: v.progress }) +
       actionRow([
         primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling),
@@ -975,7 +978,7 @@ export function renderApply(vm) {
     return screen(
       heading('Previewing the apply') +
       '<p class="screen__line">A dry run reads no current permissions and writes nothing.</p>' +
-      '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' seen so far</p>' +
+      '<p class="progress">' + esc(formatCount(v.progress && v.progress.enumerated)) + ' seen so far</p>' +
       runRateLines({ progress: v.progress }) +
       actionRow([primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling)])
     );
@@ -1075,7 +1078,7 @@ export function renderApply(vm) {
     return screen(
       heading('Applying to ' + (t.wholeExport ? t.export : t.folder || '')) +
       '<p class="screen__line">Writing ACLs. A completed ACL write is not rolled back by Stop.</p>' +
-      '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' objects seen so far</p>' +
+      '<p class="progress">' + esc(formatCount(v.progress && v.progress.enumerated)) + ' objects seen so far</p>' +
       runRateLines({ progress: v.progress }) +
       '<p class="stop-note">Stop is not available in this version, and the window cannot be closed until this apply finishes.</p>'
     );
@@ -1129,7 +1132,7 @@ export function renderVerify(vm) {
     return screen(
       heading('Verifying ' + (t.wholeExport ? t.export : t.folder || '')) +
       '<p class="screen__line">Checks existing ACLs without changing them. Creates a temporary test folder.</p>' +
-      '<p class="progress">' + esc(fmtInt(v.progress && v.progress.enumerated)) + ' found so far</p>' +
+      '<p class="progress">' + esc(formatCount(v.progress && v.progress.enumerated)) + ' found so far</p>' +
       runRateLines({ progress: v.progress }) +
       actionRow([primary(v.cancelling ? 'Cancelling' : 'Cancel', 'cancel-scan', !!v.cancelling)])
     );

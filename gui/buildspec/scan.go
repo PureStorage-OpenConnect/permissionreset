@@ -200,6 +200,11 @@ var errApplyRunning = errors.New("an apply is running; wait for it to finish")
 // errNoScanRunning is CancelScan's refusal when there is nothing to cancel.
 var errNoScanRunning = errors.New("no scan is running")
 
+// errOperationFinished is CancelScanByID's refusal when id no longer owns the
+// slot. It never reaches a newer scan, preview or apply: only an exact current
+// id gets as far as the operation-specific cancel rules.
+var errOperationFinished = errors.New("that operation already finished")
+
 // errScanFinishing is CancelScan's refusal once the engine has returned: the
 // verdict cannot be cancelled any more, only saved and reported.
 var errScanFinishing = errors.New("scan is already finishing")
@@ -628,10 +633,31 @@ func surfaceScanError(report *scan.Report, runErr error) string {
 // within scanCancelDrainTimeout, it reports that rather than claiming a stop
 // it cannot prove.
 func (a *App) CancelScan() error {
+	return a.cancelScan(0, false)
+}
+
+// CancelScanByID is the id-scoped frontend binding. A late reply for an old
+// scan or preview returns errOperationFinished without touching the current
+// operation; the exact current id then follows CancelScan's drain and refusal
+// rules. A preflight has no id yet, so this binding refuses it rather than
+// guessing which launch the caller meant. CancelScan remains for existing Go
+// callers and retains the legacy unscoped preflight cancellation behavior.
+func (a *App) CancelScanByID(id uint64) error {
+	return a.cancelScan(id, true)
+}
+
+func (a *App) cancelScan(id uint64, byID bool) error {
 	a.scanMu.Lock()
+	// Validate identity before inspecting the operation kind. In particular a
+	// late cancel for an old preview must not even see the Apply refusal for a
+	// newer writer: it gets "already finished" and changes no Apply state.
+	if byID && (a.scanPhase == scanIdle || a.scanSeq != id) {
+		a.scanMu.Unlock()
+		return errOperationFinished
+	}
 	switch a.scanPhase {
 	case scanIdle:
-		if a.scanPreflight != nil {
+		if !byID && a.scanPreflight != nil {
 			a.scanPreflight.cancelled = true
 			a.scanMu.Unlock()
 			return nil
@@ -652,7 +678,7 @@ func (a *App) CancelScan() error {
 	}
 	cancel := a.scanCancel
 	done := a.scanDone
-	id := a.scanSeq
+	id = a.scanSeq
 	op := a.scanOp
 	a.scanCancelRequested = true
 	a.scanMu.Unlock()
