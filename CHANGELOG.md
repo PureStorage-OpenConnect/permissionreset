@@ -13,26 +13,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The build-spec desktop app (`gui/buildspec`, qualification pending) now builds the spec on one
-  three-pane screen: it proves safe reads once in a test folder you choose (the app creates one
-  temporary folder there and removes it), then reads one object per selection and checks every ACL
-  read against that proof, the connection session and the object's file system. The step bar is
-  clickable (an enterable step is a button that moves between screens only; a locked step says why),
-  Disconnect stops a running Scan or Preview first and refuses during an Apply, and the app asks
-  the backend for the session state when its window regains focus so a lost session shows as
-  disconnected. Cancel names the operation it stops, so a late Cancel cannot stop a newer one, and a
-  Cancel pressed during the folder check before a Scan shows "Stopped before it started" and
-  "Nothing was changed." Closing the window is refused only while an Apply is writing. Live lines
-  and reports show "Objects seen per second" (objects taken up for checking, including objects no
-  rule matches, excluding excluded paths and symbolic links) and "Objects written per second", with
-  comma-grouped counts in a fixed format that does not depend on the system locale. The screens
-  have been exercised in a headless browser engine against a mock backend and through the Go tests
-  (race detector on Linux; vet for Windows and macOS); they have not been checked by hand in a
-  native window, and no rate has been measured. Known rare cases: a reply that never arrives
-  (Connect, session status, preview retirement, the final event of an Apply or Preview) has no
-  in-app recovery, and a Cancel pressed just before the backend registers the folder check is
-  retried once the scan has an id, so the scan can briefly start before it stops. Details are in
-  `docs/build-spec-gui.md`. CI now vets `gui/buildspec` for Windows and macOS, pins Node for the
-  frontend tests and allows 15 minutes for them.
+  three-pane screen: it proves safe reads in a test folder you choose (each proof creates one
+  temporary folder there and removes it), then reads the settled selection under a valid proof and
+  checks each ACL read against that proof, the connection session and the object's file system. The
+  step bar is clickable (an enterable step is a button that only moves between screens; a locked
+  step says why), Disconnect asks a running Scan or Preview to stop first and refuses during an
+  Apply, and the app checks its own local session state when its window regains focus so a lost
+  session shows as disconnected. Cancel names the operation it stops once the run has an id, so a
+  late Cancel cannot stop a newer one, and a Cancel pressed during the folder check before a Scan
+  shows "Stopped before it started" and "Nothing was changed." (a stopped Preview shows "Preview
+  stopped"). Closing the window is refused only
+  while an Apply owns the operation. Live lines and reports show objects seen per second (objects
+  taken up for processing, including objects no rule matches and symbolic-link entries, excluding
+  excluded paths) and, for Apply, objects written per second, with comma-grouped counts in a fixed
+  format that does not depend on the system locale. The screens were exercised in Node tests with
+  a fake DOM and a mock backend and through the Go tests (race detector on Linux; vet for Windows
+  and macOS); they have not been checked by hand in a native window, and no rate has been measured.
+  Known limits: a reply or event that never arrives (Connect, preview retirement, the final event
+  of an Apply or Preview) has no recovery inside the session, and a Cancel pressed just before the
+  backend registers the folder check is repeated by id once the scan has one, so the scan can
+  briefly start before it stops. Details are in `docs/build-spec-gui.md`. CI now vets
+  `gui/buildspec` for Windows and macOS, pins Node for the frontend tests and allows 15 minutes
+  for them.
 - The build-spec desktop app (Stage 3b) now runs the guided linear flow from
   `docs/design-gui-linear-flow.md`: Connect (server, export, uid/gid, and the required folder to
   repair with its whole-export opt-in) → Build spec (two exemplar paths with one-level Browse, a
