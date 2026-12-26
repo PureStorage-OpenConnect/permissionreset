@@ -252,6 +252,14 @@ func scheduledFrontend(t *testing.T) (apiURL, appURL string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if entry.Name() == "app.js" {
+			data = append(data, []byte(`
+// Test-only inspection of the copied controller; production app.js is unchanged.
+globalThis.__sessionProbeCount = () => sessionStatusProbes.size;
+globalThis.__sessionGenFloor = () => S.sessionGenFloor;
+globalThis.__pendingSessionLossCount = () => S.pendingSessionLosses ? S.pendingSessionLosses.size : 0;
+`)...)
+		}
 		if entry.Name() == "api.js" {
 			text := string(data)
 			replacements := [][2]string{

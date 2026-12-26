@@ -152,6 +152,7 @@ const S = {
   // Highest generation already detached locally. A later Disconnect cannot
   // erase it; delayed session:lost events at or below it stay harmless.
   sessionGenFloor: 0,
+  pendingSessionLosses: new Map(),
   // connectRes is the last Connect's result: {root, warnings, gen, identity}.
   connectRes: null,
   // applyLast freezes the scope the running/finished apply walked, so the
@@ -181,8 +182,16 @@ let actionInProgress = false;
 // small helpers
 // ---------------------------------------------------------------------
 
+function normalizeCredentialToken(value) {
+  return String(value === undefined || value === null ? '' : value).replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+}
+
+function normalizeAuxGids(text) {
+  return String(text || '').split(',').map(normalizeCredentialToken).join(',');
+}
+
 function id32(s) {
-  const t = String(s === undefined || s === null ? '' : s).trim();
+  const t = normalizeCredentialToken(s);
   if (!/^\d+$/.test(t)) return false;
   return Number(t) <= 4294967295;
 }
@@ -197,7 +206,7 @@ function auxGidsValid(text) {
   const raw = String(text || '').trim();
   if (!raw) return true;
   return raw.split(',').every((part) => {
-    const value = part.trim();
+    const value = normalizeCredentialToken(part);
     if (!/^\+?\d+$/.test(value)) return false;
     const numeric = Number(value);
     return Number.isSafeInteger(numeric) && numeric >= 0;
@@ -914,6 +923,7 @@ async function loadExports() {
 
 function finishDisconnected(applyRecord, teardownError) {
   noteDetachedGeneration(S.sessionGen);
+  retireSessionStatusProbes();
   resetCancelState();
   clearRunErrors();
   S.proofInFlight = false;
@@ -1008,10 +1018,7 @@ async function doConnect() {
   S.proofFlight = null;
   const applyRefusalCouldPreserve = operation('apply').phase === 'running' || operation('apply').phase === 'unknown';
   if (!applyRefusalCouldPreserve) {
-    noteDetachedGeneration(S.sessionGen);
-    resetCancelState();
     clearRunErrors();
-    retireAll(S.ops, 'replaced by a new Connect');
     // End the old UI proof at Connect start, not after the handshake. This also
     // cancels an arrow-settle timer before it can issue another old-proof read.
     endProof();
@@ -1029,10 +1036,11 @@ async function doConnect() {
       transport: 'userspace',
       server: S.form.server.trim(),
       export: S.form.export.trim(),
-      authUid: Number(S.form.uid),
-      authGid: Number(S.form.gid),
+      authUid: Number(normalizeCredentialToken(S.form.uid)),
+      authGid: Number(normalizeCredentialToken(S.form.gid)),
     };
-    if (S.form.gids.trim()) req.authGids = S.form.gids.trim();
+    const authGids = normalizeAuxGids(S.form.gids);
+    if (authGids) req.authGids = authGids;
     const to = Number(S.form.rpcTimeoutMs);
     if (S.form.rpcTimeoutMs.trim() && isFinite(to) && to > 0) req.rpcTimeoutMs = to;
     const rb = Number(S.form.retryBudget);
@@ -1045,7 +1053,10 @@ async function doConnect() {
     clearCloseBlocked();
     // Commit is the ownership boundary: a Stop started while the replacement
     // reply was outstanding cannot gate operations of the committed session.
+    noteDetachedGeneration(S.sessionGen);
+    retireSessionStatusProbes();
     resetCancelState();
+    retireAll(S.ops, 'replaced by a committed Connect');
     connectionEstablished(S.ops);
     S.applyDisconnectUnknown = false;
     S.dialog = null;
@@ -1081,6 +1092,7 @@ async function doConnect() {
     loadExports();
     if (S.flow.current === 'build') initBuildTree();
     render();
+    flushPendingSessionLoss(S.sessionGen);
   } catch (e) {
     if (S.connectAttempt === attempt) {
       const raw = (e && e.message) || String(e);
@@ -1089,6 +1101,7 @@ async function doConnect() {
         // Go has already detached the old session before a replacement dial.
         // Fail closed except for the exact refusal that proves the old Apply
         // and its connection were left alone.
+        retireAll(S.ops, 'connection replaced by a failed Connect');
         connectionEstablished(S.ops);
         endProof();
         S.browse = initialBrowse(S.browse);
@@ -1102,6 +1115,7 @@ async function doConnect() {
         S.flow = reduce(S.flow, { type: 'newSpec' });
         S.flow = reduce(S.flow, { type: 'disconnected' });
       }
+      flushPendingSessionLoss(S.sessionGen);
       showError('connect', raw);
     }
   } finally {
@@ -2038,6 +2052,10 @@ onApplyDone(handleApplyDone);
 
 const sessionStatusProbes = new Map();
 
+function retireSessionStatusProbes() {
+  sessionStatusProbes.clear();
+}
+
 // reconcileSessionStatus covers a missed session:lost event: window focus and
 // session-dependent failures ask the backend directly. Each connection owns an
 // independent in-flight record, so an old held probe cannot block a new session
@@ -2058,6 +2076,7 @@ async function reconcileSessionStatus() {
   probe.inFlight = true;
   try {
     const status = await api.sessionStatus();
+    if (sessionStatusProbes.get(generation) !== probe) return;
     if (!status || !S.flow.connected || generation !== S.sessionGen) return;
     if (status.connected === false) {
       handleSessionLost({ reason: 'The session is no longer connected.', gen: generation });
@@ -2077,12 +2096,27 @@ async function reconcileSessionStatus() {
   }
 }
 
+function flushPendingSessionLoss(gen) {
+  const pending = typeof gen === 'number' ? S.pendingSessionLosses.get(gen) : null;
+  S.pendingSessionLosses.clear();
+  if (!pending) return;
+  S.connecting = false;
+  if (S.busyPhase === 'connecting') S.busyPhase = '';
+  handleSessionLost(pending);
+}
+
 function handleSessionLost(payload) {
   // session:lost carries {reason, gen} (Go SessionLostEvent). An event whose
   // generation is OLDER than the live session's belongs to a session a newer
   // Connect already replaced: its teardown must not clear THIS session's
   // screen (review item 13). Untagged events (older backend) still pass.
   const pl = payload && typeof payload === 'object' ? payload : { reason: String(payload || '') };
+  if (S.connecting && typeof pl.gen === 'number') {
+    // Connect's returned generation is the commit proof. Until it arrives a
+    // loss cannot be matched safely to a live session, so retain it by id.
+    S.pendingSessionLosses.set(pl.gen, pl);
+    return;
+  }
   if (typeof pl.gen === 'number') {
     // The floor survives Disconnect (sessionGen becomes null). An old loss at
     // or below it, or one for anything except the currently live generation,
@@ -2091,6 +2125,8 @@ function handleSessionLost(payload) {
     if (typeof S.sessionGen !== 'number' || pl.gen !== S.sessionGen) return;
   }
   noteDetachedGeneration(typeof pl.gen === 'number' ? pl.gen : S.sessionGen);
+  retireSessionStatusProbes();
+  S.pendingSessionLosses.clear();
   if (S.connecting) S.connectAttempt++; // retire only the attempt detached here
   S.connecting = false;
   if (S.busyPhase === 'connecting') S.busyPhase = '';
