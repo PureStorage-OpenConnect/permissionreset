@@ -315,6 +315,21 @@ async function waitForInvalidation(name, token) {
   return generation === S.ops.gen && operation(name).token === token && operationRunning(name);
 }
 
+// launchCanDispatch is the last ownership check before a backend call. An await
+// can outlive its session or overlap replacement Connect, so operation-token
+// validity alone is not enough to let a delayed launch start another session's
+// work. Calls that already dispatched keep their existing ownership semantics.
+function launchCanDispatch(name, token, generation) {
+  return !S.connecting && generation === S.sessionGen && operation(name).token === token && operationRunning(name);
+}
+
+function abandonUndispatchedLaunch(name, token) {
+  // Nothing reached the backend: retire only this local token and repaint the
+  // resulting idle state. A late reply/event still has no authority, and no
+  // global error screen replaces whatever step the operator chose meanwhile.
+  if (settleOp(S.ops, name, token, 'canceled')) render();
+}
+
 // scopeChanged is the one answer to "the scope moved under a finished
 // result": bump the revision (stamps in-flight launches stale), void the
 // flow's downstream state, and drop any outstanding backend preview id.
@@ -1636,6 +1651,7 @@ async function startScanCommon(asVerify) {
     return;
   }
   S.flow = reduce(S.flow, { type: 'scanStarted' });
+  const generation = S.sessionGen;
   const token = beginOp(S.ops, 'scan', { inputRev: S.inputRev, mode: asVerify ? 'verify' : 'scan' });
   S.scan.progress = null;
   (asVerify ? S.verify : S.scan).errorText = '';
@@ -1653,7 +1669,11 @@ async function startScanCommon(asVerify) {
     verify: !!asVerify,
   };
   if (isMock) req.total = 315; // mock-only knob: a short walk to watch
-  if (S.invalidating && !(await waitForInvalidation('scan', token))) return;
+  const invalidationReady = !S.invalidating || await waitForInvalidation('scan', token);
+  if (!invalidationReady || !launchCanDispatch('scan', token, generation)) {
+    abandonUndispatchedLaunch('scan', token);
+    return;
+  }
   api.startScan(req).then((res) => {
     const launch = launchReply(S.ops, 'scan', token, res);
     if (!launch.accepted) return;
@@ -1773,6 +1793,7 @@ async function launchPreview() {
   // the operator clicked "Preview apply again" and got the old write's
   // summary instead of the new dry run's.
   S.applyOp.shownResult = false;
+  const generation = S.sessionGen;
   const token = beginOp(S.ops, 'preview', { inputRev: S.inputRev });
   S.preview.progress = null;
   S.preview.errorText = '';
@@ -1782,7 +1803,11 @@ async function launchPreview() {
   // the backend re-derives the same fact from the scan's frozen root.
   const t = committedTarget();
   const whole = !!(t.export && t.folder && cleanPosix(t.folder) === cleanPosix(t.export));
-  if (S.invalidating && !(await waitForInvalidation('preview', token))) return;
+  const invalidationReady = !S.invalidating || await waitForInvalidation('preview', token);
+  if (!invalidationReady || !launchCanDispatch('preview', token, generation)) {
+    abandonUndispatchedLaunch('preview', token);
+    return;
+  }
   api.previewApply({ wholeExport: whole })
     .then((res) => {
       const launch = launchReply(S.ops, 'preview', token, res);
