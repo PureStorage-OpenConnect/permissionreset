@@ -347,12 +347,10 @@ func (a *App) launchScan(ctx context.Context, gen uint64, s sess, req ScanReques
 		a.scanMu.Unlock()
 	}()
 	if err := s.StatDir(root); err != nil {
-		a.scanMu.Lock()
-		cancelled := preflight.cancelled
-		a.scanMu.Unlock()
-		if cancelled {
-			return ScanStartResult{}, errScanStartCancelled
-		}
+		// Cancel marks only preflight state; it cannot cause the server's
+		// answer. A real StatDir error therefore wins over a pending cancel.
+		// The claim-loop check below still refuses a start after a successful
+		// StatDir followed by Cancel.
 		switch {
 		case errors.Is(err, speccapture.ErrDirMissing):
 			return ScanStartResult{}, fmt.Errorf("The folder %s does not exist on the server.", root)
