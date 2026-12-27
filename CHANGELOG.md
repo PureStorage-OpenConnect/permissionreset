@@ -13,19 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The build-spec desktop app (`gui/buildspec`, qualification pending) now builds the spec on one
-  three-pane screen: it proves safe reads in a test folder you choose (each proof creates one
-  temporary folder there and removes it), then reads the settled selection under a valid proof and
+  three-pane screen: it proves safe reads in a test folder you choose (a successful proof creates one
+  temporary folder there and removes it; cleanup can fail and is then reported), then reads the settled selection under a valid proof and
   checks each ACL read against that proof, the connection session and the object's file system. The
   step bar is clickable (an enterable step is a button that only moves between screens; a locked
   step says why), Disconnect asks a running Scan or Preview to stop first and refuses during an
   Apply, and the app checks its own local session state when its window regains focus so a lost
-  session shows as disconnected. Cancel names the operation it stops once the run has an id, so a
+  session shows as disconnected. Cancel names the operation it stops once the screen has the run's id, so a
   late Cancel cannot stop a newer one, and a Cancel pressed during the folder check before a Scan
   shows "Stopped before it started" and "Nothing was changed." (a stopped Preview shows "Preview
   stopped"). Closing the window is refused only
-  while an Apply owns the operation. Live lines and reports show objects seen per second (objects
-  taken up for processing, including objects no rule matches and symbolic-link entries, excluding
-  excluded paths) and, for Apply, objects written per second, with comma-grouped counts in a fixed
+  while an Apply owns the operation, which includes saving its report. Live lines show the objects seen so far and their average rate; finished
+  reports show objects seen per second (objects taken up for processing, including objects no rule
+  matches and symbolic-link entries, excluding excluded paths) and, for an Apply report, objects
+  written per second, with comma-grouped counts in a fixed
   format that does not depend on the system locale. The screens were exercised in Node tests with
   a fake DOM and a mock backend and through the Go tests (race detector on Linux; vet for Windows
   and macOS); they have not been checked by hand in a native window, and no rate has been measured.

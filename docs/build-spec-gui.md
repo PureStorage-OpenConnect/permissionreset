@@ -127,8 +127,9 @@ window" below says how the bar, Disconnect, Cancel and the window close behave.
    nothing-compared, incomplete or cancelled run does not. A running scan can be cancelled with
    Cancel. Cancel pressed during the folder check that comes before a Scan or Verify starts shows
    "Stopped before it started" and "Nothing was changed.", not an error. A Preview that was stopped
-   shows "Preview stopped" and "Nothing was changed. Scan again to preview."; Apply stays locked
-   until a new Scan finds differences.
+   while its screen is shown says "Preview stopped" and "Nothing was changed. Scan again to
+   preview." and locks Apply until a new Scan finds differences. A stop that lands after the
+   operator has left that screen, or after the inputs changed, publishes no result at all.
 4. **Apply.** A dry-run preview first — it counts candidates, says they are the most that could
    change, and issues a single-use confirmation id. The confirm screen names the folder, states
    that writes cannot be undone and another client can still write, and needs both acknowledgement
@@ -161,16 +162,17 @@ the apply authorization do not carry over to a new connection.
 
 **Cancel.** Cancel is offered while a Scan, Preview or Verify runs and waits, for a bounded time,
 until the run has stopped. A scan that had started reports "Scan stopped." There is no Cancel
-during Apply (the write cannot be interrupted in this version). Once a run has an id, a Cancel
-names that id, so a late Cancel for a finished operation cannot stop a newer one. Before the run
-has an id (during the folder check) a Cancel can only name the connection it was pressed on; if it
-is refused or arrives too early it is repeated by id once the id is known, so the scan can start
+during Apply (the write cannot be interrupted in this version). Once the screen has received a
+run's id, a Cancel names that id, so a late Cancel for a finished operation cannot stop a newer one.
+Before that (during the folder check) a Cancel can only name the connection it was pressed on and
+only marks the check as cancelled; it does not wait for the check to return. If the run turns out to
+be running when its launch reply arrives, the Cancel is repeated by id, so the scan can start
 briefly before it stops. While a Cancel is still being handled, or while a Preview the operator
 left is still running, Scan, Preview, Apply and Verify wait ("Wait for Stop to finish." and "Wait
 for the earlier preview to finish.").
 
-**Closing the window.** While an Apply owns the operation (from its start until its result is
-saved, including the moments after the last write), closing the window is refused and the app says
+**Closing the window.** While an Apply owns the operation (from its start until it releases it,
+which includes saving its report after the last write), closing the window is refused and the app says
 the window stays open until the apply finishes; the notice goes away when that Apply ends, and a
 later close is accepted. Closing during a Scan, a Preview or a read is allowed.
 
@@ -182,13 +184,14 @@ at most one decimal, and a rate above zero but below 0.1 as "<0.1"; a rate above
 shown as 0. Elapsed times show at most one decimal.
 
 While a run is going, the live line shows the objects seen so far, the elapsed time and an average
-("objects/s average"), for Apply as well. The finished report shows "Objects seen per second" and,
-for Apply, "Objects written per second". "Seen" counts the objects the run took up for processing:
+("objects/s average"), for Apply as well. The finished report shows "Objects seen per second" and, for an
+Apply report with usable timing and counts, "Objects written per second" (the live line shows only
+the seen average). "Seen" counts the objects the run took up for processing:
 excluded paths are pruned and not counted, symbolic links are counted as entries but never followed,
 and objects that no spec rule matches ("Not compared") are included. It is therefore not the number
 of objects that differ and not the number that were changed; Apply's written count is the objects it
-updated. A run shorter than one second shows "too short to measure" instead of a rate, and a report
-of a run that did not complete says "(until it stopped)".
+updated. A run shorter than one second shows "too short to measure" instead of a rate, and a rate in the
+report of a run that did not complete is labelled "(until it stopped)".
 
 ## Scan
 
@@ -237,9 +240,10 @@ dies with any new scan, reconnect or Back from the confirm screen.
 
 Known limits of this build. If a reply or event never arrives (a Connect, the call that retires a
 Preview, or the final event of an Apply or Preview), the app has no recovery for it inside the
-session: close and reopen the app, then run Scan or Verify again to see what the folder holds. A
-reconnect does not help while the Connect itself is the call that is hanging. These cases need a
-transport fault and have not been seen. A Cancel pressed during the folder check can also hide that
+session: close and reopen the app, reconnect and run a new Scan to see what the folder holds
+(Verify stays locked until an Apply has finished in the running session). A reconnect does not
+help while the Connect itself is the call that is hanging. There is no tracked test or field
+evidence about how often this happens. A Cancel pressed during the folder check can also hide that
 check's own error, for example a missing folder, behind the "Stopped before it started" text. The app has not been
 qualified on real arrays. Its screens were exercised in Node tests with a fake DOM and a mock
 backend, not by hand in a Windows, macOS or Linux window, and no scan or apply rate has been
