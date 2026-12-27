@@ -675,6 +675,14 @@ func (a *App) cancelScan(id uint64, byID bool, generation *uint64) error {
 		a.scanMu.Unlock()
 		return errNoScanRunning
 	case scanFinishing:
+		// A previous run's finishing report must not hide a newly registered
+		// folder check. Only the no-ID paths may cancel that preflight; by-ID
+		// retains its finishing refusal, just like an idle slot with no preflight.
+		if !byID && a.scanPreflight != nil {
+			a.scanPreflight.cancelled = true
+			a.scanMu.Unlock()
+			return nil
+		}
 		a.scanMu.Unlock()
 		return errScanFinishing
 	}
