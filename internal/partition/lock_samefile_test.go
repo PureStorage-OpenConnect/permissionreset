@@ -85,9 +85,11 @@ func TestLockDirStillJoinsSeparateLegacyFile(t *testing.T) {
 	// The new lock exists as its own file (a previous current-binary run
 	// created it), so the SameFile check must not excuse this run from
 	// joining -- and holding -- the legacy lock.
-	if _, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+	newLockFile, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer newLockFile.Close()
 	if fi1, e1 := os.Stat(legacy); e1 != nil {
 		t.Fatal(e1)
 	} else if fi2, e2 := os.Stat(filepath.Join(dir, lockName)); e2 != nil {

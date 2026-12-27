@@ -410,11 +410,6 @@ func (r *recordingTransport) ReadDir(ref transport.Ref) ([]transport.Dirent, err
 	return r.Transport.ReadDir(ref)
 }
 
-func (r *recordingTransport) writeCount() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.writes
-}
 func (r *recordingTransport) offending() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
