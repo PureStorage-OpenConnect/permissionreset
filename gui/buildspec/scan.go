@@ -415,6 +415,13 @@ func (a *App) launchScan(ctx context.Context, gen uint64, s sess, req ScanReques
 		// re-validate every condition above, instead of refusing an operation
 		// the finished one just authorized.
 		if !a.waitForSlotIdleLocked() {
+			if preflight.cancelled {
+				// Cancel while the bounded wait ran in the background: the
+				// folder check succeeded, but this launch may not claim the slot.
+				a.scanMu.Unlock()
+				cancel()
+				return ScanStartResult{}, errScanStartCancelled
+			}
 			busy := a.busyErrLocked()
 			a.scanMu.Unlock()
 			cancel()
