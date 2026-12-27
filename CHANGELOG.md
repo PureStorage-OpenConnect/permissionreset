@@ -29,11 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written per second, with comma-grouped counts in a fixed
   format that does not depend on the system locale. The screens were exercised in Node tests with
   a fake DOM and a mock backend and through the Go tests (race detector on Linux; vet for Windows
-  and macOS); earlier revisions were also run in a native Windows window and one was used by hand there, but the current revision has not been checked in a native window, and no rate has been measured.
+  and macOS); the code of this revision was built and checked in a native Windows WebView2 window (input injected and UI Automation, no blocker found) and the GUI Go tests passed on Windows. Not yet checked: real mouse and keyboard use, IME, macOS and Linux windows, a measured rate from a real run, and real permission errors or dropped connections during the folder check (both were simulated). Array qualification is still pending.
   Known limits: a reply or event that never arrives (Connect, preview retirement, the final event
   of an Apply or Preview) has no recovery inside the session, and a Cancel pressed just before the
   backend registers the folder check is repeated by id once the scan has one, so the scan can
-  briefly start before it stops. Details are in `docs/build-spec-gui.md`. CI now vets
+  briefly start before it stops. A missing folder, a path that is not a folder, or a permission error in
+  the folder check shows a general message, with the reason under Details. Details are in `docs/build-spec-gui.md`. CI now vets
   `gui/buildspec` for Windows and macOS, pins Node for the frontend tests and allows 15 minutes
   for them.
 - The build-spec desktop app (Stage 3b) now runs the guided linear flow from

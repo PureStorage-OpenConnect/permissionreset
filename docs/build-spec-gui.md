@@ -247,9 +247,12 @@ session: close and reopen the app, reconnect and run a new Scan to see what the 
 help while the Connect itself is the call that is hanging. There is no tracked test or field
 evidence about how often this happens. The app has not been qualified on real arrays, and no scan or apply
 rate has been measured with it. Its screens were exercised in Node tests with a fake DOM and a mock
-backend. Earlier revisions were also run in a native Windows window, with input injected into the
-window, and one earlier revision was used by hand there; the current revision has not been checked
-in a native Windows, macOS or Linux window yet.
+backend. The code of this revision was built and checked in a native Windows WebView2 window, with
+input injected into the window and through UI Automation, and no blocker was found; the GUI Go tests
+passed on Windows. Not yet checked: real mouse and keyboard use of this revision, IME input, macOS and
+Linux windows, a measured rate from a real run, and real permission errors or dropped connections
+during the folder check (both were simulated). A missing folder, a path that is not a folder, or a
+permission error in the folder check shows a general message, with the reason under Details.
 
 Build spec browse uses userspace transport only; kernel transport browse reads are refused. Kernel
 root `/` containment works, but kernel transport pins no handles. The ACL fence is client-wide and
