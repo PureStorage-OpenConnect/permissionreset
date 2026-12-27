@@ -126,7 +126,9 @@ window" below says how the bar, Disconnect, Cancel and the window close behave.
    Details). The verdict decides what unlocks next: differences open the Apply preview; a clean,
    nothing-compared, incomplete or cancelled run does not. A running scan can be cancelled with
    Cancel. Cancel pressed during the folder check that comes before a Scan or Verify starts shows
-   "Stopped before it started" and "Nothing was changed.", not an error. A Preview that was stopped
+   "Stopped before it started" and "Nothing was changed." when the check itself succeeded; if the
+   check fails (a missing folder, a path that is not a folder, a refused read, a lost session), that
+   error is shown even though Cancel was pressed. A Preview that was stopped
    while its screen is shown says "Preview stopped" and "Nothing was changed. Scan again to
    preview." and locks Apply until a new Scan finds differences. A stop that lands after the
    operator has left that screen, or after the inputs changed, publishes no result at all.
@@ -243,11 +245,11 @@ Preview, or the final event of an Apply or Preview), the app has no recovery for
 session: close and reopen the app, reconnect and run a new Scan to see what the folder holds
 (Verify stays locked until an Apply has finished in the running session). A reconnect does not
 help while the Connect itself is the call that is hanging. There is no tracked test or field
-evidence about how often this happens. A Cancel pressed during the folder check can also hide that
-check's own error, for example a missing folder, behind the "Stopped before it started" text. The app has not been
-qualified on real arrays. Its screens were exercised in Node tests with a fake DOM and a mock
-backend, not by hand in a Windows, macOS or Linux window, and no scan or apply rate has been
-measured with it.
+evidence about how often this happens. The app has not been qualified on real arrays, and no scan or apply
+rate has been measured with it. Its screens were exercised in Node tests with a fake DOM and a mock
+backend. Earlier revisions were also run in a native Windows window, with input injected into the
+window, and one earlier revision was used by hand there; the current revision has not been checked
+in a native Windows, macOS or Linux window yet.
 
 Build spec browse uses userspace transport only; kernel transport browse reads are refused. Kernel
 root `/` containment works, but kernel transport pins no handles. The ACL fence is client-wide and

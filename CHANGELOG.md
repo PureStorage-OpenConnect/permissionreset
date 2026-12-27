@@ -21,15 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Apply, and the app checks its own local session state when its window regains focus so a lost
   session shows as disconnected. Cancel names the operation it stops once the screen has the run's id, so a
   late Cancel cannot stop a newer one, and a Cancel pressed during the folder check before a Scan
-  shows "Stopped before it started" and "Nothing was changed." (a stopped Preview shows "Preview
-  stopped"). Closing the window is refused only
+  shows "Stopped before it started" and "Nothing was changed." when the check succeeded (a real
+  error from the check is still shown as that error; a stopped Preview shows "Preview stopped"). Closing the window is refused only
   while an Apply owns the operation, which includes saving its report. Live lines show the objects seen so far and their average rate; finished
   reports show objects seen per second (objects taken up for processing, including objects no rule
   matches and symbolic-link entries, excluding excluded paths) and, for an Apply report, objects
   written per second, with comma-grouped counts in a fixed
   format that does not depend on the system locale. The screens were exercised in Node tests with
   a fake DOM and a mock backend and through the Go tests (race detector on Linux; vet for Windows
-  and macOS); they have not been checked by hand in a native window, and no rate has been measured.
+  and macOS); earlier revisions were also run in a native Windows window and one was used by hand there, but the current revision has not been checked in a native window, and no rate has been measured.
   Known limits: a reply or event that never arrives (Connect, preview retirement, the final event
   of an Apply or Preview) has no recovery inside the session, and a Cancel pressed just before the
   backend registers the folder check is repeated by id once the scan has one, so the scan can
