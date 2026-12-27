@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/auditproof"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/speccapture"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
@@ -76,6 +77,12 @@ var ErrSessionLost = errors.New("session: connection to the server was lost")
 // ErrExpired reports that the session outlived its idle timeout, or was
 // already closed, before this call was made.
 var ErrExpired = errors.New("session: expired after idle timeout")
+
+// ErrBrowseNeedsUserspace reports that proof-bound GUI reads require the
+// userspace transport; kernel paths cannot pin the later ACL read's object.
+var ErrBrowseNeedsUserspace = errors.New("browse reads need the userspace transport")
+
+var errBrowseNeedsUserspace = ErrBrowseNeedsUserspace
 
 // backend is the narrow surface Session needs from either transport. It
 // embeds speccapture.Reader so Session.Capture can pass it straight through.
@@ -213,7 +220,13 @@ func (s *Session) enter() (func(), error) {
 		return func() {}, ErrExpired
 	}
 	s.lastUsed = s.now()
-	return s.mu.Unlock, nil
+	return func() {
+		// Admission alone is not activity for an operation that outlives the
+		// idle interval. Completion is activity too; refresh while the session
+		// lock is still held so the idle tick cannot observe a stale timestamp.
+		s.lastUsed = s.now()
+		s.mu.Unlock()
+	}, nil
 }
 
 // underRoot checks that p is an absolute forward-slash path under root.
@@ -229,16 +242,24 @@ func underRoot(p, root string, allowRoot bool) error {
 	}
 	clean := path.Clean(p)
 	rootClean := path.Clean(root)
+	// The root "/" is its own case: the generic prefix rootClean+"/" is
+	// "//", which no clean slash path starts with, so every path under a
+	// session rooted at "/" -- a whole-server connection -- would read as
+	// outside the root. Same shape as spec.RelToRoot's root-"/" case.
+	prefix := rootClean + "/"
+	if rootClean == "/" {
+		prefix = "/"
+	}
 	if clean == rootClean {
 		if allowRoot {
 			return nil
 		}
 		return fmt.Errorf("path %q is the session root %q; give a path inside it", p, root)
 	}
-	if !strings.HasPrefix(clean, rootClean+"/") {
+	if !strings.HasPrefix(clean, prefix) {
 		return fmt.Errorf("path %q is not inside %q", p, root)
 	}
-	rel := strings.TrimPrefix(clean, rootClean+"/")
+	rel := strings.TrimPrefix(clean, prefix)
 	if rel == ".." || strings.Contains(rel, "/../") || strings.HasSuffix(rel, "/..") || strings.HasPrefix(rel, "../") {
 		return fmt.Errorf("path %q contains a '..' component that escapes %q", p, root)
 	}
@@ -262,12 +283,97 @@ func (s *Session) checkPath(p string, allowRoot bool) error {
 			}
 			return fmt.Errorf("path %q is the session root %q; give a path inside it", p, s.root)
 		}
-		if !strings.HasPrefix(abs, rootClean+string(filepath.Separator)) {
+		prefix := rootClean + string(filepath.Separator)
+		if rootClean == string(filepath.Separator) {
+			prefix = rootClean
+		}
+		if !strings.HasPrefix(abs, prefix) {
 			return fmt.Errorf("path %q is not inside %q", p, s.root)
 		}
 		return nil
 	}
 	return underRoot(p, s.root, allowRoot)
+}
+
+// browsePath validates one ProveReads or ReadObject path and returns the clean
+// path the backend must receive. Kernel parent directories are resolved so a
+// symlink cannot redirect an operation outside the session root again after the
+// lexical check. A proof directory itself must also resolve strictly inside
+// the root; ReadObject leaves its final component unresolved so Stat can reject
+// a symlink there.
+func (s *Session) browsePath(p string, probe bool) (string, error) {
+	if err := s.checkPath(p, !probe); err != nil {
+		return "", err
+	}
+	if s.transport != Kernel {
+		return path.Clean(p), nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %q: %w", p, err)
+	}
+	clean := filepath.Clean(abs)
+	rootClean := filepath.Clean(s.root)
+	if !probe && clean == rootClean {
+		return clean, nil
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(rootClean)
+	if err != nil {
+		return "", fmt.Errorf("resolve session root %q: %w", s.root, err)
+	}
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(clean))
+	if err != nil {
+		return "", fmt.Errorf("resolve parent directory of %q: %w", p, err)
+	}
+	if !resolvedInsideRoot(resolvedParent, resolvedRoot, true) {
+		return "", fmt.Errorf("path %q resolves outside the session root %q", p, s.root)
+	}
+	if probe {
+		resolvedProbe, err := filepath.EvalSymlinks(clean)
+		if err != nil {
+			return "", fmt.Errorf("resolve probe directory %q: %w", p, err)
+		}
+		if !resolvedInsideRoot(resolvedProbe, resolvedRoot, false) {
+			return "", fmt.Errorf("probe directory %q resolves outside the session root %q", p, s.root)
+		}
+	}
+	return clean, nil
+}
+
+// resolvedInsideRoot compares EvalSymlinks results with a path-separator
+// boundary, so root /mnt/vol does not match its sibling /mnt/volume.
+func resolvedInsideRoot(p, root string, allowRoot bool) bool {
+	if p == root {
+		return allowRoot
+	}
+	prefix := root
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	return strings.HasPrefix(p, prefix)
+}
+
+// hasTerminalSessionStatus walks both single- and multi-error unwrap trees.
+// A non-terminal StatusError elsewhere in the tree must not hide a terminal one.
+func hasTerminalSessionStatus(err error) bool {
+	if err == nil {
+		return false
+	}
+	if statusErr, ok := err.(*nfs41.StatusError); ok &&
+		(statusErr.Status == nfs41.NFS4ERR_DEADSESSION || statusErr.Status == nfs41.NFS4ERR_BADSESSION) {
+		return true
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, cause := range wrapped.Unwrap() {
+			if hasTerminalSessionStatus(cause) {
+				return true
+			}
+		}
+	case interface{ Unwrap() error }:
+		return hasTerminalSessionStatus(wrapped.Unwrap())
+	}
+	return false
 }
 
 // classifyLost wraps err with ErrSessionLost when it looks like a dropped
@@ -282,14 +388,30 @@ func classifyLost(err error) error {
 		errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %v", ErrSessionLost, err)
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, nfs41.ErrConnClosed) {
+		return fmt.Errorf("%w: %w", ErrSessionLost, err)
+	}
+	if hasTerminalSessionStatus(err) {
+		return fmt.Errorf("%w: %w", ErrSessionLost, err)
 	}
 	var netErr *net.OpError
 	if errors.As(err, &netErr) {
-		return fmt.Errorf("%w: %v", ErrSessionLost, err)
+		return fmt.Errorf("%w: %w", ErrSessionLost, err)
 	}
 	return err
+}
+
+// ownerSessionLoss inspects errors that speccapture deliberately hides behind
+// an "unavailable" display state. Only a terminal transport failure changes
+// the Session result; ordinary owner failures remain display-only.
+func ownerSessionLoss(errs ...error) error {
+	for _, err := range errs {
+		if lost := classifyLost(err); errors.Is(lost, ErrSessionLost) {
+			return lost
+		}
+	}
+	return nil
 }
 
 const (
@@ -360,18 +482,45 @@ func (s *Session) Exports(ctx context.Context) ([]string, bool, error) {
 		if errors.Is(err, nfs41.ErrDiscoveryUnsupported) {
 			return nil, false, nil
 		}
-		return nil, false, classifyLost(err)
+		// Discovery uses its own connection. Its transport errors, including
+		// BADSESSION/DEADSESSION, say nothing about the installed session.
+		return nil, false, err
 	}
 	sort.Strings(names)
 	return names, true, nil
+}
+
+// StatDir confirms that p names an existing directory without reading its ACL
+// or requiring a safe-read proof. It follows the browse path rules: only the
+// userspace transport supports it, and p must be the session root or inside it.
+// A symbolic link is not accepted as the directory itself.
+func (s *Session) StatDir(p string) error {
+	unlock, err := s.enter()
+	defer unlock()
+	if err != nil {
+		return err
+	}
+	if s.transport != Userspace {
+		return ErrBrowseNeedsUserspace
+	}
+	clean, err := s.browsePath(p, false)
+	if err != nil {
+		return err
+	}
+	if err := speccapture.CheckWorkDir(s.backend, clean, "directory"); err != nil {
+		return classifyLost(err)
+	}
+	return nil
 }
 
 // Capture reads the ACLs from dir and file, which must both be paths under
 // s.Root(), and returns the same speccapture.Result the build-spec CLI
 // produces for the same opts. Argument-order and validation errors from
 // speccapture.Capture pass through unchanged; only a dropped connection is
-// classified as ErrSessionLost.
-func (s *Session) Capture(dir, file string, opts speccapture.Options) (*speccapture.Result, error) {
+// classified as ErrSessionLost. onProofFailure, when non-nil, runs under the
+// session lock after an ErrAuditPrivilege or ErrAuditNotRetained capture error
+// and before any operation queued behind the capture can be admitted.
+func (s *Session) Capture(dir, file string, opts speccapture.Options, onProofFailure func()) (*speccapture.Result, error) {
 	unlock, err := s.enter()
 	defer unlock()
 	if err != nil {
@@ -390,9 +539,98 @@ func (s *Session) Capture(dir, file string, opts speccapture.Options) (*speccapt
 	}
 	res, err := speccapture.CaptureWithOptions(s.backend, transport.Ref{Path: dir}, transport.Ref{Path: file}, opts)
 	if err != nil {
+		// Revocation must precede the deferred unlock: a read queued behind this
+		// capture re-vets its proof before every ACL stage. Do this before reporting
+		// a joined cleanup loss so terminal transport failure cannot skip revocation.
+		if onProofFailure != nil &&
+			(errors.Is(err, auditproof.ErrAuditPrivilege) || errors.Is(err, auditproof.ErrAuditNotRetained) ||
+				errors.Is(err, speccapture.ErrProofReplaced)) {
+			onProofFailure()
+		}
+		if errors.Is(err, speccapture.ErrProofReplaced) {
+			// A saved terminal status can describe the dead incarnation that was
+			// replaced successfully. Keep it as a cause, but do not detach the live one.
+			return nil, err
+		}
+		if lost := ownerSessionLoss(speccapture.ReadStageErrors(err)...); lost != nil {
+			return nil, lost
+		}
+		if lost := ownerSessionLoss(err); lost != nil {
+			return nil, lost
+		}
 		return nil, classifyLost(err)
 	}
+	if err := ownerSessionLoss(res.DirOwnerErr, res.FileOwnerErr, res.DirRecheckErr, res.FileRecheckErr); err != nil {
+		return nil, err
+	}
 	return res, nil
+}
+
+// ProveReads proves the audit bypass with a disposable probe under probeDir,
+// which must be strictly inside s.Root(). A successful proof permits later
+// ReadObject calls on this live connection.
+func (s *Session) ProveReads(probeDir string) (auditproof.Proof, speccapture.ProofDomain, error) {
+	unlock, err := s.enter()
+	defer unlock()
+	if err != nil {
+		return auditproof.Proof{}, speccapture.ProofDomain{}, err
+	}
+	if s.transport == Kernel {
+		return auditproof.Proof{}, speccapture.ProofDomain{}, errBrowseNeedsUserspace
+	}
+	clean, err := s.browsePath(probeDir, true)
+	if err != nil {
+		return auditproof.Proof{}, speccapture.ProofDomain{}, err
+	}
+	proof, domain, err := speccapture.ProveReads(s.backend, clean)
+	if err != nil {
+		return auditproof.Proof{}, speccapture.ProofDomain{}, classifyLost(err)
+	}
+	return proof, domain, nil
+}
+
+// ReadObject reads one object's attributes, ACL and owner ids. p may name the
+// session root or a path inside it. The caller must hold a successful proof
+// from ProveReads in domain; symbolic links are refused and no object is written.
+func (s *Session) ReadObject(p string, domain speccapture.ProofDomain, admit func() error) (speccapture.ObjectView, error) {
+	unlock, err := s.enter()
+	defer unlock()
+	if err != nil {
+		return speccapture.ObjectView{}, err
+	}
+	if s.transport == Kernel {
+		return speccapture.ObjectView{}, errBrowseNeedsUserspace
+	}
+	clean, err := s.browsePath(p, false)
+	if err != nil {
+		return speccapture.ObjectView{}, err
+	}
+	// The session lock may have queued this call behind earlier traffic. Re-vet
+	// the caller's proof now, while that lock is still held and immediately
+	// before the first backend operation, so revocation cannot slip in here.
+	if admit != nil {
+		if err := admit(); err != nil {
+			return speccapture.ObjectView{}, err
+		}
+	}
+	view, err := speccapture.ReadObject(s.backend, transport.Ref{Path: clean}, domain, admit)
+	if err != nil {
+		if errors.Is(err, speccapture.ErrProofReplaced) {
+			// Saved owner loss belongs to the replaced incarnation, not this session.
+			return speccapture.ObjectView{}, err
+		}
+		if lost := ownerSessionLoss(speccapture.ReadStageErrors(err)...); lost != nil {
+			return speccapture.ObjectView{}, lost
+		}
+		if lost := ownerSessionLoss(err); lost != nil {
+			return speccapture.ObjectView{}, lost
+		}
+		return speccapture.ObjectView{}, classifyLost(err)
+	}
+	if err := ownerSessionLoss(view.OwnerErr, view.RecheckErr); err != nil {
+		return speccapture.ObjectView{}, err
+	}
+	return view, nil
 }
 
 // Verify captures dir and file, then replays the resulting ACLs through

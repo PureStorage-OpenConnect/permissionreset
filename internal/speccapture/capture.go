@@ -6,6 +6,7 @@
 package speccapture
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -109,6 +110,113 @@ func (r IdentityReport) String() string {
 	return b.String()
 }
 
+// Owner id states, as OwnerInfo names each field of an exemplar's ownership.
+// The states are per field, not per exemplar: a server that reports a NAME
+// for FATTR4_OWNER may still report a numeric id for FATTR4_OWNER_GROUP, and
+// vice versa.
+const (
+	// OwnerStateOK: the id is the numeric id the server reported.
+	OwnerStateOK = "ok"
+	// OwnerStateName: the server reported a name ("alice@domain") for this
+	// field, not a numeric id. The transport surfaces that as -1; no id is
+	// invented for it.
+	OwnerStateName = "name"
+	// OwnerStateUnavailable: the read could not be made — the reader cannot
+	// read owner at all, or its Owner returned an error.
+	OwnerStateUnavailable = "unavailable"
+)
+
+// OwnerInfo is one exemplar's numeric owner and group ids as the server
+// reported them. Uid is meaningful only when UidState is OwnerStateOK, and
+// Gid only when GidState is OwnerStateOK; in every other state the number
+// carries no claim and a caller must not show it. A field the server reports
+// as a name, and a field whose read failed or was not attempted, are distinct
+// states on purpose: "the server says this owner has no numeric id here" is
+// information; "we could not ask" is not.
+type OwnerInfo struct {
+	Uid      int64
+	Gid      int64
+	UidState string // one of the OwnerState constants
+	GidState string // one of the OwnerState constants
+}
+
+// unavailableOwner is the owner answer for an exemplar whose ids were never
+// read: both fields "unavailable", no number, no name claim.
+func unavailableOwner() OwnerInfo {
+	return OwnerInfo{UidState: OwnerStateUnavailable, GidState: OwnerStateUnavailable}
+}
+
+// ownerReadSucceeded reports whether an OwnerInfo came from an Owner call the
+// server answered. A read that ran answers every field "ok" or "name"; both
+// shapes below ("unavailable"/"unavailable") mean the call never ran or
+// failed, and there is nothing for the TOCTOU re-check to protect.
+func ownerReadSucceeded(o OwnerInfo) bool {
+	return o.UidState != OwnerStateUnavailable || o.GidState != OwnerStateUnavailable
+}
+
+// recheckOwnerACLs closes the window between the owner read and the ACL read
+// (TOCTOU): after the Owner calls it re-reads each exemplar's ACL and compares
+// the bytes with the first read. An exemplar whose ACL changed — or whose
+// re-read failed — loses its owner ids: both fields become "unavailable",
+// because the ids we hold may describe an object the capture no longer
+// describes. The capture itself does not fail, and the YAML and ACE lines
+// built from the first read are kept exactly as captured. Only an exemplar
+// whose Owner call succeeded is re-read; there is no id claim to defend when
+// the read never ran.
+func recheckOwnerACLs(r Reader, dir, file transport.Ref, dirRaw, fileRaw []byte, dirOwner, fileOwner OwnerInfo) (OwnerInfo, OwnerInfo, error, error) {
+	dirResult, dirErr := recheckOwnerACL(r, dir, dirRaw, dirOwner)
+	fileResult, fileErr := recheckOwnerACL(r, file, fileRaw, fileOwner)
+	return dirResult, fileResult, dirErr, fileErr
+}
+
+func recheckOwnerACL(r Reader, ref transport.Ref, raw []byte, owner OwnerInfo) (OwnerInfo, error) {
+	if ownerReadSucceeded(owner) {
+		current, err := r.GetACL(ref)
+		if err != nil {
+			return unavailableOwner(), err
+		}
+		if !bytes.Equal(current, raw) {
+			return unavailableOwner(), nil
+		}
+	}
+	return owner, nil
+}
+
+// readOwnerInfo reads one exemplar's owner ids when r can read them at all.
+// It is deliberately infallible: an Owner read failing is a display gap, not
+// a capture failure, so the result says "unavailable" and the capture keeps
+// the YAML and ACE lines it built from the ACL reads. It must be called only
+// when the read-safety proof actually SUCCEEDED (not on the accepted
+// unproven-read path, where no proof ran) and after the exemplar ACL reads —
+// never before (PS-02: nothing touches the exemplars ahead of the proof).
+func readOwnerInfo(r Reader, ref transport.Ref) (OwnerInfo, error) {
+	info := OwnerInfo{UidState: OwnerStateUnavailable, GidState: OwnerStateUnavailable}
+	or, ok := r.(transport.OwnerReader)
+	if !ok {
+		return info, nil
+	}
+	uid, gid, err := or.Owner(ref)
+	if err != nil {
+		return info, err
+	}
+	// -1 is transport.OwnerReader's sentinel for "the server reported a name
+	// for this field" (see its doc): the read succeeded, the field has no
+	// numeric answer. It is never a numeric id, so it is never kept as one.
+	if uid == -1 {
+		info.UidState = OwnerStateName
+	} else {
+		info.Uid = uid
+		info.UidState = OwnerStateOK
+	}
+	if gid == -1 {
+		info.GidState = OwnerStateName
+	} else {
+		info.Gid = gid
+		info.GidState = OwnerStateOK
+	}
+	return info, nil
+}
+
 // Options selects what a capture with audit ACEs emits and how the capture
 // makes reading the exemplars safe. WithDACL has no effect when neither
 // exemplar carries an audit (U) ACE: that spec is the DACL spec it has always
@@ -133,6 +241,10 @@ type Options struct {
 	// an unprivileged read empties inherited auditing, that read can change
 	// the exemplars. Ignored when ProbeDir is set.
 	AcceptUnprovenRead bool
+
+	// probeDirRef carries the fresh pinned probe handle resolved by the caller
+	// through the proof, so the probe cannot be retargeted by name on stale.
+	probeDirRef transport.Ref
 }
 
 // ErrUnprovenRead reports a capture asked to read exemplar ACLs with neither
@@ -156,22 +268,40 @@ var ErrNotDir = errors.New("is not a directory")
 // ("probe directory", "--verify-write scratch"). It reads only path's
 // attributes, never an ACL. A missing path wraps ErrDirMissing, a
 // non-directory wraps ErrNotDir, and any other stat failure is returned
-// wrapped as is.
+// wrapped as is. Backends that support HandlePinner resolve the pathname fresh
+// so a cached handle cannot make a renamed directory pass as its old path.
 func CheckWorkDir(r Reader, path, label string) error {
-	a, err := r.Stat(transport.Ref{Path: path})
+	ref, err := pinnedReadRef(r, transport.Ref{Path: path})
 	if err != nil {
 		if isNotExist(err) {
 			return fmt.Errorf("%s %q %w", label, path, ErrDirMissing)
 		}
-		return fmt.Errorf("%s %q: %w", label, path, err)
+		return fmt.Errorf("resolve %s %q: %w", label, path, err)
+	}
+	return checkWorkDirRef(r, ref, label)
+}
+
+func checkWorkDirRef(r Reader, ref transport.Ref, label string) error {
+	_, err := checkWorkDirAttr(r, ref, label)
+	return err
+}
+
+func checkWorkDirAttr(r Reader, ref transport.Ref, label string) (transport.Attr, error) {
+	path := ref.Path
+	a, err := r.Stat(ref)
+	if err != nil {
+		if isNotExist(err) {
+			return transport.Attr{}, fmt.Errorf("%s %q %w", label, path, ErrDirMissing)
+		}
+		return transport.Attr{}, fmt.Errorf("%s %q: %w", label, path, err)
 	}
 	if a.IsSymlink {
-		return fmt.Errorf("%s %q %w (it is a symlink, which is never followed)", label, path, ErrNotDir)
+		return transport.Attr{}, fmt.Errorf("%s %q %w (it is a symlink, which is never followed)", label, path, ErrNotDir)
 	}
 	if !a.IsDir {
-		return fmt.Errorf("%s %q %w", label, path, ErrNotDir)
+		return transport.Attr{}, fmt.Errorf("%s %q %w", label, path, ErrNotDir)
 	}
-	return nil
+	return a, nil
 }
 
 // nfsStatuser is implemented by the userspace client's status errors.
@@ -189,38 +319,69 @@ func isNotExist(err error) bool {
 
 // proveReadSafe runs before any exemplar ACL is read. It proves the audit
 // bypass under opts.ProbeDir, or returns ErrUnprovenRead unless the operator
-// accepted the risk, in which case it returns the note to show.
-func proveReadSafe(r Reader, opts Options) (note string, err error) {
+// accepted the risk, in which case it returns the note to show. proved
+// reports whether the proof actually ran and passed — the owner ids may be
+// read only then (see CaptureWithOptions), never on the accepted unproven
+// path where the proof was skipped.
+func proveReadSafe(r Reader, opts Options) (note string, proved bool, err error) {
 	if opts.ProbeDir != "" {
 		p, ok := r.(auditproof.Prober)
 		if !ok {
-			return "", fmt.Errorf("probe directory %q: this transport cannot create a disposable probe", opts.ProbeDir)
+			return "", false, fmt.Errorf("probe directory %q: this transport cannot create a disposable probe", opts.ProbeDir)
 		}
-		if err := CheckWorkDir(r, opts.ProbeDir, "probe directory"); err != nil {
-			return "", err
+		probeRef := opts.probeDirRef
+		if probeRef.Path == "" {
+			var err error
+			probeRef, err = pinnedReadRef(r, transport.Ref{Path: opts.ProbeDir})
+			if err != nil {
+				return "", false, fmt.Errorf("resolve probe directory %q: %w", opts.ProbeDir, err)
+			}
 		}
-		proof, err := auditproof.Prove(p, transport.Ref{Path: opts.ProbeDir})
+		if err := checkWorkDirRef(r, probeRef, "probe directory"); err != nil {
+			return "", false, err
+		}
+		proof, err := auditproof.Prove(p, probeRef)
 		if err != nil {
-			return "", fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
+			return "", false, fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
 		}
 		if opts.OnProof != nil {
 			opts.OnProof(proof)
 		}
-		return "", nil
+		return "", true, nil
 	}
 	if opts.AcceptUnprovenRead {
 		return "the exemplar ACLs were read with no audit-bypass proof; on an array where an " +
-			"unprivileged read empties inherited auditing, check the exemplars' audit ACEs from SMB", nil
+			"unprivileged read empties inherited auditing, check the exemplars' audit ACEs from SMB", false, nil
 	}
-	return "", ErrUnprovenRead
+	return "", false, ErrUnprovenRead
 }
 
 // Result holds the output of a successful Capture call.
 type Result struct {
-	DirACEs   []string       // formatted DACL (A/D) ACE strings for the directory exemplar
-	FileACEs  []string       // formatted DACL (A/D) ACE strings for the file exemplar
-	DirSACL   []string       // formatted audit (U) ACE strings for the directory exemplar
-	FileSACL  []string       // formatted audit (U) ACE strings for the file exemplar
+	DirACEs  []string // formatted DACL (A/D) ACE strings for the directory exemplar
+	FileACEs []string // formatted DACL (A/D) ACE strings for the file exemplar
+	DirSACL  []string // formatted audit (U) ACE strings for the directory exemplar
+	FileSACL []string // formatted audit (U) ACE strings for the file exemplar
+	DirMode  uint32   // mode bits of the directory exemplar, from its Stat (0 when the transport reports none)
+	FileMode uint32   // mode bits of the file exemplar, from its Stat (0 when the transport reports none)
+	// DirOwner and FileOwner carry each exemplar's numeric owner/group ids,
+	// read through transport.OwnerReader ONLY when the audit-bypass proof
+	// actually succeeded (never on the accepted unproven read), with
+	// per-field states for the name and unavailable cases. A reader without
+	// that capability, a failed read, or an exemplar whose ACL changed
+	// between the reads yields OwnerStateUnavailable without failing the
+	// capture; the ids never alter the YAML or the ACE lines.
+	DirOwner  OwnerInfo // directory exemplar's owner ids, after the ACL reads
+	FileOwner OwnerInfo // file exemplar's owner ids, after the ACL reads
+
+	// These errors preserve why owner data became unavailable. They are
+	// transport diagnostics, not display data; internal/session inspects them
+	// for terminal connection loss before returning the capture.
+	DirOwnerErr    error `json:"-"`
+	FileOwnerErr   error `json:"-"`
+	DirRecheckErr  error `json:"-"`
+	FileRecheckErr error `json:"-"`
+
 	KeepsDACL bool           // the YAML has DACL-keeping rules (sacl: without acl:)
 	Notes     []string       // operator notes for stderr, one line each, without a NOTE: prefix
 	YAML      []byte         // validated spec YAML, ready to write to a file
@@ -247,12 +408,67 @@ func Capture(r Reader, dir, file transport.Ref) (*Result, error) {
 	return CaptureWithOptions(r, dir, file, Options{})
 }
 
+// captureProofDomainFor is a test seam for exercising Capture's exemplar
+// fence with an already-established domain. Production uses proofDomainFor.
+var captureProofDomainFor = proofDomainFor
+
 // CaptureWithOptions is Capture with the audit-ACE output choice made explicit.
-func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Result, error) {
+func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (result *Result, err error) {
+	proofBacked := opts.ProbeDir != ""
+	var epochReader EpochReader
+	var hasEpoch bool
+	if proofBacked {
+		epochReader, hasEpoch = r.(EpochReader)
+	}
+	var dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr error
+	var proofEpoch uint64
+	defer func() {
+		if err == nil {
+			return
+		}
+		err = withReadStageErrors(err, dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr)
+		if hasEpoch && !errors.Is(err, ErrProofReplaced) {
+			err = proofEpochAfterFinalLookup(epochReader, proofEpoch, err)
+		}
+		if proofBacked && !errors.Is(err, ErrProofReplaced) {
+			err = mapProofReadError(err)
+		}
+	}()
+	if hasEpoch {
+		// Snapshot before the first lookup, and fence probe and exemplar ACL reads
+		// for the entire call. The fence is cleared on every return path.
+		proofEpoch = epochReader.ProofEpoch()
+		epochReader.FenceACLReads(proofEpoch)
+		defer epochReader.ClearACLFence()
+	}
+	checkEpoch := func() error {
+		if !hasEpoch {
+			return nil
+		}
+		return requireProofEpoch(epochReader, proofEpoch)
+	}
+
+	dir, err = pinnedReadRef(r, dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve directory exemplar %q: %w", dir.Path, err)
+	}
+	if err := checkEpoch(); err != nil {
+		return nil, err
+	}
+	file, err = pinnedReadRef(r, file)
+	if err != nil {
+		return nil, fmt.Errorf("resolve file exemplar %q: %w", file.Path, err)
+	}
+	if err := checkEpoch(); err != nil {
+		return nil, err
+	}
 	// Stat both exemplars before touching any ACL.
 	dirAttr, err := r.Stat(dir)
 	if err != nil {
 		return nil, fmt.Errorf("stat directory exemplar %q: %w", dir.Path, err)
+	}
+	if err := checkEpoch(); err != nil {
+		return nil, err
 	}
 	fileAttr, err := r.Stat(file)
 	if err != nil {
@@ -282,21 +498,140 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		return nil, fmt.Errorf("file exemplar %q is not a regular file", file.Path)
 	}
 
+	// Bind the exemplars to the probe's full server/filesystem domain before
+	// even the disposable proof reads an ACL. The check is repeated after the
+	// proof to close any identity change during the probe.
+	if opts.ProbeDir != "" {
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		probeRef, err := pinnedReadRef(r, transport.Ref{Path: opts.ProbeDir})
+		if err != nil {
+			if isNotExist(err) {
+				return nil, fmt.Errorf("probe directory %q %w", opts.ProbeDir, ErrDirMissing)
+			}
+			return nil, fmt.Errorf("resolve probe directory %q: %w", opts.ProbeDir, err)
+		}
+		opts.probeDirRef = probeRef
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		probeAttr, err := checkWorkDirAttr(r, probeRef, "probe directory")
+		if err != nil {
+			return nil, err
+		}
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		domain, err := captureProofDomainFor(r, probeAttr, proofEpoch)
+		if err != nil {
+			return nil, fmt.Errorf("probe directory %q: %w", opts.ProbeDir, err)
+		}
+		if !proofDomainMatches(r, dirAttr, domain) || !proofDomainMatches(r, fileAttr, domain) {
+			return nil, fmt.Errorf("capture filesystems do not match the probe's full fsid4 and server: %w", ErrDifferentFilesystem)
+		}
+	}
+
 	// Prove the read is safe before either ACL is read (PS-02): the warning
 	// about unprivileged reads further down comes too late to protect them.
-	proofNote, err := proveReadSafe(r, opts)
+	if err := checkEpoch(); err != nil {
+		return nil, err
+	}
+	proofNote, proved, err := proveReadSafe(r, opts)
 	if err != nil {
 		return nil, err
 	}
+	if err := checkEpoch(); err != nil {
+		return nil, err
+	}
+	if proved {
+		// Re-resolve the probe after proof and compare the full fsid4 and server
+		// identity again before authorizing either exemplar ACL read.
+		probeRef, err := pinnedReadRef(r, transport.Ref{Path: opts.ProbeDir})
+		if err != nil {
+			return nil, fmt.Errorf("resolve probe directory %q after proof: %w", opts.ProbeDir, err)
+		}
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		probeAttr, err := checkWorkDirAttr(r, probeRef, "probe directory")
+		if err != nil {
+			return nil, fmt.Errorf("after proof: %w", err)
+		}
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		domain, err := captureProofDomainFor(r, probeAttr, proofEpoch)
+		if err != nil {
+			return nil, fmt.Errorf("probe directory %q after proof: %w", opts.ProbeDir, err)
+		}
+		if !proofDomainMatches(r, dirAttr, domain) || !proofDomainMatches(r, fileAttr, domain) {
+			return nil, fmt.Errorf("capture filesystems do not match the probe's full fsid4 and server: %w", ErrDifferentFilesystem)
+		}
+	}
 
 	// Read ACLs individually for precise error attribution.
+	if err := checkEpoch(); err != nil {
+		return nil, err
+	}
 	dirRaw, err := r.GetACL(dir)
 	if err != nil {
 		return nil, fmt.Errorf("get ACL for directory %q: %w", dir.Path, err)
 	}
+	if err := checkEpoch(); err != nil {
+		return nil, err
+	}
 	fileRaw, err := r.GetACL(file)
 	if err != nil {
 		return nil, fmt.Errorf("get ACL for file %q: %w", file.Path, err)
+	}
+
+	// Read the exemplars' owner ids ONLY when the audit-bypass proof actually
+	// succeeded, after the proof and the ACL reads, never before. On the
+	// --accept-unproven-read path the proof was skipped, so no Owner call
+	// runs at all and every owner field stays "unavailable": ids read from a
+	// possibly read-unsafe exemplar would present numbers this capture cannot
+	// vouch for. Like the proof, this is display data: a reader without
+	// transport.OwnerReader, or an Owner error, marks the fields unavailable
+	// and the capture proceeds unchanged — it must never fail here and never
+	// invents an id. After a successful Owner call the exemplars' ACLs are
+	// re-read and compared (recheckOwnerACLs): an object that changed between
+	// the reads loses its ids, not its ACE lines.
+	owner, fileOwner := unavailableOwner(), unavailableOwner()
+	if proved {
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		owner, dirOwnerErr = readOwnerInfo(r, dir)
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		fileOwner, fileOwnerErr = readOwnerInfo(r, file)
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		owner, fileOwner, dirRecheckErr, fileRecheckErr = recheckOwnerACLs(r, dir, file, dirRaw, fileRaw, owner, fileOwner)
+	}
+	for _, stageErr := range []error{dirOwnerErr, fileOwnerErr, dirRecheckErr, fileRecheckErr} {
+		err := mapProofReadError(stageErr)
+		if errors.Is(err, ErrProofReplaced) || errors.Is(err, ErrObjectChanged) {
+			return nil, err
+		}
+	}
+	for _, ref := range []transport.Ref{dir, file} {
+		if err := checkEpoch(); err != nil {
+			return nil, err
+		}
+		finalErr := verifyPinnedHandle(r, ref)
+		if epochReader != nil {
+			finalErr = proofEpochAfterFinalLookup(epochReader, proofEpoch, finalErr)
+		}
+		if finalErr != nil {
+			if errors.Is(finalErr, ErrProofReplaced) {
+				return nil, finalErr
+			}
+			return nil, fmt.Errorf("exemplar %q changed during capture: %w", ref.Path, finalErr)
+		}
 	}
 
 	// Format ACEs. FormatACL rejects unsupported mask bits and names the ACE index.
@@ -316,6 +651,14 @@ func CaptureWithOptions(r Reader, dir, file transport.Ref, opts Options) (*Resul
 		return nil, err
 	}
 	res.Identity = idReport
+	res.DirMode = dirAttr.Mode
+	res.FileMode = fileAttr.Mode
+	res.DirOwner = owner
+	res.FileOwner = fileOwner
+	res.DirOwnerErr = dirOwnerErr
+	res.FileOwnerErr = fileOwnerErr
+	res.DirRecheckErr = dirRecheckErr
+	res.FileRecheckErr = fileRecheckErr
 	res.addProofNote(proofNote)
 	return res, nil
 }
