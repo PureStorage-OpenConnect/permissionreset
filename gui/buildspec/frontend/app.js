@@ -2000,16 +2000,25 @@ function doRedo() {
 // only an offscreen completion leaves an already-chosen step alone.
 function handleStartCancellation(stage, payload) {
   const operationName = stage === 'preview' ? 'preview' : 'scan';
-  settleOp(S.ops, operationName, operation(operationName).token, 'canceled', payload);
+  const slot = operation(operationName);
+  const stale = slot.inputRev !== S.inputRev || (stage === 'preview' && S.preview.retiredToken === slot.token);
+  settleOp(S.ops, operationName, slot.token, 'canceled', payload);
+  if (stale) {
+    // Same stale-result signal as a normal Done: an edit before the launch
+    // reply already discarded this run. Release the busy operation and check
+    // the session, but publish no result and clear no unrelated error.
+    render();
+    reconcileSessionStatus();
+    return;
+  }
   const report = {
     verdict: 'cancelled', complete: false,
     preflightCancelled: stage !== 'preview', previewStopped: stage === 'preview',
     counts: { enumerated: 0 }, warnings: [], problems: [],
   };
   const returnToScan = stage === 'preview' && S.flow.current === 'apply';
-  const originCurrent = stage === 'preview' ? S.flow.current === 'apply' : S.flow.current === stage;
   S.scan.progress = null;
-  if (originCurrent) S.err = null;
+  if (S.err && S.err.stage === stage) S.err = null;
   S.finished = false;
   if (stage === 'preview') {
     S.preview.progress = null;
