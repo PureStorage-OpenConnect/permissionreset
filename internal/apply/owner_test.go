@@ -161,7 +161,7 @@ func TestValidateOwnershipTransportWithoutOwnerReaderRefuses(t *testing.T) {
 	if _, ok := t0.(transport.OwnerReader); ok {
 		t.Fatal("recordingTransport implements OwnerReader; the refusal test needs one that does not")
 	}
-	got := validateOwnership(t0, transport.Ref{Path: "/obj"}, &spec.RulePerms{Owner: "jdoe"})
+	got := validateOwnership(t0, transport.Ref{Path: "/obj"}, &spec.RulePerms{Owner: "1000"})
 	if got == "" || !strings.Contains(got, "owner/group validation: this transport cannot read owner and group") {
 		t.Errorf("validateOwnership without OwnerReader = %q, want the transport refusal", got)
 	}

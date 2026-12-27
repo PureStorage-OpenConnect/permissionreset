@@ -93,6 +93,17 @@ func TestPlatformRefusalsRestrictedAllowsHandoff(t *testing.T) {
 	}
 }
 
+func sameErrorText(t *testing.T, got, want error) {
+	t.Helper()
+	if (got == nil) != (want == nil) {
+		t.Errorf("error nil-ness mismatch: got %v, want %v", got, want)
+		return
+	}
+	if got != nil && got.Error() != want.Error() {
+		t.Errorf("error text mismatch: got %q, want %q", got.Error(), want.Error())
+	}
+}
+
 // TestPlatformRefusalsExportedMatchesPredicate pins that the exported
 // pre-check is the same predicate Run applies, evaluated against this build's
 // restrictedPlatform. The refusal triggers themselves are enumerated by
@@ -102,14 +113,10 @@ func TestPlatformRefusalsRestrictedAllowsHandoff(t *testing.T) {
 // tests are where the new trigger shows up.
 func TestPlatformRefusalsExportedMatchesPredicate(t *testing.T) {
 	clean := platformTestConfig()
-	if got, want := PlatformRefusals(clean), platformRefusals(clean, restrictedPlatform); got != want {
-		t.Errorf("PlatformRefusals(clean) = %v, want %v", got, want)
-	}
+	sameErrorText(t, PlatformRefusals(clean), platformRefusals(clean, restrictedPlatform))
 	pfind := platformTestConfig()
 	pfind.Pfind = true
-	if got, want := PlatformRefusals(pfind), platformRefusals(pfind, restrictedPlatform); got != want {
-		t.Errorf("PlatformRefusals(Pfind) = %v, want %v", got, want)
-	}
+	sameErrorText(t, PlatformRefusals(pfind), platformRefusals(pfind, restrictedPlatform))
 	if restrictedPlatform && PlatformRefusals(pfind) == nil {
 		t.Error("on the restricted platform the exported check must refuse --pfind")
 	}

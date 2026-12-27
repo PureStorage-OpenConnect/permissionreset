@@ -21,7 +21,6 @@ type epochReader struct {
 	fencedEpoch      uint64
 	fenceCalls       int
 	clearCalls       int
-	sessionErrOnRead bool
 	probeErr         error
 }
 

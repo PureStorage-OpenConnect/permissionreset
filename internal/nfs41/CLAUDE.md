@@ -84,8 +84,8 @@ tests can force the generated path).
 one is non-nil. Callers must handle both. `readDirReply` wraps this; `page()`
 hides which decoder ran.
 
-`callRefFast` is the per-object call path (SetACL, GetACL, Chmod, Stat). It
-uses `DoFast` and handles both result shapes.
+`callRefFastGuarded` is the per-object call path (SetACL, GetACL, Chmod, Stat).
+It uses `DoFast` and handles both result shapes.
 
 `sessionDo` uses `Do` (generated only) — used by `resolveComponents` and
 `GetACLBatch`.

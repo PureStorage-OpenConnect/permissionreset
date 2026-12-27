@@ -19,16 +19,11 @@ func TestOwnerReadsNumericIds(t *testing.T) {
 	defer srv.Close()
 
 	cl := newTestClient(t, srv, Config{Connections: 1, Export: "/"})
-	ref, err := cl.Root()
-	if err != nil {
-		t.Fatal(err)
-	}
 	fh, err := cl.resolvePath(context.Background(), "/f.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref = transport.Ref{Path: "/f.txt", FH: fh}
-	uid, gid, err := cl.Owner(ref)
+	uid, gid, err := cl.Owner(transport.Ref{Path: "/f.txt", FH: fh})
 	if err != nil {
 		t.Fatalf("Owner: %v", err)
 	}

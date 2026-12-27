@@ -2475,17 +2475,15 @@ func lockEntryUntil(rw *sync.RWMutex, deadline time.Time) bool {
 	}
 	ticker := time.NewTicker(lifecycleRetryInterval)
 	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			if rw.TryLock() {
-				return true
-			}
-			if !time.Now().Before(deadline) {
-				return false
-			}
+	for range ticker.C {
+		if rw.TryLock() {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
 		}
 	}
+	return false
 }
 
 func (c *Client) checkOpen() error {
@@ -2839,20 +2837,6 @@ func (c *Client) setAttributesGuarded(ctx context.Context, ref transport.Ref, la
 func attributeBitmapHas(bitmap []uint32, bit uint32) bool {
 	word := int(bit / 32)
 	return word < len(bitmap) && bitmap[word]&(uint32(1)<<(bit%32)) != 0
-}
-
-// callRefFast issues one COMPOUND against ref's filehandle, re-resolving the
-// path and retrying once if the filehandle turns out to be stale.
-//
-// The reply comes back decoded by the hand-written decoder where it can be and by
-// the generated one otherwise, so callers must handle both shapes; see
-// Session.DoFast. There was a generated-only twin of this alongside it, kept for
-// operations the fast decoder had not been taught. It outlived its last caller,
-// so it is gone: every per-object operation now goes through here, and the
-// generated decoder is reached only via Session.Do (session setup) and
-// resolveComponents (path resolution).
-func (c *Client) callRefFast(ctx context.Context, ref transport.Ref, label string, build func([]byte) []xdr.Nfs_argop4) (readDirReply, error) {
-	return c.callRefFastGuarded(ctx, ref, label, nil, build)
 }
 
 func mapPinnedHandleError(pinned bool, err error) error {
