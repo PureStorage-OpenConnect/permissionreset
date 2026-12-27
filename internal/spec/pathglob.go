@@ -2,7 +2,7 @@ package spec
 
 import (
 	"fmt"
-	"path/filepath"
+	spath "path"
 	"strings"
 	"unicode"
 )
@@ -15,8 +15,8 @@ import (
 //
 // Syntax:
 //
-//   - Each segment is matched with filepath.Match syntax ('*', '?', '[...]').
-//     '*' never crosses a '/'. '\' is refused outright, so the filepath.Match
+//   - Each segment is matched with spath.Match syntax ('*', '?', '[...]').
+//     '*' never crosses a '/'. '\' is refused outright, so the spath.Match
 //     escape character is unavailable -- by design, so a pattern means the
 //     same thing on every OS.
 //   - '**' as a whole segment matches zero or more segments, so "Finance/**"
@@ -70,7 +70,7 @@ func parsePathPattern(p string) (*pathPattern, error) {
 			return nil, fmt.Errorf("path pattern %q: '**' is only allowed as a whole segment, not inside %q", p, seg)
 		}
 		if seg != "**" {
-			if _, err := filepath.Match(seg, "probe"); err != nil {
+			if _, err := spath.Match(seg, "probe"); err != nil {
 				return nil, fmt.Errorf("path pattern %q: invalid glob in segment %q: %w", p, seg, err)
 			}
 		}
@@ -91,9 +91,9 @@ func foldPath(s string) string {
 // matchPathSegments reports whether the pattern segments match rel, the
 // object's path relative to the run root with '/' separators ("" for the root
 // itself). '**' consumes zero or more segments; every other segment is one
-// filepath.Match against one path segment. ci lowers both sides invariantly
+// spath.Match against one path segment. ci lowers both sides invariantly
 // first. A malformed pattern (only possible from a struct-literal spec that
-// skipped validate) matches nothing, as filepath.Match's error does.
+// skipped validate) matches nothing, as spath.Match's error does.
 func matchPathSegments(pattern, rel string, ci bool) bool {
 	pp, err := parsePathPattern(pattern)
 	if err != nil {
@@ -134,7 +134,7 @@ func matchSegs(pat, path []string) bool {
 	if len(path) == 0 {
 		return false
 	}
-	matched, err := filepath.Match(pat[0], path[0])
+	matched, err := spath.Match(pat[0], path[0])
 	if err != nil || !matched {
 		return false
 	}

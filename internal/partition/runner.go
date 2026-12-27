@@ -101,6 +101,13 @@ var ErrIncomplete = errors.New("partitioned run incomplete")
 // independent of it. Cancellation does: the partition in flight is recorded as
 // failed and nothing after it starts.
 func Execute(ctx context.Context, p *Plan, o Options, runOne RunFunc) (*Report, error) {
+	// Before anything: no state directory is created, no lock taken, no
+	// partition started on a platform that cannot run them (lock_other.go on
+	// !unix). The CLI's --partitions command checks this too, before Load even
+	// reads the manifest; this is the in-process entry point's own guard.
+	if err := PlatformSupported(); err != nil {
+		return nil, err
+	}
 	out := o.Out
 	if out == nil {
 		out = io.Discard
@@ -204,14 +211,13 @@ func jobNames(p *Plan) string {
 }
 
 func openState(p *Plan, o Options) (*State, error) {
-	prev, err := loadState(p.StateDir)
+	prev, statePath, err := loadState(p.StateDir)
 	if err != nil {
 		return nil, err
 	}
-	statePath := filepath.Join(p.StateDir, StateName)
 	if prev == nil {
 		if o.Resume {
-			return nil, fmt.Errorf("--resume: no %s; nothing to resume", statePath)
+			return nil, fmt.Errorf("--resume: no %s; nothing to resume", filepath.Join(p.StateDir, StateName))
 		}
 		return newState(p, o.Mode, o.OneFilesystem, o.ToolVersion, o.Identities), nil
 	}
@@ -231,7 +237,11 @@ func openState(p *Plan, o Options) (*State, error) {
 		return nil, fmt.Errorf("%s was written with --one-filesystem=%t; it cannot be resumed with --one-filesystem=%t: the partitions recorded complete were skipped on a different filesystem boundary, so give the manifest a new state_dir",
 			statePath, prev.OneFilesystem, o.OneFilesystem)
 	case prev.ToolVersion != o.ToolVersion:
-		return nil, fmt.Errorf("%s was written by permissionreset %s, this is %s; checkpoints are bound to the tool version, so give the manifest a new state_dir",
+		// This refusal is also what bounds the legacy state.json fallback
+		// (loadState): a legacy file written by an older release is readable
+		// but not resumable -- it lands here. Say so, because the operator who
+		// upgraded mid-run is exactly the one who found that file.
+		return nil, fmt.Errorf("%s was written by permissionreset %s, this is %s; state and checkpoints are bound to the tool version and this run cannot be resumed across a release, so give the manifest a new state_dir and start the run again",
 			statePath, prev.ToolVersion, o.ToolVersion)
 	}
 	if (prev.Identities == nil) != (o.Identities == nil) {
@@ -300,7 +310,7 @@ func recordAttempt(a *Attempt, job Job, res run.Result, code int, err error) {
 	}
 	st := res.Stats
 	a.Counts = Counts{
-		Enumerated: st.Enumerated, Applied: st.Applied, Skipped: st.Skipped, Symlinks: st.Symlinks,
+		Enumerated: st.Enumerated, Applied: st.Applied, Skipped: st.Skipped, NoRule: st.NoRule, Symlinks: st.Symlinks,
 		Excluded: st.Excluded, Failed: st.Errors, Match: res.MatchCount, Mismatch: res.MismatchCount,
 		Unreadable: res.UnreadableCount, NotAttempted: res.NotAttempted, TotalErrors: res.TotalErrors,
 	}

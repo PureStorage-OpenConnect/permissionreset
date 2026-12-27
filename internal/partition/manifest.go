@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -103,7 +104,51 @@ type Plan struct {
 	Jobs []Job
 }
 
+// nameRE admits names whose FIRST character is a letter or digit. That is
+// what keeps the run's own files in state_dir safe from a collision: the lock
+// file, the state file (with the ".tmp" sibling its atomic rewrite uses) and
+// the aggregate report all carry a leading dot (see StateName, ReportName and
+// lockName in state.go), and no partition name can. A partition named
+// "state.json" owns state_dir/state.json -- a directory -- and the tool files
+// beside it are untouched, on any volume, including the case-folding ones a
+// manifest may travel through.
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// isWindowsDeviceName reports whether name -- base portion before the first
+// '.', case-insensitively -- is one of the names Windows reserves in every
+// directory, with or without an extension: CON, PRN, AUX, NUL, COM1-COM9,
+// LPT1-LPT9. "NUL", "nul.log" and "com1.txt" all fail CreateFile on a Windows
+// volume, so a state_dir/<name> of any of those shapes cannot be created
+// there. The refusal runs on every platform so one manifest works on every
+// client OS.
+func isWindowsDeviceName(name string) bool {
+	base := name
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	base = strings.ToUpper(base)
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && '1' <= base[3] && base[3] <= '9' {
+		return true
+	}
+	return false
+}
+
+// checkReservedName refuses a partition name that state_dir cannot hold: a
+// Windows reserved device name, whose state_dir/<name> can never be created
+// on a Windows volume. (Names that used to collide with the run's own state
+// files -- "lock", "state.json", "report.json" -- are ordinary names now:
+// those files carry a leading dot, which no partition name may, so the two
+// can never meet.)
+func checkReservedName(label, name string) error {
+	if isWindowsDeviceName(name) {
+		return fmt.Errorf("%s.name: %q is a Windows reserved device name; a state directory of that name cannot be created on a Windows volume", label, name)
+	}
+	return nil
+}
 
 // Load reads, parses and validates a manifest. It reads nothing under Root:
 // see CheckIdentity for the checks that need the tree.
@@ -131,10 +176,17 @@ func (p *Plan) resolve() error {
 	if m.Version != manifestVersion {
 		return fmt.Errorf("version: want %d, got %d", manifestVersion, m.Version)
 	}
-	if m.Root == "" || !filepath.IsAbs(m.Root) {
+	// The manifest root and every partition path are server-side paths, which
+	// are slash-separated on every client OS; host path functions would
+	// rewrite them to backslash paths on a Windows client and the walk would
+	// never match them. They are therefore cleaned and joined with the `path`
+	// package. The manifest file's own directory, the spec path, the state
+	// dir, evidence and log paths below stay host paths: they live on the
+	// client.
+	if m.Root == "" || !path.IsAbs(m.Root) {
 		return fmt.Errorf("root: must be an absolute path, got %q", m.Root)
 	}
-	p.Root = filepath.Clean(m.Root)
+	p.Root = path.Clean(m.Root)
 	if p.Root == "/" {
 		return errors.New("root: may not be /")
 	}
@@ -187,6 +239,9 @@ func (p *Plan) resolve() error {
 		if strings.EqualFold(part.Name, ResidualName) {
 			return fmt.Errorf("%s.name: %q is reserved for the implicit partition", label, part.Name)
 		}
+		if err := checkReservedName(label, part.Name); err != nil {
+			return err
+		}
 		if j, dup := names[strings.ToLower(part.Name)]; dup {
 			return fmt.Errorf("%s.name: %q duplicates partitions[%d]", label, part.Name, j)
 		}
@@ -199,7 +254,7 @@ func (p *Plan) resolve() error {
 		// residual prunes its ancestor (or it) as an exclusion before the
 		// handoff, and the partition itself would repair what the operator
 		// excluded.
-		full := filepath.Join(p.Root, rel)
+		full := path.Join(p.Root, rel)
 		if excluder.MatchOrUnder(full) {
 			return fmt.Errorf("%s.path: %s is excluded (by the spec or manifest exclude list) or sits under an excluded directory", label, rel)
 		}
@@ -227,10 +282,10 @@ func cleanRel(s string) (string, error) {
 	switch {
 	case s == "":
 		return "", errors.New("required")
-	case filepath.IsAbs(s):
+	case path.IsAbs(s):
 		return "", fmt.Errorf("%q must be relative to root", s)
-	case filepath.Clean(s) != s:
-		return "", fmt.Errorf("%q is not clean (want %q)", s, filepath.Clean(s))
+	case path.Clean(s) != s:
+		return "", fmt.Errorf("%q is not clean (want %q)", s, path.Clean(s))
 	case s == "." || s == ".." || strings.HasPrefix(s, "../"):
 		return "", fmt.Errorf("%q must name a directory strictly under root", s)
 	case strings.ContainsAny(s, `*?[]\`):

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,14 +11,11 @@ import (
 	"strings"
 	"syscall"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/checkpoint"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/idmap"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/restore"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/signals"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
-	"github.com/PureStorage-OpenConnect/permissionreset/internal/transport"
 )
 
 // restoreConflicts are the flags --restore-from refuses rather than ignores
@@ -74,7 +70,7 @@ var referenceWritable = func(dir string) (bool, string) {
 		}
 		return true, "a probe file could be created in it (and was removed)"
 	}
-	if errors.Is(err, unix.EROFS) {
+	if isReadOnlyFS(err) {
 		return false, "read-only (EROFS)"
 	}
 	return true, fmt.Sprintf("could not tell (%v), so it is treated as writable", err)
@@ -134,12 +130,12 @@ func runRestore(f *flags, pf *preflightResult, out, errOut io.Writer) (exitCode 
 		return 1
 	}
 
-	refT, err := transport.NewKernel(ref)
+	refT, err := newKernelTransport(ref)
 	if err != nil {
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		return 1
 	}
-	liveT, err := transport.NewKernel(target)
+	liveT, err := newKernelTransport(target)
 	if err != nil {
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		return 1

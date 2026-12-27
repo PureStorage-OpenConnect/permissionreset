@@ -4,7 +4,17 @@ Parallel directory enumeration with fused pre-pass for permission repair.
 
 ## Files
 
-- `walk.go` — Entry type, ParallelWalk, Pfind, Walk (sequential), Prepass
+- `walk.go` — Entry type (incl. `Stat` doc), Pfind, Prepass, and everything the transport-based
+  walk shares; portable to every platform
+- `walk_unix.go` (`//go:build unix`) — `Entry.Stat`'s lazy stat body, ParallelWalk, Walk/walkDir,
+  `isDescriptorExhaustion`
+- `walk_other.go` (`//go:build !unix`) — same exported names refusing with `errLocalStat`:
+  `--pfind` and the local walkers need a Unix client
+
+Every test that drives the local walkers or a shell pfind lives in a `//go:build unix`
+file (`walk_test.go`, `walk_unix_test.go`, `bounded_test.go`); a Windows `go test` runs
+only `TestLocalWalkersRefusedOnThisBuild` from `walk_portable_test.go`. The refused
+walkers must never be asked to enumerate on Windows.
 
 ## Key types
 

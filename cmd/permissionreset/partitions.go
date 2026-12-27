@@ -23,8 +23,10 @@ import (
 )
 
 // ReportName is the aggregate report runPartitioned writes into the state
-// directory after every invocation.
-const ReportName = "report.json"
+// directory after every invocation. The name lives in internal/partition,
+// beside the state and lock file names it shares that directory with; this is
+// the spelling this command has always used.
+const ReportName = partition.ReportName
 
 // partitionConflicts are the flags a manifest supplies, or that would point
 // every partition's files at one place. Each is refused rather than ignored.
@@ -50,6 +52,13 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 			fmt.Fprintf(errOut, "ERROR: --%s cannot be used with --partitions: %s\n", c.flag, c.why)
 			return 1
 		}
+	}
+	// Before Load, before any state directory exists: a platform that cannot
+	// run partitioned jobs (lock_other.go on !unix) refuses here, with the same
+	// message Execute would give its in-process callers.
+	if err := partition.PlatformSupported(); err != nil {
+		fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		return 1
 	}
 	plan, err := partition.Load(*f.partitions)
 	if err != nil {
@@ -163,6 +172,19 @@ func runPartitioned(fs *flag.FlagSet, f *flags, pf *preflightResult, out, errOut
 			fmt.Fprintf(out, "  Summary:    %s\n", *f.jsonSummary)
 		}
 	}
+	// The single-run exit 4, here decided from the aggregate: a complete
+	// validate whose every attempt together compared no object -- no match and
+	// no mismatch anywhere in Totals. One partition on its own cannot trigger
+	// it: a residual that reached nothing next to a partition that compared
+	// ten thousand files is a run that compared things. Any code already paid
+	// for -- a failed partition, an unwritable report -- outranks it, and a
+	// dry run is not a comparison run at all. Per-attempt codes stay 0: an
+	// attempt that completed and errored nothing completed, and recordAttempt
+	// marks any nonzero code's partition failed, which would turn "nothing
+	// compared" into "every partition broken".
+	if code == 0 && mode == partition.ModeValidate && rep.Totals.Match+rep.Totals.Mismatch == 0 {
+		code = exitCodeNothingCompared
+	}
 	return code
 }
 
@@ -264,6 +286,9 @@ func printReport(out io.Writer, rep *partition.Report) {
 		if n := len(ps.Attempts); n > 0 {
 			a := ps.Attempts[n-1]
 			line += fmt.Sprintf("  enumerated %d applied %d skipped %d failed %d", a.Counts.Enumerated, a.Counts.Applied, a.Counts.Skipped, a.Counts.Failed)
+			if a.Counts.NoRule > 0 {
+				line += fmt.Sprintf(" no rule %d", a.Counts.NoRule)
+			}
 			if a.EvidenceStatus != "" {
 				line += "  evidence " + a.EvidenceStatus
 			}
@@ -272,8 +297,8 @@ func printReport(out io.Writer, rep *partition.Report) {
 	}
 	t := rep.Totals
 	fmt.Fprintln(out, "Totals (every attempt):")
-	fmt.Fprintf(out, "  Enumerated: %d  Applied: %d  Skipped: %d  Symlinks: %d  Excluded: %d  Failed: %d  Errors: %d\n",
-		t.Enumerated, t.Applied, t.Skipped, t.Symlinks, t.Excluded, t.Failed, t.TotalErrors)
+	fmt.Fprintf(out, "  Enumerated: %d  Applied: %d  Skipped: %d  No rule: %d  Symlinks: %d  Excluded: %d  Failed: %d  Errors: %d\n",
+		t.Enumerated, t.Applied, t.Skipped, t.NoRule, t.Symlinks, t.Excluded, t.Failed, t.TotalErrors)
 	if rep.Mode == partition.ModeValidate {
 		fmt.Fprintf(out, "  Match: %d  Mismatch: %d  Unreadable: %d\n", t.Match, t.Mismatch, t.Unreadable)
 	}

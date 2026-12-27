@@ -165,3 +165,49 @@ func TestHandoffRefusesPathsOutsideTheRoot(t *testing.T) {
 		t.Error("handoff with pfind: want refusal")
 	}
 }
+
+// TestHandoffUsesSlashPaths pins the server-path semantics on any client OS:
+// the run root and the handoffs are server-side slash paths, so the descendant
+// check must be a strict slash-prefix test and never host path arithmetic
+// (on Windows a filepath.Rel would produce backslash relatives and miss every
+// match). All roots here are shaped for a server on Linux; on Linux
+// path.Clean == filepath.Clean, so the pinned behavior is the Unix behavior.
+func TestHandoffUsesSlashPaths(t *testing.T) {
+	newh := func(root string, handoffs ...string) (*handoffSet, error) {
+		return newHandoff(Config{Root: root, Handoff: handoffs})
+	}
+
+	// A handoff under the root is accepted, cleaned.
+	h, err := newh("/export/data", "/export/data/team")
+	if err != nil {
+		t.Fatalf("handoff under root: %v", err)
+	}
+	if got, want := h.sorted, []string{"/export/data/team"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sorted = %v, want %v", got, want)
+	}
+
+	// A sibling whose name extends the root's is NOT under it: /export/dataset
+	// does not share /export/data's slash prefix.
+	if _, err := newh("/export/data", "/export/dataset"); err == nil {
+		t.Error("handoff /export/dataset under root /export/data: want refusal")
+	}
+
+	// The root / hands off anything under it (the whole-root handoff "/" is
+	// the degenerate run and stays refused, as for any root).
+	if _, err := newh("/", "/export/data"); err != nil {
+		t.Errorf("handoff under root /: %v", err)
+	}
+	if _, err := newh("/", "/"); err == nil {
+		t.Error("handoff / under root /: want refusal")
+	}
+
+	// A handoff listed twice is refused.
+	if _, err := newh("/export/data", "/export/data/a", "/export/data/a"); err == nil {
+		t.Error("duplicate handoff: want refusal")
+	}
+
+	// A trailing slash is cleaned away and then refused as a duplicate.
+	if _, err := newh("/export/data", "/export/data/a", "/export/data/a/"); err == nil {
+		t.Error("trailing-slash duplicate handoff: want refusal")
+	}
+}

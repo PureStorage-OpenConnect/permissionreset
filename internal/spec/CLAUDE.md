@@ -58,7 +58,7 @@ guard and is never reported by `MissingSACL`.
 ## Rule matching semantics
 
 - First match wins. A matching rule REPLACES the default — no field inheritance.
-- Match type: "file", "directory", or "" (matches both). Pattern: filepath.Match glob against basename.
+- Match type: "file", "directory", or "" (matches both). Pattern: path.Match glob against basename (of the slash server path).
 - Empty type+pattern = unconditional match (catches everything).
 
 ## Validation at load time
@@ -67,14 +67,19 @@ guard and is never reported by `MissingSACL`.
 - POSIX: mode must be valid octal <= 07777; no acl/dacl fields
 - NFSv4: no mode field; every ACE line parsed by nfs4acl.ParseACELine; full ACL encoded and cached in `encodedACL`
 - Spec must have at least one effective operation (not all-empty)
-- Exclude patterns validated: no empty, no absolute, no `**`, must compile under filepath.Match
+- Exclude patterns validated: no empty, no absolute, no `**`, must compile under path.Match
 
 ## Exclude pattern rules
+
+Server paths are always slash-separated, so every server-side path here (exclude matching,
+path rules, RelToRoot) uses the `path` package (slash semantics), never `path/filepath` (host
+semantics) — the same patterns mean the same thing on every client OS. `filepath` is kept only
+for real local file paths (the spec file itself).
 
 - No slash: matched against basename (works at any depth)
 - With slash: matched against path relative to target root (anchored, fixed depth)
 - Root is never excluded (would make the run a silent no-op)
-- `**` is rejected — Go's filepath.Match has no recursive glob
+- `**` is rejected — Go's path.Match has no recursive glob
 
 ## Gotchas
 

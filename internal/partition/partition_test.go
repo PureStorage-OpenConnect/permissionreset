@@ -55,6 +55,25 @@ func TestLoadBuildsResidualFirst(t *testing.T) {
 	}
 }
 
+// TestCountsCarryNoRule: the run's separate no-rule tally -- objects the
+// effective spec rule said nothing about, kept out of "already correct" --
+// must land in the attempt's Counts beside Skipped and add cleanly into the
+// report totals.
+func TestCountsCarryNoRule(t *testing.T) {
+	a := &Attempt{}
+	res := run.Result{Stats: stats.Snapshot{Enumerated: 3, Applied: 1, Skipped: 1, NoRule: 1}}
+	recordAttempt(a, Job{}, res, 0, nil)
+	if a.Counts.Skipped != 1 || a.Counts.NoRule != 1 {
+		t.Errorf("attempt Counts = %+v, want Skipped 1 and NoRule 1", a.Counts)
+	}
+	var total Counts
+	total.add(a.Counts)
+	total.add(a.Counts)
+	if total.NoRule != 2 || total.Skipped != 2 {
+		t.Errorf("aggregated Counts = %+v, want NoRule 2 and Skipped 2", total)
+	}
+}
+
 func TestLoadRefusesOverlapAndBadPaths(t *testing.T) {
 	for name, tc := range map[string]struct{ parts, want string }{
 		"duplicate path": {"  - {name: a, path: x}\n  - {name: b, path: x}\n", "both name x"},
@@ -441,5 +460,18 @@ func TestShippedExampleManifestLoads(t *testing.T) {
 	}
 	if len(p.Jobs) != 4 {
 		t.Errorf("example has %d jobs, want residual plus 3", len(p.Jobs))
+	}
+}
+
+// TestManifestServerRootIsSlashAbsolute pins the manifest root's server-path
+// semantics: it is an absolute slash path exactly as a server names one, never
+// a host path. On Linux path.IsAbs == filepath.IsAbs, so the pinned behavior
+// is the Unix behavior.
+func TestManifestServerRootIsSlashAbsolute(t *testing.T) {
+	if _, err := Load(writeManifest(t, "/export/data", "  - {name: a, path: a}\n")); err != nil {
+		t.Errorf("absolute slash root /export/data: %v", err)
+	}
+	if _, err := Load(writeManifest(t, "export/data", "  - {name: a, path: a}\n")); err == nil {
+		t.Error("relative root: want refusal")
 	}
 }

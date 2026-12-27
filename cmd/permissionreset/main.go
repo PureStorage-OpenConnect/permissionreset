@@ -26,7 +26,6 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/spec"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/summary"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/tuning"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -46,7 +45,6 @@ var (
 	executablePath = os.Executable
 	openMounts     = func() (io.ReadCloser, error) { return os.Open("/proc/mounts") }
 	hostname       = os.Hostname
-	getRlimit      = unix.Getrlimit
 )
 
 // writeHeapProfile writes a live-heap profile to path, through a temporary file
@@ -176,7 +174,11 @@ type buildSummaryOpts struct {
 }
 
 type logHandles struct {
-	logFile *os.File
+	// logFile is --log's sink (nil when --log was not given). It is an
+	// io.WriteCloser rather than an *os.File so openLogFile can hand a test a
+	// file whose Close is made to fail: NFS reports a deferred write error at
+	// close, and what that error costs the run is testable only through a seam.
+	logFile io.WriteCloser
 	logOut  io.Writer
 }
 
@@ -208,7 +210,7 @@ func registerFlags(fs *flag.FlagSet, errOut io.Writer) (*flag.FlagSet, *flags) {
 	specPath := fs.String("spec", "", "YAML permission spec file (required)")
 	workers := fs.Int("workers", defaultWorkersFallback, "parallel workers, maximum 8192"+userspaceDefaultNote())
 	dryRun := fs.Bool("dry-run", false, "show what would change without applying")
-	validate := fs.Bool("validate", false, "check permissions against spec without making changes; exit 1 if mismatches found")
+	validate := fs.Bool("validate", false, "check permissions against spec without making changes; exit 1 if mismatches found, exit 4 if nothing was compared")
 	logPath := fs.String("log", "", "error log file path: errors only (walk, apply, dir-fix, validation mismatches)")
 	auditLogPath := fs.String("audit-log", "", "deprecated: use --evidence-dir. Writes the evidence directory PATH as one uncompressed shard")
 	evidenceDir := fs.String("evidence-dir", "", "write per-object evidence -- record shards and manifest.json -- to this new or empty directory (~100 bytes per object before compression)")
@@ -612,6 +614,20 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		fmt.Fprintf(os.Stderr, "WARNING: could not digest spec %s: %v\n", *specPath, digestErr)
 	}
 
+	// TARGET canonicalization and command-line rejection stay in the command.
+	// internal/run receives only a configuration that has passed these gates.
+	//
+	// This gate runs BEFORE evidenceOptions/setupLogging/openSink on purpose.
+	// setupLogging's os.Create truncates, and evidence.Open creates the
+	// evidence directory, so a refusal after them left an empty evidence
+	// directory and an emptied --log file behind a command line the transport
+	// was about to turn away. Same reason the exclude patterns are checked at
+	// the top of postProcessFlags: validate before touching local state.
+	target, err = validateTransport(target, f, s, excludes, explicit, workersTyped, errOut)
+	if err != nil {
+		return 1
+	}
+
 	// The client gate logs the observed server value before it can return an
 	// intentionally opaque refusal. Keep that sink available during construction.
 	evOpts, err := evidenceOptions(f, errOut)
@@ -624,18 +640,28 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		return 1
 	}
-	if lh.logFile != nil {
-		// The error log is evidence too: a close that fails (NFS reports a
-		// deferred write error here) fails the run rather than vanishing.
-		defer func() {
-			if err := lh.logFile.Close(); err != nil {
-				fmt.Fprintf(errOut, "ERROR: close log %s: %v\n", *logPath, err)
-				if exitCode == 0 {
-					exitCode = 1
-				}
+	// The error log is evidence too: a close that fails (NFS reports a
+	// deferred write error here) fails the run rather than vanishing. That
+	// raise is paid against the exit code, so the close happens BEFORE the
+	// summary is built (below): a summary that records one code while the
+	// process returns another -- what deferring this to the return did to
+	// exit 4 -- is worse than no summary discipline at all. The defer stays as
+	// the safety net for the early returns between here and the run, and as
+	// the only close a panic gets.
+	closeLog := func() {
+		f := lh.logFile
+		if f == nil {
+			return
+		}
+		lh.logFile = nil // close exactly once, whoever gets here first
+		if err := f.Close(); err != nil {
+			fmt.Fprintf(errOut, "ERROR: close log %s: %v\n", *logPath, err)
+			if exitCode == 0 || exitCode == exitCodeNothingCompared {
+				exitCode = 1
 			}
-		}()
+		}
 	}
+	defer closeLog()
 	runID := newRunID()
 	sink, err := openSink(evOpts, runID)
 	if err != nil {
@@ -643,15 +669,14 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		return 1
 	}
 
-	// TARGET canonicalization and command-line rejection stay in the command.
-	// internal/run receives only a configuration that has passed these gates.
-	target, err = validateTransport(target, f, s, excludes, explicit, workersTyped, errOut)
-	if err != nil {
-		return 1
-	}
-
 	bcr, err := buildConfig(target, s, excludes, explicit, workersTyped, authCred, lh.logOut, sink, f, out, errOut)
 	if err != nil {
+		// The sink is open by now: close it so a refusal leaks no half-open
+		// sink. Its manifest records the refusal (the directory keeps the
+		// manifest and nothing else).
+		if sink != nil {
+			sink.Close(false, "run configuration failed")
+		}
 		fmt.Fprintf(errOut, "ERROR: %v\n", err)
 		return 1
 	}
@@ -686,7 +711,13 @@ func runWithFlagSet(args []string, out, errOut io.Writer) (exitCode int) {
 		reportCheckpointUnflushed(os.Stderr, err, *ckptPath)
 		reportTraverseNotPreserved(os.Stderr, err)
 	}
-	exitCode = exitCodeFor(err)
+	exitCode = exitCodeForResult(res, err)
+
+	// The log closes now, not at the return: a failed close raises 0 or 4 to
+	// 1, and the summary the operator's script reads must record the code the
+	// process actually exits with. closeLog is a no-op once it has run, so the
+	// deferred net adds nothing after this point.
+	closeLog()
 
 	_, exitCode = buildSummary(res, exitCode, buildSummaryOpts{
 		target:        target,
@@ -759,6 +790,16 @@ func validateTransport(target string, f *flags, s *spec.Spec, excludes []string,
 	default:
 		fmt.Fprintf(errOut, "error: unknown --transport %q (want kernel or userspace)\n", *transportName)
 		return "", fmt.Errorf("unknown --transport %q", *transportName)
+	}
+
+	// Refuse restricted-platform features here, while the caller still has
+	// created nothing: internal/run applies the identical check (it must -- a
+	// library cannot trust its callers), but by the time Run sees it the
+	// evidence sink and log file are already open. Same pure function, same
+	// Config, so the early gate and Run's cannot drift.
+	if err := runpkg.PlatformRefusals(runpkg.Config{Pfind: *usePfindFlag}); err != nil {
+		fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		return "", err
 	}
 
 	if *noPfind {
@@ -871,6 +912,7 @@ func buildSummary(res runpkg.Result, exitCode int, opts buildSummaryOpts) (*summ
 			Enumerated: res.Stats.Enumerated,
 			Applied:    res.Stats.Applied,
 			Skipped:    res.Stats.Skipped,
+			NoRule:     res.Stats.NoRule,
 			Symlinks:   res.Stats.Symlinks,
 			Excluded:   res.Stats.Excluded,
 			Failed:     res.Stats.Errors,
@@ -940,7 +982,7 @@ func buildSummary(res runpkg.Result, exitCode int, opts buildSummaryOpts) (*summ
 			// report could not be written -- but a harness that asked for the
 			// file and did not get it has to hear about it, so this raises a
 			// zero exit to one and leaves a non-zero one alone.
-			if exitCode == 0 {
+			if exitCode == 0 || exitCode == exitCodeNothingCompared {
 				exitCode = 1
 			}
 		} else {
@@ -1151,6 +1193,13 @@ func reportCheckpointUnflushed(errOut io.Writer, err error, checkpointPath strin
 //	    do not --resume from it. Automation that would otherwise retry with
 //	    --resume needs to tell this apart from 1, where the repair itself is
 //	    what went wrong and the checkpoint is still good.
+//	4 — a --validate run that compared no object at all: nothing matched and
+//	    nothing mismatched, because no rule constrained anything checked or the
+//	    tree held nothing checkable. It is not a failure, but it is not an
+//	    all-clear either, and a caller that treats exit 0 as "verified against
+//	    the spec" must not read an untested tree that way. Like 3 it is distinct
+//	    so automation can branch on it; unlike 3 it arrives with no error, so
+//	    exitCodeForResult, not this function, assigns it.
 //
 // internal/run guarantees the two cannot arrive together: it only substitutes
 // ErrCheckpointUnflushed when the run had no error of its own, so 3 never masks
@@ -1164,6 +1213,29 @@ func exitCodeFor(err error) int {
 	default:
 		return 1
 	}
+}
+
+// exitCodeNothingCompared is exit code 4, the --validate-compared-nothing
+// outcome named in exitCodeFor's vocabulary. Named once here so the single-
+// TARGET path and the partitioned path cannot spell it differently.
+const exitCodeNothingCompared = 4
+
+// exitCodeForResult extends exitCodeFor with the one code a run reports
+// through its Result rather than an error: 4, when a clean --validate compared
+// nothing (runpkg.Result.NothingCompared). A 4 only ever replaces a would-be
+// 0: any error keeps its own code, so a mismatch (1), an interruption (1) or
+// an unflushed checkpoint (3) outrank it, which is the same precedence the
+// stdout summary follows. Nothing on the exit path prints a failure message
+// for it -- internal/run already printed the warning line, and the run
+// succeeded in the only sense available to it.
+func exitCodeForResult(res runpkg.Result, err error) int {
+	if code := exitCodeFor(err); code != 0 {
+		return code
+	}
+	if res.NothingCompared {
+		return exitCodeNothingCompared
+	}
+	return 0
 }
 
 // stringList is a repeatable string flag. flag has no built-in slice type, and
@@ -1290,9 +1362,8 @@ func announceParams(effective, fromFile tuning.Params, typed map[string]bool) st
 // fixed schema and range validation still run.
 func validateTuningParams(params tuning.Params, transportName string, explicit map[string]bool) error {
 	var soft uint64 = ^uint64(0)
-	var nofile unix.Rlimit
-	if err := getRlimit(unix.RLIMIT_NOFILE, &nofile); err == nil {
-		soft = nofile.Cur
+	if nofile, ok := nofileSoftLimit(); ok {
+		soft = nofile
 	}
 	return tuning.ValidateParams(params, transportName, explicit, soft)
 }
@@ -1332,34 +1403,12 @@ func targetForKernel(target string) (string, error) {
 	return abs, nil
 }
 
-// targetForUserspace canonicalizes TARGET as a server-side path.
-//
-// Lexical only: filepath.Clean issues no syscall, so nothing here can be answered
-// by -- or misled by -- the local filesystem. An absolute path is required rather
-// than inferred, because the only thing filepath.Abs could prepend is the local
-// working directory, which names nothing on the server.
-//
-// Containment is NOT enforced here. nfs41.normalizeConfig/pathWithinExport already
-// compare the cleaned target against the cleaned export and reject anything outside
-// it, and duplicating that comparison would create a second, drifting definition of
-// what "inside the export" means. filepath.Clean and nfs41's path.Clean agree on
-// every absolute slash-separated path, which is what makes handing the result
-// straight to the client safe -- and is also what lets walk.Prepass recognise the
-// root it is given as the transport's own root and pick up its filehandle.
-//
-// A target equal to the export root is the ordinary case and is allowed. The bare-/
-// refusal survives only in the one shape where it still says something the export
-// containment check does not: TARGET / under --export /, the whole-server case. With
-// any other export, TARGET / is outside the export and the client refuses it.
+// targetForUserspace canonicalizes TARGET as a server-side path. The logic
+// lives in cmdflags.TargetForUserspace -- one definition shared with
+// internal/repair, which refuses the same whole-server root with the same
+// words; see that helper's doc for the full contract.
 func targetForUserspace(target, export string) (string, error) {
-	if !strings.HasPrefix(target, "/") {
-		return "", fmt.Errorf("TARGET must be an absolute server-side path with --transport=userspace: %q", target)
-	}
-	clean := filepath.Clean(target)
-	if clean == "/" && filepath.Clean(export) == "/" {
-		return "", errors.New("refusing to operate on the entire server root export (TARGET / with --export /)")
-	}
-	return clean, nil
+	return cmdflags.TargetForUserspace(target, export)
 }
 
 // defaultWorkersFallback is the concurrency used wherever no measurement says
@@ -1394,11 +1443,16 @@ func transportError(err error) string {
 	return fmt.Sprintf("ERROR: %v", err)
 }
 
+// openLogFile creates --log's sink. It is os.Create in production and a var so
+// a test can hand back a file whose Close fails, the way an NFS client reports
+// a deferred write error at close. See logHandles.logFile.
+var openLogFile = func(path string) (io.WriteCloser, error) { return os.Create(path) }
+
 // setupLogging opens --log.
 func setupLogging(logPath string) (*logHandles, error) {
 	lh := &logHandles{}
 	if logPath != "" {
-		logFile, err := os.Create(logPath)
+		logFile, err := openLogFile(logPath)
 		if err != nil {
 			return nil, fmt.Errorf("create log: %v", err)
 		}

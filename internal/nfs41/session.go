@@ -101,8 +101,13 @@ func (t *slotTable) acquire(ctx context.Context) (*slot, error) {
 		return nil, errors.New("nfs41: nil context")
 	}
 	for {
+		// Both exits below give up before any request was written, so they
+		// carry ErrNotSent: the same proof Conn.Call's own admission checks
+		// carry, and what keeps a caller (probeTargetWith, or retryCall's
+		// ambiguity bookkeeping) from reading a plain cancellation as "sent,
+		// outcome unknown".
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("nfs41: acquire session slot: %w", err)
+			return nil, fmt.Errorf("nfs41: acquire session slot: %w: %w", ErrNotSent, err)
 		}
 		t.mu.Lock()
 		for _, s := range t.slots {
@@ -119,7 +124,7 @@ func (t *slotTable) acquire(ctx context.Context) (*slot, error) {
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			return nil, fmt.Errorf("nfs41: acquire session slot: %w", ctx.Err())
+			return nil, fmt.Errorf("nfs41: acquire session slot: %w: %w", ErrNotSent, ctx.Err())
 		}
 	}
 }
@@ -239,6 +244,7 @@ func effectiveSlots(want, grant int, log func(string)) int {
 // and means "not asked", never "not a Pure array".
 type ServerIdentity struct {
 	Owner      string
+	Minor      uint64
 	Scope      string
 	ImplDomain string
 	ImplName   string
@@ -435,6 +441,7 @@ func ExchangeID(ctx context.Context, c *Conn, clientOwner []byte) (*ClientRegist
 
 	identity := &ServerIdentity{
 		Owner: string(ok.Eir_server_owner.So_major_id),
+		Minor: uint64(ok.Eir_server_owner.So_minor_id),
 		Scope: string(ok.Eir_server_scope),
 	}
 	if len(ok.Eir_server_impl_id) != 0 {
@@ -774,6 +781,50 @@ func (s *Session) clearStateLocked() {
 	s.attrs = ChannelAttrs{}
 }
 
+// lifecycleRetryInterval is how often tryRLockContext retries TryRLock while
+// parked behind a lifecycle change. It only runs when the lock is contended,
+// which is the rare recovery path, so a millisecond is patient enough not to
+// spin and short enough that a cancellation is answered promptly.
+const lifecycleRetryInterval = time.Millisecond
+
+// tryRLockContext acquires rw for reading, abandoning the attempt and returning
+// ctx.Err() if ctx is done first.
+//
+// It exists for the two session lifecycle locks (Session.lifecycle and
+// poolEntry.lifecycle). A lifecycle writer — Rebuild or Destroy — holds the
+// lock across RPCs to the server, so a plain RLock taken by a caller whose
+// context is already cancelled would make that caller wait out work it has
+// abandoned: DESTROY/CREATE timeouts, backoff, the whole recovery. A cancelled
+// Scan is supposed to stop promptly, and this is what keeps the shared-lock
+// acquisition itself responsive to cancellation.
+//
+// On the uncontended path this costs one TryRLock. Only a genuinely contended
+// lock enters the poll loop, and that is the recovery path the interval note
+// above covers.
+func tryRLockContext(ctx context.Context, rw *sync.RWMutex) error {
+	if ctx == nil {
+		return errors.New("nfs41: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if rw.TryRLock() {
+		return nil
+	}
+	ticker := time.NewTicker(lifecycleRetryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if rw.TryRLock() {
+				return nil
+			}
+		}
+	}
+}
+
 // Do runs one session-bound COMPOUND. SEQUENCE is always its first operation and
 // always sets cachethis=false through OpSequence. The returned results include
 // that leading SEQUENCE result followed by the caller's operation results.
@@ -781,8 +832,12 @@ func (s *Session) Do(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []xdr.N
 	if ctx == nil {
 		return 0, nil, errors.New("nfs41: nil context")
 	}
+	// The entry and lock checks below precede any write to the wire, so their
+	// cancellation is a not-sent failure, labeled as one (see notSentError): a
+	// caller holding sequence state or a probe deciding whether to clean up
+	// must not read it as "sent, outcome unknown".
 	if err := ctx.Err(); err != nil {
-		return 0, nil, err
+		return 0, nil, notSentError(err, false)
 	}
 	for i, op := range ops {
 		if op.Argop == xdr.OP_SEQUENCE {
@@ -791,8 +846,14 @@ func (s *Session) Do(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []xdr.N
 	}
 
 	// Lifecycle changes wait for every in-flight call to finish before replacing
-	// or destroying the session and its slot table.
-	s.lifecycle.RLock()
+	// or destroying the session and its slot table. A caller whose context is
+	// already gone must not join that wait: Rebuild holds the write lock across
+	// a DESTROY/CREATE exchange with the server, so an abandoned request parked
+	// behind it outlives its cancellation by however long that exchange — and
+	// its timeouts — take.
+	if err := tryRLockContext(ctx, &s.lifecycle); err != nil {
+		return 0, nil, notSentError(err, false)
+	}
 	defer s.lifecycle.RUnlock()
 	status, reply, err := s.do(ctx, ops, false)
 	return status, reply.gen, err
@@ -819,8 +880,9 @@ func (s *Session) DoFast(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []f
 	if ctx == nil {
 		return 0, nil, nil, errors.New("nfs41: nil context")
 	}
+	// Not-sent labeling on the pre-write exits, exactly as in Do.
 	if err := ctx.Err(); err != nil {
-		return 0, nil, nil, err
+		return 0, nil, nil, notSentError(err, false)
 	}
 	for i, op := range ops {
 		if op.Argop == xdr.OP_SEQUENCE {
@@ -828,7 +890,10 @@ func (s *Session) DoFast(ctx context.Context, ops []xdr.Nfs_argop4) (uint32, []f
 		}
 	}
 
-	s.lifecycle.RLock()
+	// Same cancel-aware acquisition as Do; see the note there.
+	if err := tryRLockContext(ctx, &s.lifecycle); err != nil {
+		return 0, nil, nil, notSentError(err, false)
+	}
 	defer s.lifecycle.RUnlock()
 	status, reply, err := s.do(ctx, ops, true)
 	return status, reply.fast, reply.gen, err
@@ -943,7 +1008,14 @@ func (s *Session) do(ctx context.Context, ops []xdr.Nfs_argop4, wantFast bool) (
 	callSize := uint64(len(request)) + uint64(maxRPCCallOverhead)
 	if callSize > uint64(attrs.MaxRequestSize) {
 		table.reclaim(sl)
-		return 0, decodedReply{}, fmt.Errorf("nfs41: session COMPOUND call may be %d bytes; negotiated request maximum is %d", callSize, attrs.MaxRequestSize)
+		// ErrNotSent is load-bearing, not decoration: this refusal is decided
+		// locally, before Conn.Call ever handed bytes to the writer, so the
+		// server provably never saw the request. Without the label the error
+		// reads to requestMayHaveExecuted as "sent, outcome unknown", and the
+		// disposable-probe policy acting on that reading warns the operator
+		// about a probe directory that was never created -- a leftover warning
+		// for litter that cannot exist, on a request this client refused.
+		return 0, decodedReply{}, fmt.Errorf("nfs41: session COMPOUND call may be %d bytes; negotiated request maximum is %d: %w", callSize, attrs.MaxRequestSize, ErrNotSent)
 	}
 
 	reply, err := s.c.Call(ctx, nfsProgram, nfsProgramVersion, nfsProcCompound, request)

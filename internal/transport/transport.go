@@ -7,6 +7,8 @@
 // previously lived in internal/apply and internal/nfs4acl, not a reimplementation.
 package transport
 
+import "context"
+
 // Ref identifies an object to the transport.
 //
 // Path is always set. It is not redundant with FH: it drives spec matching,
@@ -14,9 +16,14 @@ package transport
 // filehandle possible, since the object can be looked up again from the root.
 //
 // FH is set only by the userspace transport and is nil on the kernel transport.
+//
+// Pinned, meaningful only to the userspace transport, requires a non-empty FH
+// to be used exactly as supplied. The path-to-filehandle cache is bypassed and
+// a stale or bad handle fails closed instead of being recovered by path.
 type Ref struct {
-	Path string
-	FH   []byte
+	Path   string
+	FH     []byte
+	Pinned bool
 }
 
 // Kind is the type of a filesystem object.
@@ -45,6 +52,11 @@ const (
 type Attr struct {
 	Mode uint32
 	FSID uint64
+	// FSIDMajor and FSIDMinor carry the unfolded NFS fsid4 when FSIDKnown is
+	// true. FSID remains the folded value used by existing consumers.
+	FSIDMajor uint64
+	FSIDMinor uint64
+	FSIDKnown bool
 	// Ino is the object's file id (st_ino) where the transport knows it, and
 	// 0 where it does not. The kernel transport fills it; --restore-from uses
 	// it to tell a recreated object from the one a snapshot holds.
@@ -83,6 +95,9 @@ type Dirent struct {
 	AttrsKnown bool
 	Mode       uint32
 	FSID       uint64
+	FSIDMajor  uint64
+	FSIDMinor  uint64
+	FSIDKnown  bool
 	// Ino is the file id READDIR returned (d_ino), set only by InoLister.
 	// 0 means unknown, not a file id.
 	Ino uint64
@@ -117,6 +132,31 @@ type InoLister interface {
 // handed on, and a retry would hand them on twice).
 type DirBatcher interface {
 	ReadDirBatches(ref Ref, n int, fn func([]Dirent) error) (delivered bool, err error)
+}
+
+// OwnerReader is implemented by a transport that can read an object's numeric
+// owner and group ids. The ids are the object's on the SERVER the transport
+// speaks for, not the client's local kernel view of the path: the kernel
+// transport Lstats the path (identical there, since the kernel client is the
+// mount), and the userspace transport GETATTRs FATTR4_OWNER and
+// FATTR4_OWNER_GROUP off the ref's filehandle. Owner/group validation in
+// internal/apply goes through this interface rather than a local syscall, so
+// it works without a kernel mount and on Windows.
+//
+// A transport that cannot read owner and group omits the interface; a caller
+// that needs them must refuse rather than silently pass. Returning an error
+// is the right shape for a read that fails -- a stale filehandle the
+// transport could not recover, a server that omitted the attribute.
+//
+// A field the server reports as a NAME rather than a numeric id ("alice@
+// domain") is returned as -1 with no error: it is the other field's answer
+// that is unknown, not the read that failed, and a rule that asks only about
+// the readable field must still validate it. A caller must treat a -1 for a
+// field it requested as "could not read", never as a numeric mismatch --
+// internal/apply.validateOwnership reports it as a clear detail naming the
+// field.
+type OwnerReader interface {
+	Owner(ref Ref) (uid, gid int64, err error)
 }
 
 // Transport is the complete set of filesystem operations permissionreset performs.
@@ -228,4 +268,34 @@ type Transport interface {
 
 	// Close releases any resources. Safe to call more than once.
 	Close() error
+}
+
+// ContextBinder is an OPTIONAL interface a transport implements to let a caller
+// bind a context to the operations it issues. The Transport methods take no
+// context argument by design — the walk and apply workers call them from a
+// dozen sites and threading a context through every one would churn the whole
+// surface for a benefit only the networked transport needs. This interface is
+// the narrow door: a run with a cancellable context calls WithContext once on
+// the transport it built (or that was injected) and drives the returned view;
+// cancelling the context then aborts in-flight RPCs, retry backoff sleeps, the
+// READDIR pagination loop and any connection wait, so a cancelled Scan actually
+// stops rather than running to completion.
+//
+// WithContext returns a lightweight view bound to ctx that shares the
+// underlying transport's state (its connection pool, its filehandle cache); it
+// must NOT take ownership of it, so the caller keeps closing the original
+// transport (or not, for an injected one) exactly as before. The returned view
+// is itself a Transport and may be rebound. Callers that need the concrete
+// transport's extra methods (Platform, the probe seams, WriteStats) should
+// keep using the original; a transport that returns a view exposing those too
+// is free to, but the Transport contract alone is what a caller may assume.
+//
+// The kernel transport implements it as a documented no-op (returning itself):
+// its calls are syscalls that cannot be cancelled by a Go context, so binding
+// one there would be silently ignored, and the run checks its context at its
+// own dispatch points instead. The userspace transport (nfs41.Client)
+// implements it for real. A transport that omits the interface altogether is
+// treated the same way — run.Run binds only when the assertion succeeds.
+type ContextBinder interface {
+	WithContext(ctx context.Context) Transport
 }

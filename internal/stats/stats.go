@@ -8,9 +8,15 @@ import (
 )
 
 type Stats struct {
-	Applied    atomic.Int64
-	Skipped    atomic.Int64
-	Errors     atomic.Int64
+	Applied atomic.Int64
+	Skipped atomic.Int64
+	Errors  atomic.Int64
+	// NoRule counts objects the effective spec rule said nothing about on the
+	// apply and dry-run paths: no mode, no ACL, no owner or group to check.
+	// They were examined and skipped, but "already correct" overstates them --
+	// nothing was asked of them -- so they are kept apart from Skipped, as
+	// --validate keeps its no-constraint objects apart from Match.
+	NoRule     atomic.Int64
 	Enumerated atomic.Int64
 	Symlinks   atomic.Int64
 	// Excluded counts objects an exclude pattern took out of scope. An excluded
@@ -22,6 +28,7 @@ type Stats struct {
 type Snapshot struct {
 	Applied    int64
 	Skipped    int64
+	NoRule     int64
 	Errors     int64
 	Enumerated int64
 	Symlinks   int64
@@ -32,6 +39,7 @@ func (s *Stats) Snapshot() Snapshot {
 	return Snapshot{
 		Applied:    s.Applied.Load(),
 		Skipped:    s.Skipped.Load(),
+		NoRule:     s.NoRule.Load(),
 		Errors:     s.Errors.Load(),
 		Enumerated: s.Enumerated.Load(),
 		Symlinks:   s.Symlinks.Load(),
@@ -41,6 +49,7 @@ func (s *Stats) Snapshot() Snapshot {
 
 func (s *Stats) IncApplied()    { s.Applied.Add(1) }
 func (s *Stats) IncSkipped()    { s.Skipped.Add(1) }
+func (s *Stats) IncNoRule()     { s.NoRule.Add(1) }
 func (s *Stats) IncError()      { s.Errors.Add(1) }
 func (s *Stats) IncEnumerated() { s.Enumerated.Add(1) }
 func (s *Stats) IncSymlinks()   { s.Symlinks.Add(1) }

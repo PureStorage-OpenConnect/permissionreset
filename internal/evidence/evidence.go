@@ -26,6 +26,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/PureStorage-OpenConnect/permissionreset/internal/fsync"
 	"sync/atomic"
 	"time"
 )
@@ -179,14 +181,7 @@ type Sink struct {
 // completions a barrier acknowledged while the shard file's name disappears.
 // A var so tests can count and order the syncs; the directory is always the
 // real one, even when Options.Create hands back a fake file.
-var dirSyncFn = func(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
-}
+var dirSyncFn = fsync.SyncDir
 
 // Open creates dir (it must not already hold a manifest) and starts the writer.
 func Open(o Options) (*Sink, error) {
