@@ -2018,7 +2018,8 @@ function handleStartCancellation(stage, payload) {
   };
   const returnToScan = stage === 'preview' && S.flow.current === 'apply';
   S.scan.progress = null;
-  if (S.err && S.err.stage === stage) S.err = null;
+  const errorStage = stage === 'preview' ? 'apply' : stage;
+  if (S.err && S.err.stage === errorStage) S.err = null;
   S.finished = false;
   if (stage === 'preview') {
     S.preview.progress = null;
@@ -2079,6 +2080,7 @@ function handlePreviewDone(d) {
       // newly chosen step or the superseding spec's state.
       settleOp(S.ops, 'preview', slot.token, 'canceled', d);
       render();
+      reconcileSessionStatus();
       return;
     }
     handleStartCancellation('preview', d);
