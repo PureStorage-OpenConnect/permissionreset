@@ -8,7 +8,7 @@ root: /mnt/fb/data              # the tree the partitions divide
 spec: ../nfsv4_complex.yaml     # relative to this file
 exclude:                        # unioned with the spec's exclude:; slash patterns anchor at root
   - .snapshot
-state_dir: partitions.state     # state.json, report.json, per-partition checkpoint/evidence/logs
+state_dir: partitions.state     # .permissionreset-state.json, .permissionreset-report.json, per-partition checkpoint/evidence/logs
 evidence: true                  # default; per-attempt evidence directories
 partitions:                     # disjoint subtrees; everything else is the implicit "residual"
   - name: projects

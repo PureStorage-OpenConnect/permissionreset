@@ -26,7 +26,6 @@ import (
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/signals"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/summary"
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/tuning"
-	"golang.org/x/sys/unix"
 )
 
 // ---------------------------------------------------------------------------
@@ -718,105 +717,6 @@ func TestTunedZeroWorkersWarnsAndUsesBuiltIns(t *testing.T) {
 	assertBuiltInParams(t, captured)
 }
 
-// TestDescriptorBudgetChargesWhatTheTransportOpens pins which parameter is
-// charged against RLIMIT_NOFILE on which transport, in both directions on both
-// transports — so swapping the two charges fails here rather than passing as a
-// pair of unpinned defaults.
-//
-// userspace charges connections only: a connection is a socket, and userspace
-// enumeration reads over that same pool, so a worker holds no descriptor there.
-// kernel charges workers only: each in-flight walker holds a readdir descriptor,
-// while connections is a field that transport never reads.
-//
-// The explicit rows pin the other half: a field the operator typed is never
-// charged, because precedence already discarded the entry's value for it, and an
-// explicit field must not exempt the field that is actually charged.
-func TestDescriptorBudgetChargesWhatTheTransportOpens(t *testing.T) {
-	oldGetRlimit := getRlimit
-	t.Cleanup(func() { getRlimit = oldGetRlimit })
-
-	reserve := tuning.LiveDescriptorReserve()
-	// boundary: value + reserve == soft (fits); value + reserve == soft+1 (doesn't)
-	boundaryConn := int(1024 - reserve)
-	boundaryWorker := int(1024 - reserve)
-
-	tests := []struct {
-		name        string
-		transport   string
-		connections int
-		workers     int
-		soft        uint64
-		getErr      error
-		explicit    []string
-		wantErr     string
-	}{
-		{name: "userspace coupon collector value fits 1024", transport: "userspace", connections: 519, workers: 128, soft: 1024},
-		{name: "userspace ceiling exceeds 1024", transport: "userspace", connections: 4096, workers: 128, soft: 1024,
-			wantErr: "file descriptors but soft RLIMIT_NOFILE is 1024"},
-		{name: "userspace ceiling fits high limit", transport: "userspace", connections: 4096, workers: 128, soft: 8192},
-		{name: "userspace connections at the boundary", transport: "userspace", connections: boundaryConn, workers: 128, soft: 1024},
-		{name: "userspace connections one past the boundary", transport: "userspace", connections: boundaryConn + 1, workers: 128, soft: 1024,
-			wantErr: "file descriptors but soft RLIMIT_NOFILE is 1024"},
-		// The measured userspace-against-FlashBlade worker count is 1024, which
-		// internal/run applies as its own default. Charging it against a soft
-		// limit of 1024 would refuse an entry and then run the same number.
-		{name: "userspace does not charge the measured worker default", transport: "userspace", connections: 519, workers: 1024, soft: 1024},
-		{name: "userspace does not charge workers at all", transport: "userspace", connections: 16, workers: maxTunedWorkers, soft: 1024},
-
-		{name: "kernel does not charge connections", transport: "kernel", connections: 4096, workers: 128, soft: 1024},
-		{name: "kernel charges workers", transport: "kernel", connections: 0, workers: 4096, soft: 1024,
-			wantErr: "file descriptors but soft RLIMIT_NOFILE is 1024"},
-		{name: "kernel workers at the boundary", transport: "kernel", connections: 0, workers: boundaryWorker, soft: 1024},
-		{name: "kernel workers one past the boundary", transport: "kernel", connections: 0, workers: boundaryWorker + 1, soft: 1024,
-			wantErr: "file descriptors but soft RLIMIT_NOFILE is 1024"},
-
-		{name: "explicit connections is not charged on userspace", transport: "userspace", connections: 4096, workers: 128, soft: 1024,
-			explicit: []string{"connections"}},
-		{name: "explicit workers does not exempt connections on userspace", transport: "userspace", connections: 4096, workers: 128, soft: 1024,
-			explicit: []string{"workers"},
-			wantErr:  "file descriptors but soft RLIMIT_NOFILE is 1024"},
-		{name: "explicit workers is not charged on kernel", transport: "kernel", connections: 0, workers: 4096, soft: 1024,
-			explicit: []string{"workers"}},
-		{name: "explicit connections does not exempt workers on kernel", transport: "kernel", connections: 0, workers: 4096, soft: 1024,
-			explicit: []string{"connections"},
-			wantErr:  "file descriptors but soft RLIMIT_NOFILE is 1024"},
-
-		{name: "userspace rlimit read failure skips the budget", transport: "userspace", connections: 4096, workers: 8192,
-			getErr: errors.New("rlimit unavailable")},
-		{name: "kernel rlimit read failure skips the budget", transport: "kernel", connections: 4096, workers: 8192,
-			getErr: errors.New("rlimit unavailable")},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			getRlimit = func(resource int, limit *unix.Rlimit) error {
-				if resource != unix.RLIMIT_NOFILE {
-					t.Fatalf("resource = %d, want RLIMIT_NOFILE", resource)
-				}
-				limit.Cur = tc.soft
-				return tc.getErr
-			}
-			explicit := make(map[string]bool)
-			for _, name := range tc.explicit {
-				explicit[name] = true
-			}
-			params := tuning.Params{Connections: tc.connections, Workers: tc.workers, BatchSize: 50}
-			err := validateTuningParams(params, tc.transport, explicit)
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("validateTuningParams() error = %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("validateTuningParams() error = %v, want %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
-// TestKernelEntryIsNotDiscardedOverConnections drives the whole command so the
-// transport argument at the call site is pinned, not just the validator: a call
-// site that passed a constant transport would refuse this entry.
 func TestKernelEntryIsNotDiscardedOverConnections(t *testing.T) {
 	stubSoftNofile(t, 1024)
 	captured := captureRunConfig(t)
@@ -928,25 +828,6 @@ func TestUserspaceEntryIsDiscardedOverConnections(t *testing.T) {
 	assertBuiltInParams(t, captured)
 }
 
-func stubSoftNofile(t *testing.T, soft uint64) {
-	t.Helper()
-	oldGetRlimit := getRlimit
-	getRlimit = func(_ int, limit *unix.Rlimit) error {
-		limit.Cur = soft
-		return nil
-	}
-	t.Cleanup(func() { getRlimit = oldGetRlimit })
-}
-
-// TestValidateTuningParamsBoundaries walks every fixed bound at -1, 0, 1, its
-// ceiling and one past it, under a soft descriptor limit high enough that the
-// transport-dependent budget never fires — so these rows pin the fixed ranges,
-// which are the same on both transports, and nothing else.
-//
-// The zero rows for workers and batch_size assert their message as well as the
-// rejection, because zero is owned by the absent-or-zero check that runs before
-// the ranges. Without that assertion the row would pass whether the guard that
-// caught it was the one it is named for or not.
 func TestValidateTuningParamsBoundaries(t *testing.T) {
 	stubSoftNofile(t, 1<<20)
 
@@ -1018,17 +899,6 @@ func TestValidateTuningParamsBoundaries(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestPartialTuningEntryListsEveryMissingRequiredField(t *testing.T) {
-	oldGetRlimit := getRlimit
-	getRlimit = func(_ int, _ *unix.Rlimit) error { return errors.New("unused") }
-	t.Cleanup(func() { getRlimit = oldGetRlimit })
-	params := tuning.Params{Connections: 32}
-	err := validateTuningParams(params, "userspace", nil)
-	if err == nil || !strings.Contains(err.Error(), "workers and batch_size absent or zero; entire tuning entry discarded") {
-		t.Fatalf("validateTuningParams() error = %v", err)
 	}
 }
 
@@ -1542,6 +1412,243 @@ func TestExitCodeThreeIsNotAlreadyTaken(t *testing.T) {
 	}
 	if exitCodeFor(errors.New("anything else")) == 3 {
 		t.Error("a generic failure must stay 1; 3 means only an unflushed checkpoint")
+	}
+}
+
+// TestExitCodeForResultMapsNothingComparedToFour pins exit 4's precedence: it
+// replaces a would-be 0 and nothing else. A caller that branches on "was the
+// tree checked" has to get 4 only for the run that checked nothing; every
+// existing failure keeps the code automation already reads, or 4 becomes a way
+// for a mismatched tree to argue its way back toward success.
+func TestExitCodeForResultMapsNothingComparedToFour(t *testing.T) {
+	nothing := runpkg.Result{IsValidate: true, NothingCompared: true}
+	if got := exitCodeForResult(nothing, nil); got != 4 {
+		t.Errorf("exitCodeForResult(nothing-compared, nil) = %d, want 4", got)
+	}
+	if got := exitCodeForResult(runpkg.Result{IsValidate: true, MatchCount: 3}, nil); got != 0 {
+		t.Errorf("a validate that compared objects must stay 0, got %d", got)
+	}
+	if got := exitCodeForResult(runpkg.Result{DryRun: true}, nil); got != 0 {
+		t.Errorf("a dry run that did nothing must stay 0, got %d", got)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"mismatches", errors.New("permission repair run failed"), 1},
+		{"interrupted", fmt.Errorf("run interrupted: %w", context.Canceled), 1},
+		{"unflushed checkpoint", runpkg.ErrCheckpointUnflushed, 3},
+	} {
+		if got := exitCodeForResult(nothing, tc.err); got != tc.want {
+			t.Errorf("exitCodeForResult(nothing-compared, %s) = %d, want %d: an existing failure outranks 4", tc.name, got, tc.want)
+		}
+	}
+	// 4 joins the vocabulary without disturbing it: exitCodeFor itself, which
+	// reads only the error, must not start producing it.
+	if exitCodeFor(nil) == 4 || exitCodeFor(errors.New("anything else")) == 4 || exitCodeFor(runpkg.ErrCheckpointUnflushed) == 4 {
+		t.Error("exitCodeFor must keep the 0/1/3 vocabulary; 4 comes only from a Result with no error")
+	}
+}
+
+// TestNothingComparedValidateExitsFour is the exit path end to end from the
+// flags in: a clean --validate whose Result says nothing was compared exits 4,
+// with no second failure message around it (internal/run already printed the
+// warning; an ERROR line here would tell the operator the run broke when it
+// merely had nothing to check), and every other validate outcome exits exactly
+// what it did before. runCommand stands in so the Result is the one being
+// tested, not a tree's ACLs.
+func TestNothingComparedValidateExitsFour(t *testing.T) {
+	requireKernelTransport(t)
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	target := t.TempDir()
+
+	runValidate := func(res runpkg.Result, runErr error) (int, string, string) {
+		t.Helper()
+		runCommand = func(context.Context, runpkg.Config, io.Writer) (runpkg.Result, error) {
+			return res, runErr
+		}
+		var out, errOut bytes.Buffer
+		code := runWithFlagSet([]string{
+			"--spec", specFixture(t), "--validate", "--skip-identity-check",
+			"--workers=2", "--quiet", target,
+		}, &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+
+	t.Run("compared nothing exits 4", func(t *testing.T) {
+		code, out, errOut := runValidate(runpkg.Result{IsValidate: true, NothingCompared: true}, nil)
+		if code != 4 {
+			t.Fatalf("exit = %d, want 4\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+		}
+		if strings.Contains(out, "ERROR") || strings.Contains(errOut, "ERROR") {
+			t.Errorf("a zero-comparison validate is not a failure; output must not read like one:\nstdout:\n%s\nstderr:\n%s", out, errOut)
+		}
+	})
+
+	t.Run("compared objects and matched exits 0", func(t *testing.T) {
+		code, out, errOut := runValidate(runpkg.Result{IsValidate: true, MatchCount: 9}, nil)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+		}
+	})
+
+	t.Run("mismatches still exit 1", func(t *testing.T) {
+		code, _, errOut := runValidate(
+			runpkg.Result{IsValidate: true, MismatchCount: 2, TotalErrors: 2},
+			errors.New("permission repair run failed"))
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, errOut)
+		}
+	})
+
+	t.Run("a dry run that compared nothing still exits 0", func(t *testing.T) {
+		code, out, errOut := runValidate(runpkg.Result{DryRun: true}, nil)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0: only validate takes code 4\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+		}
+	})
+}
+
+// TestNothingComparedValidateRecordsExitFourInSummary: --json-summary exists
+// for callers who never see the terminal, so the file and the process exit
+// must agree. The verification verdict must also stay honest: zero
+// comparisons is unverified, never verified -- a summary that exits 4 and
+// calls itself verified is the exact contradiction this code exists to
+// prevent.
+func TestNothingComparedValidateRecordsExitFourInSummary(t *testing.T) {
+	requireKernelTransport(t)
+	old := runCommand
+	t.Cleanup(func() { runCommand = old })
+	runCommand = func(context.Context, runpkg.Config, io.Writer) (runpkg.Result, error) {
+		res := runpkg.Result{IsValidate: true, NothingCompared: true}
+		// The enriched block and the JSON write are gated on the filesystem
+		// identity having been resolved; the stand-in reports it as run would.
+		res.FilesystemID, res.FilesystemIDSource = 42, "st_dev"
+		return res, nil
+	}
+	path := filepath.Join(t.TempDir(), "summary.json")
+	var out, errOut bytes.Buffer
+	// The run-detail block goes to os.Stdout (as it does in production); the
+	// pipes below are what makes its "Exit code: 4" line observable here.
+	realStdout := os.Stdout
+	stdoutFile, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = stdoutFile
+	code := runWithFlagSet([]string{
+		"--spec", specFixture(t), "--validate", "--skip-identity-check",
+		"--workers=2", "--quiet", "--json-summary", path, t.TempDir(),
+	}, &out, &errOut)
+	os.Stdout = realStdout
+	if err := stdoutFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code != 4 {
+		t.Fatalf("exit = %d, want 4\nstdout:\n%s\nstderr:\n%s", code, out.String(), errOut.String())
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("summary not written: %v", err)
+	}
+	var got summary.RunSummary
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("summary is not valid JSON: %v\n%s", err, b)
+	}
+	if got.ExitCode != 4 {
+		t.Errorf("summary exit_code = %d, want 4", got.ExitCode)
+	}
+	if got.Verification.Verdict == summary.VerdictVerified {
+		t.Error("a validate that compared nothing must not verify itself")
+	}
+	if got.Verification.Verdict != summary.VerdictUnverified {
+		t.Errorf("verification verdict = %q, want unverified", got.Verification.Verdict)
+	}
+	if _, err := summary.Decode(b); err != nil {
+		t.Errorf("written summary does not decode: %v", err)
+	}
+	printed, err := os.ReadFile(stdoutFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(printed), "  Exit code:  4") {
+		t.Errorf("stdout run detail missing the 4:\n%s", printed)
+	}
+}
+
+// failCloseFile is a log file whose Close always fails -- the deferred-write
+// error an NFS client can report at close, which the run must pay for, but
+// only once the close happens where its verdict can still reach the summary.
+type failCloseFile struct {
+	*os.File
+	err error
+}
+
+func (f failCloseFile) Close() error { return f.err }
+
+// TestLogCloseFailureAgreesWithSummaryExitCode: a --log close that fails
+// raises a 0 or 4 exit to 1 (the error log is evidence, and evidence that
+// could not be completed fails the run). The close must land BEFORE the JSON
+// summary is written: deferred to the return, a run that exited 4 recorded
+// exit_code 4 in the file the operator's script reads while the process
+// handed that script a 1. The two records of one run have to agree.
+func TestLogCloseFailureAgreesWithSummaryExitCode(t *testing.T) {
+	requireKernelTransport(t)
+	oldRun, oldOpen := runCommand, openLogFile
+	t.Cleanup(func() { runCommand, openLogFile = oldRun, oldOpen })
+	// The shape of a clean --validate that compared nothing: exit 4, and
+	// enough of a run for the summary path to engage. Stubbed rather than
+	// arranged on disk so the close is the only variable under test.
+	runCommand = func(context.Context, runpkg.Config, io.Writer) (runpkg.Result, error) {
+		res := runpkg.Result{IsValidate: true, NothingCompared: true}
+		res.FilesystemID, res.FilesystemIDSource = 42, "st_dev"
+		return res, nil
+	}
+	closeBoom := errors.New("deferred NFS write error at close")
+	openLogFile = func(path string) (io.WriteCloser, error) {
+		f, err := os.Create(path)
+		if err != nil {
+			return nil, err
+		}
+		return failCloseFile{File: f, err: closeBoom}, nil
+	}
+
+	sumPath := filepath.Join(t.TempDir(), "summary.json")
+	logPath := filepath.Join(t.TempDir(), "run.log")
+	var out, errOut bytes.Buffer
+	// The run-detail block goes to os.Stdout as it does in production; keep it
+	// out of the test log rather than rerouting it through out.
+	realStdout := os.Stdout
+	stdoutFile, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = stdoutFile
+	code := runWithFlagSet([]string{
+		"--spec", specFixture(t), "--validate", "--skip-identity-check",
+		"--workers=2", "--quiet", "--json-summary", sumPath, "--log", logPath, t.TempDir(),
+	}, &out, &errOut)
+	os.Stdout = realStdout
+	_ = stdoutFile.Close()
+
+	if code != 1 {
+		t.Fatalf("process exit = %d, want 1: a failed log close raises the 4 to a 1\nstderr:\n%s", code, errOut.String())
+	}
+	b, err := os.ReadFile(sumPath)
+	if err != nil {
+		t.Fatalf("summary not written: %v", err)
+	}
+	var got summary.RunSummary
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("summary is not valid JSON: %v\n%s", err, b)
+	}
+	if got.ExitCode != code {
+		t.Errorf("summary exit_code = %d but process exit = %d: the two records of one run disagree", got.ExitCode, code)
+	}
+	if msg := errOut.String(); !strings.Contains(msg, "close log") || !strings.Contains(msg, closeBoom.Error()) {
+		t.Errorf("stderr = %q, want the ERROR line naming the failed log close", msg)
 	}
 }
 

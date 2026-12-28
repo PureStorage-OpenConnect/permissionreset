@@ -122,7 +122,7 @@ permissionreset -partitions manifest.yaml -validate                # post-run va
 - An implicit `residual` partition runs first and covers everything outside the named partitions. The run is `complete` only when every partition completed and the residual reached every partition root.
 - A failed partition does not stop the others. `-resume` skips completed partitions and resumes the rest from their own checkpoints. It is refused if the manifest, mode, tool version, transport or a partition root changed since the run began.
 - Without `-resume`, an existing `state_dir` is refused, never overwritten. Use a new `state_dir` for a fresh run.
-- `state_dir/report.json` holds per-partition status and totals summed over every attempt. If it lists `uncounted_attempts` (the process was killed), the totals are a lower bound: reconcile with a `-validate` run instead.
+- `state_dir/.permissionreset-report.json` holds per-partition status and totals summed over every attempt. If it lists `uncounted_attempts` (the process was killed), the totals are a lower bound: reconcile with a `-validate` run instead.
 
 ## 4. Post-run validation
 

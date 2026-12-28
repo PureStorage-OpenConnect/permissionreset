@@ -411,6 +411,11 @@ func decodeFattr4(c *cursor) (attrList, bool) {
 			if _, ok := inner.opaque(); !ok {
 				return nil, false
 			}
+		case fattr4Owner, fattr4OwnerGroup:
+			// XDR strings: same framing as a filehandle (length, bytes, pad).
+			if _, ok := inner.opaque(); !ok {
+				return nil, false
+			}
 		case fattr4ACL:
 			// Not an opaque: the length prefix counts ACEs, not bytes, so the
 			// end of the attribute can only be found by walking every ACE.

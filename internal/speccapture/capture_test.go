@@ -76,8 +76,8 @@ func simpleReader(dirACEs, fileACEs []string, t *testing.T) (*fakeReader, transp
 	file := mkRef("/vol/file.txt")
 	return &fakeReader{
 		attrs: map[string]transport.Attr{
-			"/vol/dir":      {Kind: transport.KindDirectory, IsDir: true},
-			"/vol/file.txt": {Kind: transport.KindRegular},
+			"/vol/dir":      {Kind: transport.KindDirectory, IsDir: true, FSID: 41},
+			"/vol/file.txt": {Kind: transport.KindRegular, FSID: 41},
 		},
 		acls: map[string][]byte{
 			"/vol/dir":      mustEncode(t, dirACEs),
@@ -126,6 +126,36 @@ func TestCaptureSuccess(t *testing.T) {
 		if !strings.Contains(yaml, quoted) {
 			t.Errorf("YAML missing ACE %s", quoted)
 		}
+	}
+}
+
+// TestCaptureModesPassThrough pins Result.DirMode/FileMode: they carry the
+// mode bits the exemplars' Stat reported, untouched, so the desktop app can
+// show "mode as read from the server" (design section 13.2).
+func TestCaptureModesPassThrough(t *testing.T) {
+	dir := mkRef("/vol/dir")
+	file := mkRef("/vol/file.txt")
+	r := &fakeReader{
+		attrs: map[string]transport.Attr{
+			"/vol/dir":      {Kind: transport.KindDirectory, IsDir: true, Mode: 0o750},
+			"/vol/file.txt": {Kind: transport.KindRegular, Mode: 0o644},
+		},
+		acls: map[string][]byte{
+			"/vol/dir":      mustEncode(t, goldenDirACEs),
+			"/vol/file.txt": mustEncode(t, goldenFileACEs),
+		},
+		statErr: map[string]error{},
+		aclErr:  map[string]error{},
+	}
+	res, err := captureUnproven(r, dir, file)
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if res.DirMode != 0o750 {
+		t.Errorf("DirMode = 0%o, want 0750", res.DirMode)
+	}
+	if res.FileMode != 0o644 {
+		t.Errorf("FileMode = 0%o, want 0644", res.FileMode)
 	}
 }
 

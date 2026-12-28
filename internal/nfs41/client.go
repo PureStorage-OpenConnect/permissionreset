@@ -1,6 +1,7 @@
 package nfs41
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/binary"
@@ -186,6 +187,11 @@ var ErrNotPureServer = errors.New("--transport=userspace requires a FlashBlade; 
 // branch, and nothing else about the gate has to move.
 var ErrFlashArrayNotSupported = errors.New("--transport=userspace does not support FlashArray File; use the default kernel transport")
 
+// ErrObjectChanged reports that a pinned object handle is no longer usable.
+// Such a handle is never re-resolved by path: the name may now identify a
+// different object, so the selected-object read fails closed instead.
+var ErrObjectChanged = errors.New("selected object changed or its handle became stale")
+
 // isFlashArrayIdentity reports whether EXCHANGE_ID identified a FlashArray.
 //
 // Substring match on the implementation NAME, which is measured as
@@ -237,6 +243,17 @@ type Config struct {
 	Auth *AuthSys
 
 	Log func(string)
+
+	// ProbeWarnings, when non-nil, receives the operator-facing WARNING lines
+	// the disposable-probe policy emits for a probe whose CREATE outcome was
+	// ambiguous: each line names a path this client may have left in the tree
+	// and did not remove because it could not prove it created it. The same
+	// lines always go to Log; this is the typed channel an embedding caller
+	// collects alongside the run instead of parsing the log -- internal/run
+	// fills run.Result.ProbeWarnings from it, and internal/scan copies those
+	// into the report the GUI shows and persists. A driver that only shows
+	// stderr leaves it nil.
+	ProbeWarnings func(string)
 }
 
 // poolEntry owns one connection, its own client registration, its session, and
@@ -247,6 +264,26 @@ type poolEntry struct {
 	conn       *Conn
 	session    *Session
 	generation uint64
+
+	// connPublished mirrors conn for the one reader that must not take the
+	// lifecycle lock: closeWithin's forced socket close at the deadline, when
+	// an in-flight RPC still holds that lock and the close budget must not
+	// wait for it. Every write to conn happens under lifecycle (pool
+	// construction, rebuildEntry's replacement), and each one stores the new
+	// pointer here too, so the lock-free read sees either the conn from
+	// before a swap or the replacement -- two valid *Conn values whose Close
+	// is idempotent -- never a torn field.
+	connPublished atomic.Pointer[Conn]
+
+	// closeForced marks the entry whose socket closeWithin force-closed past
+	// the deadline without the lifecycle lock. The forced close takes the
+	// published conn with a Swap, and rebuildEntry re-reads this flag after
+	// publishing its replacement: whichever side stores first, the pairing of
+	// Swap and load means a replacement dialed past the deadline is either
+	// force-closed by the close (if it was published before the Swap) or
+	// discarded by the rebuild (if the flag was already set when the rebuild
+	// looked) -- never left published and owned by nobody.
+	closeForced atomic.Bool
 }
 
 // Client implements transport.Transport over a pool of NFSv4.1 sessions, one
@@ -282,6 +319,12 @@ type Client struct {
 	pool      []*poolEntry
 	nextEntry atomic.Uint64
 	closed    atomic.Bool
+
+	// proofEpoch identifies the exact session generation on which an audit
+	// bypass was proved. A read fence pins ACL reads to that generation.
+	proofEpoch    atomic.Uint64
+	aclFenceEpoch atomic.Uint64
+	aclFenceSet   atomic.Bool
 
 	cacheMu sync.RWMutex
 	// fhCache maps a cleaned absolute path to a filehandle for the two callers
@@ -426,7 +469,7 @@ func newClientWithDialer(ctx context.Context, cfg Config, d Dialer) (*Client, er
 		cfg:       cfg,
 		dialer:    d,
 		auth:      auth,
-		pool:      []*poolEntry{{conn: conn, session: session}},
+		pool:      []*poolEntry{entryOn(conn, session)},
 		fhCache:   make(map[string][]byte),
 		closeDone: make(chan struct{}),
 		retry: RetryPolicy{
@@ -440,7 +483,23 @@ func newClientWithDialer(ctx context.Context, cfg Config, d Dialer) (*Client, er
 	}
 
 	fail := func(cause error) (*Client, error) {
-		if closeErr := c.Close(); closeErr != nil {
+		// A construction that fails on a cancelled context is unwinding inside
+		// a caller that is already on its own deadline -- the GUI's scan drain,
+		// say -- and the server it is saying goodbye to may be exactly the one
+		// that stopped answering. The DESTROY handshake is a courtesy; waiting
+		// the full RPC timeout on it here would outlast that drain, and so
+		// would one timeout PER session already in the pool (the pool is
+		// partially grown by the time construction fails). closeWithin gives
+		// the whole pool one shared deadline of cancelCloseTimeout and closes
+		// whatever is still open hard after it, the same way a close through a
+		// cancelled view does (boundClient.Close).
+		var closeErr error
+		if ctx.Err() != nil {
+			closeErr = c.closeWithin(cancelCloseTimeout)
+		} else {
+			closeErr = c.Close()
+		}
+		if closeErr != nil {
 			cfg.Log(fmt.Sprintf("nfs41: cleanup after client construction failed: %v", closeErr))
 		}
 		return nil, cause
@@ -558,6 +617,10 @@ func (c *Client) newPoolEntry(ctx context.Context) (*poolEntry, error) {
 		conn.Close()
 		return nil, err
 	}
+	if !sameServerIdentity(c.identity, reg.Identity()) {
+		conn.Close()
+		return nil, errors.New("nfs41: replacement EXCHANGE_ID reached a changed peer; refusing to publish the new session")
+	}
 
 	sessionCtx, cancel := context.WithTimeout(ctx, c.cfg.RPCTimeout)
 	session, err := NewSession(sessionCtx, conn, reg, uint32(c.cfg.Slots), c.cfg.Log)
@@ -566,7 +629,17 @@ func (c *Client) newPoolEntry(ctx context.Context) (*poolEntry, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &poolEntry{conn: conn, session: session}, nil
+	return entryOn(conn, session), nil
+}
+
+// entryOn builds a pool entry and keeps the connPublished mirror in step with
+// conn from the first instant: closeWithin's forced-close path reads that
+// mirror without the lifecycle lock, and an entry whose mirror was never
+// stored would have its socket silently skipped at the deadline.
+func entryOn(conn *Conn, session *Session) *poolEntry {
+	entry := &poolEntry{conn: conn, session: session}
+	entry.connPublished.Store(conn)
+	return entry
 }
 
 func normalizeConfig(cfg Config) (Config, error) {
@@ -656,6 +729,36 @@ func (c *Client) Platform() Platform {
 	return c.platform
 }
 
+// ProofEpoch returns the client's connection-generation epoch. Every
+// successful session rebuild or connection replacement advances it.
+func (c *Client) ProofEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.proofEpoch.Load()
+}
+
+// FenceACLReads restricts GetACL and GetACLBatch to epoch. A mismatch refuses
+// the read before anything is sent and is never retried. The fence is client-wide,
+// not scoped to one pool entry, so it is valid only for callers that serialize all
+// fenced operations on the client, as the GUI's single session does.
+func (c *Client) FenceACLReads(epoch uint64) {
+	c.aclFenceEpoch.Store(epoch)
+	c.aclFenceSet.Store(true)
+}
+
+// ClearACLFence removes the restriction installed by FenceACLReads.
+func (c *Client) ClearACLFence() {
+	c.aclFenceSet.Store(false)
+}
+
+func (c *Client) checkACLReadFence() error {
+	if c.aclFenceSet.Load() && c.ProofEpoch() != c.aclFenceEpoch.Load() {
+		return ErrSessionReplaced
+	}
+	return nil
+}
+
 // ServerIdentity returns a copy of the identity reported by EXCHANGE_ID.
 func (c *Client) ServerIdentity() *ServerIdentity {
 	if c == nil || c.identity == nil {
@@ -663,6 +766,44 @@ func (c *Client) ServerIdentity() *ServerIdentity {
 	}
 	id := *c.identity
 	return &id
+}
+
+func sameServerIdentity(a, b *ServerIdentity) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	// EXCHANGE_ID implementation metadata is optional firmware-identifying data,
+	// not protocol identity. A firmware upgrade may change all of it while the
+	// replacement session still reaches the same server.
+	return a.Owner == b.Owner && a.Minor == b.Minor && a.Scope == b.Scope
+}
+
+// ServerKey identifies the server incarnation used for proof-domain reads.
+// The connection epoch changes on every redial, so equal keys cannot span a
+// redial even when the server repeats its EXCHANGE_ID identity.
+func (c *Client) ServerKey() string {
+	if c == nil {
+		return ""
+	}
+	id := c.ServerIdentity()
+	if id == nil {
+		return fmt.Sprintf("%q\x00%d", c.cfg.Server, c.ProofEpoch())
+	}
+	return fmt.Sprintf("%q\x00%d\x00%q\x00%d\x00%q", c.cfg.Server, c.ProofEpoch(), id.Owner, id.Minor, id.Scope)
+}
+
+// ResolveFresh resolves objectPath without reading or populating fhCache. The
+// returned handle is pinned so later reads cannot silently switch objects.
+func (c *Client) ResolveFresh(objectPath string) (transport.Ref, error) {
+	fh, err := c.resolvePathFresh(context.Background(), objectPath)
+	if err != nil {
+		return transport.Ref{}, err
+	}
+	cleaned, err := normalizeAbsolutePath("object", objectPath, "")
+	if err != nil {
+		return transport.Ref{}, err
+	}
+	return transport.Ref{Path: cleaned, FH: fh, Pinned: true}, nil
 }
 
 // Root returns the target resolved during construction. The cache lookup matters
@@ -699,7 +840,7 @@ func (c *Client) Root() (transport.Ref, error) {
 // a differing order between transports would surface as nondeterministic log and
 // checkpoint output for no benefit.
 func (c *Client) ReadDir(ref transport.Ref) ([]transport.Dirent, error) {
-	out, _, _, err := c.readDirInternal(ref, nil, 0)
+	out, _, _, err := c.readDirInternal(context.Background(), ref, nil, 0)
 	return out, err
 }
 
@@ -708,7 +849,7 @@ func (c *Client) ReadDir(ref transport.Ref) ([]transport.Dirent, error) {
 // returned. limit <= 0 means no cap. Used by interactive browsers that must
 // not pull a million-entry directory into a tree view.
 func (c *Client) ReadDirLimited(ref transport.Ref, limit int) ([]transport.Dirent, bool, error) {
-	out, _, truncated, err := c.readDirInternal(ref, nil, limit)
+	out, _, truncated, err := c.readDirInternal(context.Background(), ref, nil, limit)
 	return out, truncated, err
 }
 
@@ -723,12 +864,21 @@ func (c *Client) ReadDirLimited(ref transport.Ref, limit int) ([]transport.Diren
 // If the READDIR succeeds but the SETATTR fails, the dirents are returned with
 // aclApplied=false and no error. The caller falls back to the normal apply path.
 func (c *Client) ReadDirSetACL(ref transport.Ref, acl []byte) ([]transport.Dirent, bool, error) {
-	out, aclApplied, _, err := c.readDirInternal(ref, acl, 0)
+	out, aclApplied, _, err := c.readDirInternal(context.Background(), ref, acl, 0)
 	return out, aclApplied, err
 }
 
-func (c *Client) readDirInternal(ref transport.Ref, acl []byte, limit int) ([]transport.Dirent, bool, bool, error) {
-	fh, err := c.filehandleForRef(context.Background(), ref)
+// readDirInternal is the context-aware engine behind ReadDir, ReadDirLimited and
+// ReadDirSetACL. Every RPC it issues -- the pagination loop's per-page retryCall,
+// the filehandle resolution and any stale-handle re-resolve -- runs under ctx, so
+// a caller that cancels ctx stops a large directory's enumeration at the next
+// round-trip boundary rather than waiting for the whole cookie chain. See
+// transport.ContextBinder.
+func (c *Client) readDirInternal(ctx context.Context, ref transport.Ref, acl []byte, limit int) ([]transport.Dirent, bool, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fh, err := c.filehandleForRef(ctx, ref)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, err)
 	}
@@ -737,7 +887,11 @@ func (c *Client) readDirInternal(ref transport.Ref, acl []byte, limit int) ([]tr
 	if err != nil {
 		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, err)
 	}
-	entry.lifecycle.RLock()
+	// Pre-send exit: no READDIR has been written yet, so the not-sent label
+	// belongs on the cancellation (see notSentError).
+	if err := tryRLockContext(ctx, &entry.lifecycle); err != nil {
+		return nil, false, false, fmt.Errorf("nfs41: read directory %s: %w", ref.Path, notSentError(err, false))
+	}
 	maxResponse := entry.session.ChannelAttrs().MaxResponseSize
 	entry.lifecycle.RUnlock()
 	if maxResponse == 0 {
@@ -791,7 +945,18 @@ func (c *Client) readDirInternal(ref transport.Ref, acl []byte, limit int) ([]tr
 			status uint32
 			reply  readDirReply
 		)
-		reply, err = retryCall(c, context.Background(), entry, "read directory "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
+		var recoverStale func(context.Context) error
+		if !ref.Pinned || len(ref.FH) == 0 {
+			recoverStale = func(recoveryCtx context.Context) error {
+				resolved, resolveErr := c.resolvePath(recoveryCtx, ref.Path)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				fh = resolved
+				return nil
+			}
+		}
+		reply, err = retryCall(c, ctx, entry, "read directory "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
 			var callErr error
 			status, reply, callErr = c.sessionDoFast(callCtx, entry, ops)
 			if callErr != nil {
@@ -817,16 +982,9 @@ func (c *Client) readDirInternal(ref transport.Ref, acl []byte, limit int) ([]tr
 				return NFS4_OK, reply, nil
 			}
 			return status, reply, callErr
-		}, func(recoveryCtx context.Context) error {
-			resolved, resolveErr := c.resolvePath(recoveryCtx, ref.Path)
-			if resolveErr != nil {
-				return resolveErr
-			}
-			fh = resolved
-			return nil
-		})
+		}, recoverStale)
 		if err != nil {
-			return nil, false, false, err
+			return nil, false, false, mapPinnedHandleError(ref.Pinned && len(ref.FH) != 0, err)
 		}
 
 		// Check SETATTR result if we sent it and READDIR succeeded.
@@ -1043,7 +1201,10 @@ func (page *readDirPage) addEntry(parentPath string, rawName []byte, cookie uint
 		}
 		child.AttrsKnown = true
 		child.Mode = binary.BigEndian.Uint32(modeValue) & 0o7777
-		child.FSID = foldFSID(binary.BigEndian.Uint64(fsidValue[:8]), binary.BigEndian.Uint64(fsidValue[8:]))
+		child.FSIDMajor = binary.BigEndian.Uint64(fsidValue[:8])
+		child.FSIDMinor = binary.BigEndian.Uint64(fsidValue[8:])
+		child.FSID = foldFSID(child.FSIDMajor, child.FSIDMinor)
+		child.FSIDKnown = true
 	}
 	page.entries = append(page.entries, child)
 	page.cookie = cookie
@@ -1139,7 +1300,18 @@ func decodeFilehandleAttribute(value []byte) ([]byte, error) {
 // Stat reads the object's mode, two-word filesystem ID, and NFS object type
 // without following a cached filehandle through any path operation.
 func (c *Client) Stat(ref transport.Ref) (transport.Attr, error) {
-	attrs, err := c.getAttributes(context.Background(), ref, "stat", fattr4Mode, fattr4FSID, fattr4Type)
+	return c.stat(context.Background(), ref)
+}
+
+// stat is the context-aware Stat; see transport.ContextBinder and Client.WithContext.
+func (c *Client) stat(ctx context.Context, ref transport.Ref) (transport.Attr, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := c.checkACLReadFence(); err != nil {
+		return transport.Attr{}, err
+	}
+	attrs, err := c.getAttributesGuarded(ctx, ref, "stat", c.checkACLReadFence, fattr4Mode, fattr4FSID, fattr4Type)
 	if err != nil {
 		return transport.Attr{}, err
 	}
@@ -1163,23 +1335,118 @@ func (c *Client) Stat(ref transport.Ref) (transport.Attr, error) {
 	return transport.Attr{
 		Mode:      mode & 0o7777,
 		FSID:      foldFSID(major, minor),
+		FSIDMajor: major,
+		FSIDMinor: minor,
+		FSIDKnown: true,
 		IsDir:     xdr.Nfs_ftype4(fileType) == xdr.NF4DIR,
 		IsSymlink: xdr.Nfs_ftype4(fileType) == xdr.NF4LNK,
 		Kind:      kindFromNFSType(xdr.Nfs_ftype4(fileType)),
 	}, nil
 }
 
+// Owner reads the object's numeric owner and group ids with one GETATTR of
+// FATTR4_OWNER and FATTR4_OWNER_GROUP on the ref's filehandle. This is what
+// implements transport.OwnerReader on the userspace transport: the ids come
+// off the wire, so ownership validation works without a kernel mount.
+//
+// With AUTH_SYS and no server-side id mapping the values are decimal ids
+// ("1000"). A value that is a name ("alice@domain") rather than an id reads
+// as -1 with no error: the server refused to answer that one field, but the
+// other field's numeric id is still good, and an error here would fail a
+// rule that only ever asked about the other field. validateOwnership in
+// internal/apply turns a -1 into a clear detail when -- and only when --
+// the spec actually names that field. A genuinely failed read (the server
+// omitted the attribute, a stale filehandle) is still an error.
+//
+// Stat deliberately does not ask for these attributes; the walk never needs
+// them and the attribute cache would pay for the extra bytes on every object.
+func (c *Client) Owner(ref transport.Ref) (int64, int64, error) {
+	return c.owner(context.Background(), ref)
+}
+
+// owner is the context-aware Owner; see transport.ContextBinder. The bound view
+// must expose this as Owner itself: internal/apply discovers owner reading by
+// asserting transport.OwnerReader on the transport it was handed, and that
+// transport is the bound view during a cancellable run.
+func (c *Client) owner(ctx context.Context, ref transport.Ref) (int64, int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	attrs, err := c.getAttributes(ctx, ref, "get owner", fattr4Owner, fattr4OwnerGroup)
+	if err != nil {
+		return 0, 0, err
+	}
+	uid, err := decodeOwnerAttribute(attrs, fattr4Owner)
+	if err != nil {
+		return 0, 0, fmt.Errorf("nfs41: get owner %s: %w", ref.Path, err)
+	}
+	gid, err := decodeOwnerAttribute(attrs, fattr4OwnerGroup)
+	if err != nil {
+		return 0, 0, fmt.Errorf("nfs41: get owner %s: %w", ref.Path, err)
+	}
+	return uid, gid, nil
+}
+
+// decodeOwnerAttribute decodes one FATTR4_OWNER / FATTR4_OWNER_GROUP value: an
+// XDR string (length-prefixed UTF-8, padded to 4) holding either a decimal id
+// or a name. A name is the -1 sentinel, not an error -- the caller compares
+// numeric ids, and it is the caller's decision whether the field it asked
+// about matters. Only a read that failed (the attribute omitted or truncated)
+// is an error.
+func decodeOwnerAttribute(attrs map[uint32][]byte, bit uint32) (int64, error) {
+	raw, ok := attrs[bit]
+	if !ok {
+		return 0, fmt.Errorf("server omitted FATTR4_%s", ownerAttrName(bit))
+	}
+	// Strip the XDR padding the raw framing keeps: DecodeAttrList hands back
+	// complete field encodings, padded to a four-byte boundary.
+	n := binary.BigEndian.Uint32(raw[:4])
+	if uint64(4)+uint64(n) > uint64(len(raw)) {
+		return 0, fmt.Errorf("FATTR4_%s is truncated before its length", ownerAttrName(bit))
+	}
+	value := string(raw[4 : 4+n])
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return -1, nil
+	}
+	return id, nil
+}
+
+func ownerAttrName(bit uint32) string {
+	if bit == fattr4OwnerGroup {
+		return "OWNER_GROUP"
+	}
+	return "OWNER"
+}
+
 // SetACL writes one complete fattr4_acl encoding with the anonymous stateid.
 func (c *Client) SetACL(ref transport.Ref, acl []byte) error {
+	return c.setACL(context.Background(), ref, acl)
+}
+
+func (c *Client) setACL(ctx context.Context, ref transport.Ref, acl []byte) error {
 	if len(acl) == 0 {
 		return errors.New("nfs41: SetACL requires a non-empty ACL")
 	}
-	return c.setAttributes(context.Background(), ref, "set ACL", []uint32{fattr4ACL}, [][]byte{append([]byte(nil), acl...)})
+	if err := c.checkACLReadFence(); err != nil {
+		return err
+	}
+	return c.setAttributesGuarded(ctx, ref, "set ACL", c.checkACLReadFence, []uint32{fattr4ACL}, [][]byte{append([]byte(nil), acl...)})
 }
 
 // GetACL reads one complete fattr4_acl encoding.
 func (c *Client) GetACL(ref transport.Ref) ([]byte, error) {
-	attrs, err := c.getAttributes(context.Background(), ref, "get ACL", fattr4ACL)
+	return c.getACL(context.Background(), ref)
+}
+
+func (c *Client) getACL(ctx context.Context, ref transport.Ref) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := c.checkACLReadFence(); err != nil {
+		return nil, err
+	}
+	attrs, err := c.getAttributesGuarded(ctx, ref, "get ACL", c.checkACLReadFence, fattr4ACL)
 	if err != nil {
 		return nil, err
 	}
@@ -1197,10 +1464,19 @@ const maxGetAttrsPerCompound = 4
 // GetACLBatch reads ACLs for multiple refs, packing up to 4 PUTFH+GETATTR(ACL)
 // pairs per COMPOUND. Results are positional: acls[i] corresponds to refs[i].
 func (c *Client) GetACLBatch(refs []transport.Ref) ([][]byte, error) {
+	return c.getACLBatch(context.Background(), refs)
+}
+
+func (c *Client) getACLBatch(ctx context.Context, refs []transport.Ref) ([][]byte, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	ctx := context.Background()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := c.checkACLReadFence(); err != nil {
+		return nil, err
+	}
 
 	filehandles := make([][]byte, len(refs))
 	for i, ref := range refs {
@@ -1230,6 +1506,9 @@ func (c *Client) GetACLBatch(refs []transport.Ref) ([][]byte, error) {
 		}
 		results, err := c.retryCallOn(ctx, entry, "get ACL batch",
 			func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+				if err := c.checkACLReadFence(); err != nil {
+					return 0, nil, err
+				}
 				return c.sessionDo(callCtx, entry, ops)
 			},
 			nil,
@@ -1285,15 +1564,23 @@ func (c *Client) GetACLBatch(refs []transport.Ref) ([][]byte, error) {
 // reaches this method. If that ever changes, the fix is READLINK, not a LOOKUP
 // chain.
 func (c *Client) Chmod(ref transport.Ref, mode uint32) error {
+	return c.chmod(context.Background(), ref, mode)
+}
+
+func (c *Client) chmod(ctx context.Context, ref transport.Ref, mode uint32) error {
 	if ref.Path == "" {
 		return errors.New("nfs41: chmod requires a path")
 	}
-	return c.setAttributes(context.Background(), ref, "chmod", []uint32{fattr4Mode}, [][]byte{encodeUint32Attribute(mode & 0o7777)})
+	return c.setAttributes(ctx, ref, "chmod", []uint32{fattr4Mode}, [][]byte{encodeUint32Attribute(mode & 0o7777)})
 }
 
 // Chown addresses the supplied filehandle directly, matching lchown's no-follow
 // behavior. Decimal owner strings are the NFSv4 numeric-owner fallback.
 func (c *Client) Chown(ref transport.Ref, uid, gid int) error {
+	return c.chown(context.Background(), ref, uid, gid)
+}
+
+func (c *Client) chown(ctx context.Context, ref transport.Ref, uid, gid int) error {
 	if uid < -1 || gid < -1 {
 		return fmt.Errorf("nfs41: chown %s: uid and gid must be -1 or non-negative", ref.Path)
 	}
@@ -1310,26 +1597,81 @@ func (c *Client) Chown(ref transport.Ref, uid, gid int) error {
 	if len(bits) == 0 {
 		return nil
 	}
-	return c.setAttributes(context.Background(), ref, "chown", bits, values)
+	return c.setAttributes(ctx, ref, "chown", bits, values)
 }
 
 // probeDirPrefix marks a disposable probe directory as permissionreset's own, the
 // same convention os.CreateTemp uses on the kernel transport.
 const probeDirPrefix = ".permissionreset-probe-"
 
+// probeCleanupTimeout bounds one disposable-probe removal. Cleanup deliberately
+// does not run under the caller's context — a cancelled run still has to delete
+// its litter — so without a bound of its own a REMOVE against a silent server
+// would inherit the full RPC timeout, and a cancelled GUI scan's drain deadline
+// (gui/buildspec scanCancelDrainTimeout) is spent partly on that. 5 seconds is
+// ample for one metadata op and well under the drain. A var so tests shrink it.
+var probeCleanupTimeout = 5 * time.Second
+
 // probeName returns a collision-safe disposable probe directory name. It is a
 // var, not a plain function call inside ProbeTarget, so probeTargetWith's
 // tests can supply their own deterministic sequence without touching
 // crypto/rand.
+//
+// The randomness is load-bearing and not just tidiness: the 16 bytes from
+// crypto/rand (128 bits) make it a practical certainty that no other client
+// could choose this name, so a collision -- with a live entry or with a
+// leftover an earlier ambiguous attempt abandoned -- just costs a retry with
+// a fresh name. The token is also what keeps the licensed removal honest:
+// the cleanup REMOVE of a create whose reply was received targets a name no
+// third party could have chosen and moved in under in the meantime. The name
+// licenses nothing on its own, though -- an ambiguous create is never
+// removed whatever its name (see probeTargetWith) -- and the token shape is
+// what lets an operator reading a leftover-probe warning recognize the
+// directory as a probe to delete by hand.
 func probeName() string {
 	var b [16]byte
 	if _, err := cryptorandRead(b[:]); err != nil {
 		// crypto/rand failing is effectively unrecoverable on any real host;
 		// fall back to a timestamp-based name rather than panicking -- a
-		// collision here just costs one extra retry in probeTargetWith.
+		// collision here just costs one extra retry in probeTargetWith. A
+		// fallback name behaves exactly like a token name everywhere:
+		// removed on proof of creation, warned about and left alone on
+		// ambiguity.
 		return fmt.Sprintf("%s%d", probeDirPrefix, time.Now().UnixNano())
 	}
 	return fmt.Sprintf("%s%x", probeDirPrefix, b)
+}
+
+// probePathOf names a probe entry the way the operator sees it in the tree:
+// path.Join of the parent path and the entry name, which is what mkdir builds
+// the child's Ref.Path from. Concatenating instead is wrong for the parent that
+// matters most -- the export root, whose path is "/" -- because the warning then
+// reads "//.permissionreset-probe-...", which is not how any listing prints that
+// path. Most shells collapse the doubled slash, so the mistake survives contact
+// instead of announcing itself, and the one line the operator is told to act on
+// no longer matches what they find.
+func probePathOf(dirPath, name string) string {
+	return path.Join(dirPath, name)
+}
+
+// possibleLeftoverProbeWarning is the operator-facing line naming a probe path
+// that this client may have left in the tree but cannot prove it created. The
+// unprovable entry is never deleted -- the alternative to warning is deleting
+// somebody else's directory -- so the decision is handed to the operator.
+func possibleLeftoverProbeWarning(dirPath, name string) string {
+	return fmt.Sprintf("WARNING: probe directory %s may have been left behind by an interrupted probe; it was not removed because it could not be proven to be ours; delete it by hand if it is an empty directory with a probe name", probePathOf(dirPath, name))
+}
+
+// probePathNotDirectoryWarning is the operator-facing line for a probe name the
+// cleanup resolved to something that is not a directory. The shape of the
+// warning matches possibleLeftoverProbeWarning's -- name the path, say nothing
+// was deleted, tell the operator to decide -- because both hand an untouched
+// entry back to whoever can tell what it is for. The wording differs on
+// purpose: here the entry is demonstrably NOT this probe's leftover (a probe
+// creates only directories), so the line must not tell the operator to delete
+// what may be another client's live file.
+func probePathNotDirectoryWarning(dirPath, name string, fileType xdr.Nfs_ftype4) string {
+	return fmt.Sprintf("WARNING: probe path %s exists and is not a directory (NFS type %d); this probe creates only directories, so the entry was left alone and is not ours to delete; check what owns it before removing it by hand", probePathOf(dirPath, name), uint32(fileType))
 }
 
 // probeTargetWith implements ProbeTarget's policy -- resolve the probe
@@ -1341,11 +1683,41 @@ func probeName() string {
 // mkdir and remove operate on (dirRef, name) rather than a single combined
 // path so a fake can assert exactly which directory a probe was created
 // under without parsing a joined path back apart.
+//
+// warn, which may be nil, receives operator-facing lines the policy cannot
+// return in an error because the probe continues; the client passes its
+// configured log plus the typed probe-warning channel (Config.ProbeWarnings).
+//
+// Removal is licensed by exactly one proof: a CREATE reply this client
+// actually received, which hands the caller the cleanup func. Every other
+// outcome is ambiguous -- a cancel landing after the request was handed to
+// the writer, a lost reply, a connection closed after send, a reply that
+// failed to decode, a retry answering EXIST after an earlier ambiguous
+// attempt -- and an ambiguous outcome removes NOTHING, not even by
+// lookup-then-remove: with no reply in hand the client cannot prove the
+// entry at that name is its own, and a LOOKUP proves occupancy, never
+// authorship.
+//
+// The licensed removal is the cleanup func's call to remove, and it is still a
+// check on the NAME, not a claim about the object: a received CREATE reply
+// proves this client created a directory under that name once, and between
+// then and cleanup another client can rename it away and plant a file or a
+// symlink at the freed name. So the client's real remove seam re-resolves the
+// name and sends REMOVE only for a directory (see removeProbeVerified), which
+// is what keeps the one licensed removal from deleting an object this probe
+// never created. Each ambiguous create that may have landed emits
+// possibleLeftoverProbeWarning through warn, naming the path an operator may
+// have to delete by hand; the timestamp-fallback name is treated exactly
+// like a token name here. An EXIST answers "occupied", not "occupied by us",
+// so it likewise never removes -- the case that once justified removing on
+// EXIST (an ambiguous earlier attempt) is exactly the case where an
+// unrelated client could have claimed the name in between.
 func probeTargetWith(
 	resolveDir func() (transport.Ref, error),
 	mkdir func(dirRef transport.Ref, name string) (transport.Ref, error),
-	remove func(dirRef transport.Ref, name string) error,
+	remove func(dirRef transport.Ref, name string, created transport.Ref) error,
 	newName func() string,
+	warn func(string),
 ) (transport.Ref, bool, func() error, error) {
 	dirRef, err := resolveDir()
 	if err != nil {
@@ -1359,13 +1731,35 @@ func probeTargetWith(
 		child, err := mkdir(dirRef, name)
 		if err == nil {
 			return child, true, func() error {
-				if err := remove(dirRef, name); err != nil {
-					return fmt.Errorf("nfs41: remove disposable probe %s/%s: %w", dirRef.Path, name, err)
+				// The CREATE reply was received: this probe created this
+				// directory, so this is the one removal the policy licenses --
+				// and the only one it ever licenses. The reply proves the
+				// directory existed at the moment the CREATE was answered, not
+				// that it still does at cleanup time, so the remove seam
+				// re-resolves the name and sends its (never recursive) REMOVE
+				// only for a directory; see removeProbeVerified. NOENT answers
+				// "already gone" -- the desired postcondition, not a failure to
+				// report.
+				if err := remove(dirRef, name, child); err != nil && !isNoSuchEntry(err) {
+					return fmt.Errorf("nfs41: remove disposable probe %s: %w", probePathOf(dirRef.Path, name), err)
 				}
 				return nil
 			}, nil
 		}
 		if IsExist(err) {
+			// EXIST proves occupancy, not ownership. When an earlier attempt
+			// of this create reached the server and may have executed there
+			// (annotateAmbiguous carries that across mkdir's own retry), the
+			// entry blocking the name is plausibly this probe's leftover --
+			// but plausibly is not provably, and an unrelated client could
+			// have claimed the name between the attempts. So no removal on
+			// any EXIST: an ordinary collision moves on to a fresh name
+			// silently, and an ambiguous one moves on with a warning naming
+			// the path an operator may have to delete by hand, because the
+			// probe is leaving it behind and no cleanup func will reach it.
+			if warn != nil && errors.Is(err, errEarlierAttemptMayHaveExecuted) {
+				warn(possibleLeftoverProbeWarning(dirRef.Path, name))
+			}
 			lastErr = err
 			continue
 		}
@@ -1375,6 +1769,34 @@ func probeTargetWith(
 		// target. Restoring an NFS ACL on a real object cannot reconstruct
 		// SMB inheritance metadata lost in translation (PS-01), so a target
 		// this client cannot safely dispose of is not a target at all.
+		//
+		// A create whose outcome is unknown is reported the same way, with
+		// one addition: the server may have created the directory and merely
+		// lost the reply (the cancel landing after the CREATE executed is
+		// exactly this), so the tree may now hold a leftover no cleanup func
+		// will ever reach. That leftover is WARNED about, never removed: no
+		// reply was received, so nothing proves the entry at that name is
+		// this probe's, and lookup-then-remove would act on suspicion rather
+		// than proof -- deleting somebody else's directory is the failure
+		// that outranks abandoning litter. The warning names the path so an
+		// operator can delete it by hand, and it is emitted whatever shape
+		// the name has: a token name proves this run chose the name, not that
+		// the server created what now answers to it.
+		//
+		// An error the RPC layer proved was never sent (ErrNotSent, wrapping
+		// the same cancel) is NOT this case: nothing reached the server, so
+		// nothing landed and no warning is owed. The one exception is the
+		// sticky ambiguity marker, which requestMayHaveExecuted checks BEFORE
+		// ErrNotSent and which wins: retryCall's annotateAmbiguous keeps the
+		// marker on every return after a lost reply, including a later
+		// pre-send exit whose own error carries ErrNotSent (slot wait,
+		// backoff, lock wait, a failed rebuild). Nothing reached the server
+		// on THIS attempt says nothing about the earlier one.
+		if createMayHaveLanded(err) {
+			if warn != nil {
+				warn(possibleLeftoverProbeWarning(dirRef.Path, name))
+			}
+		}
 		return transport.Ref{}, false, nil, fmt.Errorf(
 			"nfs41: create disposable probe in %s: %w (disposable probing is required; refusing to fall back to a live object)",
 			dirRef.Path, err)
@@ -1382,6 +1804,188 @@ func probeTargetWith(
 	return transport.Ref{}, false, nil, fmt.Errorf(
 		"nfs41: create disposable probe in %s: exhausted %d collision attempts: %w",
 		dirRef.Path, maxAttempts, lastErr)
+}
+
+// requestMayHaveExecuted classifies a failed call by INVERSION of the old
+// default: after a request has been handed to the writer, any error that is
+// not a decoded proof of non-execution counts as MAY-HAVE-EXECUTED. A
+// blacklist of known-ambiguous errors (context error, ErrConnClosed) silently
+// mislabels whatever the blacklist has not met yet -- a reply that failed to
+// decode, a server fault status, an error wrapped by a layer that has not
+// touched this function -- as innocent, and each mislabel is one probe
+// directory abandoned without the warning that names it, or one stale
+// sequence read as current.
+// The whitelist of non-execution proofs is short and each entry is a fact the
+// server itself supplied or the RPC layer can see directly:
+//
+//   - ErrNotSent: the record never reached the writer, so the server never
+//     saw this attempt (see ErrNotSent).
+//   - ErrGarbageArgs: the server refused the call while decoding its
+//     arguments, before any operation of the COMPOUND ran -- the same
+//     property session.do relies on when it reclaims rather than releases
+//     the slot's sequence ID.
+//   - A decoded NFS status that refuses the operation before executing it
+//     (provedNotExecuted): DELAY and GRACE are the server's own "not
+//     executed, try later", and the rest are refusals to act.
+//
+// Anything else leaves the outcome unknown -- including a reply that could
+// not be decoded, which proves the request reached the server and says
+// nothing about what the server did with it.
+//
+// errEarlierAttemptMayHaveExecuted outranks every non-execution proof below
+// it: the marker says a request THIS call already sent may have executed on
+// the server, and a later attempt's "never sent" proves nothing about the
+// earlier one. probeTargetWith classifies its create failures through this
+// function, so the marker-before-ErrNotSent ordering lives here: an error
+// bearing both still says ambiguous, which is what keeps the leftover
+// warning from being silently skipped.
+func requestMayHaveExecuted(err error) bool {
+	if errors.Is(err, errEarlierAttemptMayHaveExecuted) {
+		return true
+	}
+	if errors.Is(err, ErrNotSent) || errors.Is(err, ErrGarbageArgs) {
+		return false
+	}
+	if provedNotExecuted(err) {
+		return false
+	}
+	return true
+}
+
+// provedNotExecuted reports whether err carries a decoded NFS status that
+// refused the operation before the server executed it. NFS4ERR_DELAY and
+// NFS4ERR_GRACE are the server's explicit "did not execute, retry later";
+// the rest of the list answers this particular request without acting on it
+// (a refusal by name, by permission, by type, by argument validity, or
+// because the name is already occupied). Deliberately absent are statuses
+// that say nothing about execution -- NFS4ERR_SERVERFAULT in particular,
+// where the server may have executed the operation and failed on the way to
+// the reply -- so those fall to the may-have-executed default.
+func provedNotExecuted(err error) bool {
+	var se *StatusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.Status {
+	case NFS4ERR_DELAY, NFS4ERR_GRACE, NFS4ERR_RESOURCE,
+		NFS4ERR_PERM, NFS4ERR_NOENT, NFS4ERR_ACCESS, NFS4ERR_INVAL,
+		NFS4ERR_STALE, NFS4ERR_BADHANDLE, NFS4ERR_NOFILEHANDLE,
+		NFS4ERR_NOTSUPP, NFS4ERR_OP_ILLEGAL, NFS4ERR_TOOSMALL,
+		NFS4ERR_NOTDIR, NFS4ERR_ATTRNOTSUPP, NFS4ERR_BADXDR,
+		NFS4ERR_EXIST:
+		return true
+	}
+	return false
+}
+
+// createMayHaveLanded is requestMayHaveExecuted named for the probe-create
+// call site, where the effect in doubt is one CREATE.
+func createMayHaveLanded(err error) bool { return requestMayHaveExecuted(err) }
+
+// createResultProvesSuccess reports whether a COMPOUND's per-operation results
+// contain an OP_CREATE the server answered NFS4_OK -- the only answer in the
+// reply that says this request created an entry. A CREATE that is missing
+// entirely, answered with an error, or present as an empty slot proves nothing,
+// and callers must act on the absence rather than on the overall status: a
+// server can answer a whole COMPOUND NFS4_OK while omitting the result that made
+// it worth sending.
+func createResultProvesSuccess(results []xdr.Nfs_resop4) bool {
+	for i := range results {
+		if results[i].Resop != xdr.OP_CREATE {
+			continue
+		}
+		if res := results[i].Opcreate(); res != nil && uint32(res.Status) == NFS4_OK {
+			return true
+		}
+	}
+	return false
+}
+
+// compoundCreatesLanded asks a FAILED COMPOUND's own per-operation results
+// whether a CREATE inside them succeeded. retryCall needs the question because a
+// COMPOUND's overall status is the status of its FIRST failing operation, which
+// says nothing about the operations that ran and succeeded before it. It takes
+// any because retryCall is shared by every result shape this client decodes; a
+// shape that is not a generated result sequence has no operation results to read
+// and answers no, which is the conservative answer -- no results read, no
+// ambiguity claimed.
+func compoundCreatesLanded(results any) bool {
+	gen, ok := results.([]xdr.Nfs_resop4)
+	if !ok {
+		return false
+	}
+	return createResultProvesSuccess(gen)
+}
+
+// errEarlierAttemptMayHaveExecuted marks a retried call whose final answer
+// arrived after an earlier attempt of the same request reached the server and
+// may have executed there before its reply was lost. The final answer --
+// usually NFS4ERR_EXIST on a CREATE whose earlier attempt already created the
+// entry -- describes the retry; without this marker the retry would silently
+// overwrite the fact that the server may also hold the first attempt's effect.
+// retryCall attaches it (annotateAmbiguous), and attaches it STICKILY: every
+// error retryCall finally returns after one ambiguous attempt carries the
+// marker, including a later pre-send exit whose own failure is an honest
+// ErrNotSent about that later attempt. probeTargetWith is the caller that
+// reads it, for two reasons: the leftover warning (the marker says an
+// abandoned probe name may hold this probe's own leftover, which is what the
+// operator needs to be told), and the ordering -- the marker is checked
+// BEFORE ErrNotSent, so it cannot be masked on a create failure that also
+// carries one. It never licenses a removal: an ambiguous outcome -- a retry
+// answering EXIST after it, or any may-have-executed failure -- proves
+// occupancy at most, never authorship, and the only REMOVE this probe ever
+// sends is the cleanup of a CREATE whose reply was received.
+var errEarlierAttemptMayHaveExecuted = errors.New("nfs41: an earlier attempt of this request may have executed on the server")
+
+// annotateAmbiguous preserves the ambiguity of a lost reply in the error a
+// retried call finally returns. Without it, an attempt that died mid-flight
+// leaves no trace by the time a later attempt answers the request, and a
+// caller that could act on that trace (probeTargetWith warning about the
+// leftover its probe had to abandon) cannot tell the leftover from a
+// collision.
+func annotateAmbiguous(err error, mayHaveExecuted bool) error {
+	if !mayHaveExecuted {
+		return err
+	}
+	return fmt.Errorf("%w: %w", err, errEarlierAttemptMayHaveExecuted)
+}
+
+// notSentError labels an exit taken at a point where this attempt had written
+// nothing to the wire. Returned bare, the context error underneath reads to
+// requestMayHaveExecuted as "sent, outcome unknown", and a probe policy
+// acting on that reading would warn about a CREATE the server never saw --
+// and any removal decision built on the same reading could target somebody
+// else's entry. So every pre-send exit on the retry path wraps BOTH
+// ErrNotSent and the context error (the same shape Conn.Call's own admission
+// checks use), UNLESS an earlier attempt of this same call already reached
+// the server: then "provably never sent" would be a lie about the call as a
+// whole, and the honest label is the ambiguity marker, which keeps the
+// warning path working for the doubt that genuinely exists.
+//
+// What the label asserts is "no server-side effect on this call", and one
+// caller reaches it with bytes genuinely already on the wire: a backoff
+// entered after a decoded NFS4ERR_DELAY/GRACE reply that the cancel
+// interrupted. ErrNotSent is honest there only because the server's own
+// not-executed status proves this attempt has no effect to clean up; a
+// request handed to the writer that carries no such proof must never be
+// labelled ErrNotSent, and requestMayHaveExecuted's whitelist is what keeps
+// that true.
+func notSentError(err error, mayHaveExecuted bool) error {
+	if mayHaveExecuted {
+		return annotateAmbiguous(err, true)
+	}
+	return fmt.Errorf("%w: %w", ErrNotSent, err)
+}
+
+// isNoSuchEntry reports an NFS4ERR_NOENT answer, which for the probe cleanup
+// means the server already has nothing by that name: the desired postcondition,
+// not a failure to warn about.
+func isNoSuchEntry(err error) bool {
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.Status == NFS4ERR_NOENT
+	}
+	return false
 }
 
 // cryptorandRead is a var so tests could, if ever needed, force the
@@ -1409,44 +2013,210 @@ var cryptorandRead = cryptoRandRead
 // any reason other than a name collision, including cancellation, denial, or
 // a path that does not resolve), ProbeTarget fails before any live-object ACL
 // mutation, with an actionable error. It never degrades to probing a real,
-// existing object.
+// existing object. A create whose outcome is ambiguous (a cancel after
+// hand-off, a lost reply, a decode failure) also fails closed, and because
+// no reply proves this client created whatever may now sit at that name, it
+// is never removed: the policy emits a warning naming the possible leftover
+// (Config.Log and, when set, Config.ProbeWarnings) for an operator to delete
+// by hand.
 func (c *Client) ProbeTarget(ref transport.Ref) (transport.Ref, bool, func() error, error) {
+	return c.probeTarget(context.Background(), ref)
+}
+
+// probeTarget is the context-aware ProbeTarget. ctx governs the resolve and the
+// create — the work a cancelled run should abandon — and deliberately NOT the
+// cleanup: a disposable probe left behind because the operator cancelled is
+// litter in the tree, so the remove runs on a fresh context even after ctx is
+// done. That fresh context is bounded by probeCleanupTimeout rather than left
+// open-ended: the cleanup has to survive the cancellation, but it must not eat
+// the cancelled scan's drain budget on a server that has stopped answering.
+func (c *Client) probeTarget(ctx context.Context, ref transport.Ref) (transport.Ref, bool, func() error, error) {
 	if c == nil {
 		return transport.Ref{}, false, nil, errors.New("nfs41: nil client")
 	}
 	if err := c.checkOpen(); err != nil {
 		return transport.Ref{}, false, nil, err
 	}
-	return probeTargetWith(
+	// Probe warnings -- both the policy's possible leftovers and the cleanup
+	// seam's refusals -- go to the log, and when the caller configured one, to
+	// the typed channel that carries them into run.Result.ProbeWarnings and
+	// from there into the GUI's report. They cannot all travel in ProbeTarget's
+	// error: a collision that may hold this probe's own leftover moves on to a
+	// fresh name and the probe succeeds, so that warning has no error return to
+	// ride out on.
+	warn := func(msg string) {
+		c.cfg.Log(msg)
+		if c.cfg.ProbeWarnings != nil {
+			c.cfg.ProbeWarnings(msg)
+		}
+	}
+	target, isDir, cleanup, err := probeTargetWith(
 		func() (transport.Ref, error) {
 			if ref.Path == "" {
-				return c.currentRef(c.exportRoot), nil
+				root := c.currentRef(c.exportRoot)
+				root.Pinned = true
+				return root, nil
 			}
-			fh, err := c.resolvePath(context.Background(), ref.Path)
+			if ref.Pinned && len(ref.FH) != 0 {
+				return cloneRef(ref), nil
+			}
+			fh, err := c.resolvePathFresh(ctx, ref.Path)
 			if err != nil {
 				return transport.Ref{}, err
 			}
-			return transport.Ref{Path: ref.Path, FH: fh}, nil
+			return transport.Ref{Path: ref.Path, FH: fh, Pinned: true}, nil
 		},
 		func(dirRef transport.Ref, name string) (transport.Ref, error) {
-			return c.Mkdir(dirRef, name, nil, 0o700)
+			return c.mkdir(ctx, dirRef, name, nil, 0o700)
 		},
-		func(dirRef transport.Ref, name string) error {
-			return c.Remove(dirRef, name)
+		func(dirRef transport.Ref, name string, created transport.Ref) error {
+			// Fresh and bounded, so a cleanup run after cancellation still
+			// runs, and still finishes. Verified: no REMOVE leaves this seam
+			// without a LOOKUP+GETATTR that resolved the name to a directory,
+			// because the CREATE reply the policy used to license this call
+			// proves what existed when the create was answered, not what
+			// answers to the name now (see removeProbeVerified).
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), probeCleanupTimeout)
+			defer cancel()
+			return c.removeProbeVerified(cleanupCtx, dirRef, name, created, warn)
 		},
 		probeName,
+		warn,
 	)
+	if err != nil {
+		return transport.Ref{}, false, cleanup, err
+	}
+	// The audit proof must address only the object this CREATE returned. A stale
+	// handle therefore fails the proof instead of re-resolving the probe name.
+	target.Pinned = true
+	return target, isDir, cleanup, nil
+}
+
+// removeProbeVerified removes name under dirRef, and only after LOOKUP+GETATTR
+// resolves the name to a directory. This is the one removal path a probe name
+// ever takes, and it exists for the gap a received CREATE reply leaves open: the
+// reply proves this client created a directory under that name at the moment it
+// was answered, and nothing more. Between that reply and the cleanup, another
+// client can rename the directory away and plant a file or a symlink at the
+// freed name -- names are not owned, and NFS offers no "remove only if this is
+// still the object I created" -- so a REMOVE sent on the reply alone could
+// delete an object this probe never created. Re-resolving the name first is what
+// keeps the licensed removal to its license.
+//
+// Outcomes: no entry (the desired postcondition, so nil); a directory (REMOVE it
+// -- never recursive, so a directory that has been refilled is refused by the
+// server and surfaces as an error the caller reports); a non-directory (send
+// nothing, warn the operator naming the path through warn, and return an error
+// so the caller says so in its own text too).
+//
+// The verify-then-REMOVE pair is NOT atomic: a third party could replace the
+// directory between the LOOKUP+GETATTR and the REMOVE, and nothing here prevents
+// that. It is accepted because of what the name is and what REMOVE is. The name
+// carries 128 random bits from crypto/rand that no other client can know, so a
+// replacement inside that window has to guess this run's exact throwaway name;
+// and REMOVE is never recursive, so even a race this client loses costs one
+// entry rather than a subtree. The check removes the realistic case -- an entry
+// that was already something else by the time cleanup ran, which is what the
+// rename-away-and-replant leaves behind -- and narrows, but does not close, the
+// rest. warn may be nil, which drops the operator-facing line and keeps the
+// error.
+func (c *Client) removeProbeVerified(ctx context.Context, dirRef transport.Ref, name string, created transport.Ref, warn func(string)) error {
+	fileType, currentFH, err := c.probeEntryIdentity(ctx, dirRef, name)
+	if err != nil {
+		if isNoSuchEntry(err) {
+			return nil
+		}
+		if warn != nil {
+			warn(possibleLeftoverProbeWarning(dirRef.Path, name))
+		}
+		return fmt.Errorf("nfs41: verify probe entry %s before removal: %w", probePathOf(dirRef.Path, name), err)
+	}
+	if fileType != xdr.NF4DIR {
+		if warn != nil {
+			warn(probePathNotDirectoryWarning(dirRef.Path, name, fileType))
+		}
+		return fmt.Errorf("nfs41: probe entry %s exists and is not a directory (NFS type %d), so it was not removed", probePathOf(dirRef.Path, name), uint32(fileType))
+	}
+	if len(created.FH) == 0 || !bytes.Equal(currentFH, created.FH) {
+		if warn != nil {
+			warn(possibleLeftoverProbeWarning(dirRef.Path, name))
+		}
+		return fmt.Errorf("nfs41: probe entry %s has a different filehandle than the CREATE returned, so it was not removed", probePathOf(dirRef.Path, name))
+	}
+	if err := c.remove(ctx, dirRef, name); err != nil {
+		if isNoSuchEntry(err) {
+			// Vanished between the verification and the REMOVE: the desired
+			// postcondition still holds.
+			return nil
+		}
+		if warn != nil {
+			warn(possibleLeftoverProbeWarning(dirRef.Path, name))
+		}
+		return err
+	}
+	return nil
+}
+
+// probeEntryIdentity LOOKUPs name under dirRef and returns its filehandle and
+// type in one COMPOUND. Cleanup compares that handle with CREATE's result before
+// it is licensed to remove the entry. A reply that omits either fact is an error,
+// not a guess. A LOOKUP answered NFS4ERR_NOENT surfaces as a *StatusError the
+// caller tests with isNoSuchEntry.
+func (c *Client) probeEntryIdentity(ctx context.Context, dirRef transport.Ref, name string) (xdr.Nfs_ftype4, []byte, error) {
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
+	if err != nil {
+		return 0, nil, fmt.Errorf("nfs41: probe entry %s: %w", probePathOf(dirRef.Path, name), err)
+	}
+	entry, err := c.pickEntry()
+	if err != nil {
+		return 0, nil, err
+	}
+	ops := []xdr.Nfs_argop4{OpPutFH(dirFH), OpLookup(name), OpGetFH(), OpGetAttr(fattr4Type)}
+	label := "probe entry " + probePathOf(dirRef.Path, name)
+	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		if err := c.checkACLReadFence(); err != nil {
+			return 0, nil, err
+		}
+		return c.sessionDo(callCtx, entry, ops)
+	}, nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	// results: [SEQUENCE, PUTFH, LOOKUP, GETFH, GETATTR]
+	if len(results) != 5 {
+		return 0, nil, fmt.Errorf("nfs41: %s returned an unexpected result sequence (%d ops)", label, len(results))
+	}
+	fh, err := getFHResult(results[3])
+	if err != nil {
+		return 0, nil, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	attrs, err := getAttrResult(results[4])
+	if err != nil {
+		return 0, nil, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	fileType, err := decodeUint32Attribute(attrs, fattr4Type)
+	if err != nil {
+		return 0, nil, fmt.Errorf("nfs41: %s: %w", label, err)
+	}
+	return xdr.Nfs_ftype4(fileType), fh, nil
 }
 
 // CreateFile creates a regular file in dirRef with its ACL and mode set in one
 // COMPOUND: PUTFH(dir) + OPEN(CREATE,GUARDED4) + GETFH + CLOSE(current-stateid).
 // Returns the new file's Ref with filehandle populated.
 func (c *Client) CreateFile(dirRef transport.Ref, name string, acl []byte, mode uint32) (transport.Ref, error) {
+	return c.createFile(context.Background(), dirRef, name, acl, mode)
+}
+
+func (c *Client) createFile(ctx context.Context, dirRef transport.Ref, name string, acl []byte, mode uint32) (transport.Ref, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	entry, err := c.pickEntry()
 	if err != nil {
 		return transport.Ref{}, err
 	}
-	dirFH, err := c.filehandleForRef(context.Background(), dirRef)
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: create file %s/%s: %w", dirRef.Path, name, err)
 	}
@@ -1471,8 +2241,8 @@ func (c *Client) CreateFile(dirRef transport.Ref, name string, acl []byte, mode 
 	}
 
 	label := "create file " + name
-	results, err := c.retryCallOn(context.Background(), entry, label, func(ctx context.Context) (uint32, []xdr.Nfs_resop4, error) {
-		return c.sessionDo(ctx, entry, ops)
+	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: %s in %s: %w", label, dirRef.Path, err)
@@ -1493,7 +2263,17 @@ func (c *Client) CreateFile(dirRef transport.Ref, name string, acl []byte, mode 
 // Mkdir creates a directory in dirRef with its ACL and mode set in one
 // COMPOUND: PUTFH(dir) + CREATE(NF4DIR) + GETFH. Returns the new dir's Ref.
 func (c *Client) Mkdir(dirRef transport.Ref, name string, acl []byte, mode uint32) (transport.Ref, error) {
-	dirFH, err := c.filehandleForRef(context.Background(), dirRef)
+	return c.mkdir(context.Background(), dirRef, name, acl, mode)
+}
+
+func (c *Client) mkdir(ctx context.Context, dirRef transport.Ref, name string, acl []byte, mode uint32) (transport.Ref, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := c.checkACLReadFence(); err != nil {
+		return transport.Ref{}, err
+	}
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: mkdir %s/%s: %w", dirRef.Path, name, err)
 	}
@@ -1518,8 +2298,11 @@ func (c *Client) Mkdir(dirRef transport.Ref, name string, acl []byte, mode uint3
 	}
 
 	label := "mkdir " + name
-	results, err := c.retryCallOn(context.Background(), entry, label, func(ctx context.Context) (uint32, []xdr.Nfs_resop4, error) {
-		return c.sessionDo(ctx, entry, ops)
+	results, err := c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		if err := c.checkACLReadFence(); err != nil {
+			return 0, nil, err
+		}
+		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
 		return transport.Ref{}, fmt.Errorf("nfs41: %s in %s: %w", label, dirRef.Path, err)
@@ -1529,6 +2312,18 @@ func (c *Client) Mkdir(dirRef transport.Ref, name string, acl []byte, mode uint3
 	if len(results) < 4 {
 		return transport.Ref{}, fmt.Errorf("nfs41: %s in %s: short result (%d ops)", label, dirRef.Path, len(results))
 	}
+	// The CREATE result is the only thing in this reply that says a directory
+	// was created. A reply that decodes cleanly, answers NFS4_OK overall and
+	// still hands back a usable filehandle without one is a server that did not
+	// answer the question asked, and treating it as a proven create would hand a
+	// caller a cleanup license for an entry nothing proved exists. So the create
+	// is reported as what it is: an outcome the client cannot account for. The
+	// error carries no proof of non-execution, which is exactly how
+	// requestMayHaveExecuted comes to call it ambiguous -- the name may already
+	// be occupied in the tree -- so the probe policy warns and removes nothing.
+	if !createResultProvesSuccess(results) {
+		return transport.Ref{}, fmt.Errorf("nfs41: %s in %s: the reply carries no successful CREATE result, so the create is unproven: it may or may not have happened on the server", label, dirRef.Path)
+	}
 	fh := append([]byte(nil), results[3].Opgetfh().Resok4().Object...)
 	childPath := path.Join(dirRef.Path, name)
 	return transport.Ref{Path: childPath, FH: fh}, nil
@@ -1536,7 +2331,17 @@ func (c *Client) Mkdir(dirRef transport.Ref, name string, acl []byte, mode uint3
 
 // Remove removes a file or empty directory in dirRef by name.
 func (c *Client) Remove(dirRef transport.Ref, name string) error {
-	dirFH, err := c.filehandleForRef(context.Background(), dirRef)
+	return c.remove(context.Background(), dirRef, name)
+}
+
+func (c *Client) remove(ctx context.Context, dirRef transport.Ref, name string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := c.checkACLReadFence(); err != nil {
+		return err
+	}
+	dirFH, err := c.filehandleForRef(ctx, dirRef)
 	if err != nil {
 		return fmt.Errorf("nfs41: remove %s/%s: %w", dirRef.Path, name, err)
 	}
@@ -1548,8 +2353,11 @@ func (c *Client) Remove(dirRef transport.Ref, name string) error {
 	ops := []xdr.Nfs_argop4{OpPutFH(dirFH), OpRemove(name)}
 
 	label := "remove " + name
-	_, err = c.retryCallOn(context.Background(), entry, label, func(ctx context.Context) (uint32, []xdr.Nfs_resop4, error) {
-		return c.sessionDo(ctx, entry, ops)
+	_, err = c.retryCallOn(ctx, entry, label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		if err := c.checkACLReadFence(); err != nil {
+			return 0, nil, err
+		}
+		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
 		return fmt.Errorf("nfs41: %s in %s: %w", label, dirRef.Path, err)
@@ -1557,10 +2365,46 @@ func (c *Client) Remove(dirRef transport.Ref, name string) error {
 	return nil
 }
 
+// cancelCloseTimeout bounds the DESTROY_SESSION handshakes, across the whole
+// pool, when a client is closed through a view whose context was already
+// cancelled. Such a close is unwinding a cancelled run — typically inside a
+// caller that is itself waiting on a drain deadline — and the server it is
+// saying goodbye to may be exactly the server that stopped answering. The
+// handshake is a courtesy (an undestroyed session expires on its own), so the
+// run's full RPC timeout is the wrong bound here: give the destroys a few
+// seconds in total, then close the remaining connections hard. A var so tests
+// shrink it.
+var cancelCloseTimeout = 5 * time.Second
+
 // Close prevents new operations, then destroys every session best-effort,
 // closes every RPC connection, and returns the same result on every invocation.
 // Concurrent callers wait for the one teardown to finish before reading it.
-func (c *Client) Close() error {
+func (c *Client) Close() error { return c.closeWithin(c.cfg.RPCTimeout) }
+
+// closeWithin is Close with an explicit bound on the DESTROY_SESSION
+// handshakes of the whole pool. The bound is ONE absolute deadline computed at
+// entry, not one timeout per session: a pool of N sessions against a server
+// that has stopped answering would otherwise spend N times the bound before
+// the close that follows it, and the bounds exist precisely for closes that
+// must fit inside somebody's drain. Each destroy runs under
+// context.WithDeadline(deadline) -- the same shared instant, so a late session
+// gets whatever remains when its turn comes (never more, and never a drift of
+// per-session timeouts accumulating past the budget). Every destroy timeout is
+// recorded as an error, but the connection below it is closed hard regardless:
+// waiting out a silent server cannot be allowed to delay the close of the
+// transport that follows it.
+//
+// The hard close is also independent of any session's LIFECYCLE LOCK. An
+// entry's lifecycle lock is held for reading by every in-flight RPC, and a
+// DESTROY needs it exclusively, but an RPC parked on a wedged server has no
+// obligation to release it inside the close budget -- so the loop try-locks
+// each entry only until the deadline. If an entry is still lock-busy then, its
+// destroy handshake is skipped (there is no time left to run it honestly
+// anyway) and its socket is closed at the deadline from the lock-free
+// connPublished handle: one in-flight RPC must not keep every other socket in
+// the pool open past the budget, which is exactly what an unhedged Lock()
+// here used to do.
+func (c *Client) closeWithin(destroyBudget time.Duration) error {
 	if c == nil {
 		return nil
 	}
@@ -1570,27 +2414,76 @@ func (c *Client) Close() error {
 		// Recovery used to replace a shared registration and publish a whole fresh
 		// pool, so Close had to exclude it; now it replaces one entry while holding
 		// that entry's lifecycle lock, and the loop below takes the same lock per
-		// entry. A rebuild in flight therefore either completes before Close reaches
-		// its entry — and the replacement is torn down here — or observes
-		// checkOpen's closed flag and abandons.
+		// entry when the budget still affords the wait. A rebuild in flight
+		// observes checkOpen's closed flag and abandons, and the replacement path
+		// re-checks after dialing so a rebuild racing the close never publishes a
+		// fresh socket behind it.
 		var errs []error
+		deadline := time.Now().Add(destroyBudget)
 		for _, entry := range c.pool {
-			entry.lifecycle.Lock()
-			if entry.session != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), c.cfg.RPCTimeout)
-				errs = append(errs, entry.session.Destroy(ctx))
-				cancel()
+			if lockEntryUntil(&entry.lifecycle, deadline) {
+				if entry.session != nil && time.Now().Before(deadline) {
+					// The handshake's context carries the shared ABSOLUTE
+					// deadline: late sessions get less time, never a fresh
+					// full timeout, and an RPC already in flight is cut at
+					// that instant however long its own destroy has been
+					// waiting (Conn.Call honours the context it was handed, so
+					// the cancel this deadline carries IS the RPC's bound).
+					ctx, cancel := context.WithDeadline(context.Background(), deadline)
+					errs = append(errs, entry.session.Destroy(ctx))
+					cancel()
+				}
+				if entry.conn != nil {
+					errs = append(errs, entry.conn.Close())
+				}
+				entry.lifecycle.Unlock()
+				continue
 			}
-			if entry.conn != nil {
-				errs = append(errs, entry.conn.Close())
+			// The deadline passed while an in-flight RPC (or a rebuild) held
+			// this entry's lifecycle lock. Skip the handshake; close the
+			// socket anyway, lock-free, so this entry costs the budget its own
+			// RPC is parked on and nothing more. Marking closeForced before
+			// taking the published handle is what pairs with rebuildEntry (see
+			// poolEntry.closeForced) so a replacement dialed past the deadline
+			// cannot end up owned by nobody.
+			entry.closeForced.Store(true)
+			if conn := entry.connPublished.Swap(nil); conn != nil {
+				errs = append(errs, conn.Close())
 			}
-			entry.lifecycle.Unlock()
 		}
 		c.closeErr = errors.Join(errs...)
 		close(c.closeDone)
 	})
 	<-c.closeDone
 	return c.closeErr
+}
+
+// lockEntryUntil takes rw's write lock, giving up and returning false once
+// deadline passes without acquiring it. It polls at lifecycleRetryInterval,
+// the same cadence tryRLockContext uses, so the wait is neither a spin nor a
+// surprise to a reader who knows that interval. This is closeWithin's
+// try-lock-with-deadline: a caller of the lock (an in-flight RPC) gets the
+// whole remaining budget to finish, and after that the close proceeds without
+// it.
+func lockEntryUntil(rw *sync.RWMutex, deadline time.Time) bool {
+	if rw.TryLock() {
+		return true
+	}
+	if !time.Now().Before(deadline) {
+		// The budget is already spent: do not start another wait per entry.
+		return false
+	}
+	ticker := time.NewTicker(lifecycleRetryInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		if rw.TryLock() {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+	}
+	return false
 }
 
 func (c *Client) checkOpen() error {
@@ -1616,7 +2509,7 @@ func (c *Client) currentRef(base transport.Ref) transport.Ref {
 }
 
 func cloneRef(ref transport.Ref) transport.Ref {
-	return transport.Ref{Path: ref.Path, FH: append([]byte(nil), ref.FH...)}
+	return transport.Ref{Path: ref.Path, FH: append([]byte(nil), ref.FH...), Pinned: ref.Pinned}
 }
 
 func (c *Client) cachedFilehandle(objectPath string) ([]byte, bool) {
@@ -1673,6 +2566,14 @@ func (c *Client) filehandleForRef(ctx context.Context, ref transport.Ref) ([]byt
 	if !strings.HasPrefix(ref.Path, "/") {
 		return nil, fmt.Errorf("nfs41: object path must be absolute: %q", ref.Path)
 	}
+	// A pinned reference is an identity assertion, not a path lookup request.
+	// Never replace its handle with a cached value and never write it to fhCache.
+	if ref.Pinned {
+		if len(ref.FH) == 0 {
+			return nil, errors.New("nfs41: pinned object reference has an empty filehandle")
+		}
+		return append([]byte(nil), ref.FH...), nil
+	}
 	// The cache wins over a caller's old Ref.FH so stale-filehandle recovery
 	// persists across later operations on the same Ref. READDIR deliberately does
 	// NOT seed it: the filehandles it returns reach the apply workers inside the
@@ -1689,15 +2590,28 @@ func (c *Client) filehandleForRef(ctx context.Context, ref transport.Ref) ([]byt
 	return c.resolvePath(ctx, ref.Path)
 }
 
-// resolvePath performs one PUTROOTFH + LOOKUP* + GETFH chain and caches a copy
-// of the returned handle rather than retaining a slice into the RPC reply.
+// resolvePath performs one LOOKUP chain and caches a copy of the returned
+// handle rather than retaining a slice into the RPC reply.
 func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, error) {
+	return c.resolvePathMode(ctx, objectPath, true, nil)
+}
+
+// resolvePathFresh performs the same LOOKUP chain without consulting or
+// populating fhCache. It always starts at PUTROOTFH and looks up every absolute
+// path component so a replaced export root cannot be resurrected from Init's
+// still-valid old handle.
+func (c *Client) resolvePathFresh(ctx context.Context, objectPath string) ([]byte, error) {
+	return c.resolvePathMode(ctx, objectPath, false, c.checkACLReadFence)
+}
+
+func (c *Client) resolvePathMode(ctx context.Context, objectPath string, cacheResult bool, guard func() error) ([]byte, error) {
 	cleaned, err := normalizeAbsolutePath("object", objectPath, "")
 	if err != nil {
 		return nil, err
 	}
-	// Resolve from the export root's filehandle whenever it is known, which is
-	// every call except the one at Init that resolves the export itself.
+	// Ordinary cached resolution starts from the export root's filehandle whenever
+	// it is known. Fresh resolution deliberately skips this base: the saved handle
+	// may still identify an export directory that another client renamed away.
 	//
 	// This is not an optimisation. MEASURED 2026-08-21 on an S200 (Purity 4.8.0):
 	// a FlashBlade refuses the LOOKUP that follows the pseudo-filesystem crossing
@@ -1705,20 +2619,25 @@ func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, er
 	// NFS4ERR_NOENT and no path below the export root could be addressed at all.
 	// Chaining WITHIN a filesystem is fine, and Init already holds the export
 	// root's filehandle, so starting from PUTFH costs nothing and never crosses.
-	if base, rel, ok := c.resolveBaseFor(cleaned); ok {
-		return c.resolveComponents(ctx, cleaned, cleaned, OpPutFH(base), rel)
+	if cacheResult {
+		if base, rel, ok := c.resolveBaseFor(cleaned); ok {
+			return c.resolveComponents(ctx, cleaned, cleaned, OpPutFH(base), rel, guard)
+		}
 	}
 
-	// No export root yet: walk from the pseudo-filesystem root, ONE component per
-	// COMPOUND, carrying the filehandle forward with PUTFH. One round trip per
-	// component rather than one in total, which is affordable only because this
-	// path runs once per client for a shallow export path.
+	// Walk from the pseudo-filesystem root, ONE component per COMPOUND, carrying
+	// the filehandle forward with PUTFH. Fresh resolution deliberately pays one
+	// round trip per component so it never trusts a handle saved at Init.
 	components := []string{}
 	if cleaned != "/" {
 		components = strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
 	}
 	if len(components) == 0 {
-		return c.resolveComponents(ctx, cleaned, cleaned, OpPutRootFH(), nil)
+		cacheAs := ""
+		if cacheResult {
+			cacheAs = cleaned
+		}
+		return c.resolveComponents(ctx, cleaned, cacheAs, OpPutRootFH(), nil, guard)
 	}
 	// Only the LAST step is cached under `cleaned`. Caching an intermediate step
 	// there would file a parent directory's filehandle under the full path and
@@ -1726,10 +2645,10 @@ func (c *Client) resolvePath(ctx context.Context, objectPath string) ([]byte, er
 	position := OpPutRootFH()
 	for i, component := range components {
 		cacheAs := ""
-		if i == len(components)-1 {
+		if cacheResult && i == len(components)-1 {
 			cacheAs = cleaned
 		}
-		fh, err := c.resolveComponents(ctx, cleaned, cacheAs, position, []string{component})
+		fh, err := c.resolveComponents(ctx, cleaned, cacheAs, position, []string{component}, guard)
 		if err != nil {
 			return nil, err
 		}
@@ -1770,7 +2689,7 @@ func (c *Client) resolveBaseFor(objectPath string) (base []byte, components []st
 // a LOOKUP per component, then GETFH. label names the whole resolution for error
 // messages; cacheAs is the path the resulting filehandle is cached under, and is
 // empty for an intermediate step that resolves only part of label.
-func (c *Client) resolveComponents(ctx context.Context, label, cacheAs string, position xdr.Nfs_argop4, components []string) ([]byte, error) {
+func (c *Client) resolveComponents(ctx context.Context, label, cacheAs string, position xdr.Nfs_argop4, components []string, guard func() error) ([]byte, error) {
 	ops := make([]xdr.Nfs_argop4, 0, len(components)+2)
 	ops = append(ops, position)
 	for _, component := range components {
@@ -1783,6 +2702,11 @@ func (c *Client) resolveComponents(ctx context.Context, label, cacheAs string, p
 		return nil, err
 	}
 	results, err := c.retryCallOn(ctx, entry, "resolve "+label, func(callCtx context.Context) (uint32, []xdr.Nfs_resop4, error) {
+		if guard != nil {
+			if err := guard(); err != nil {
+				return 0, nil, err
+			}
+		}
 		return c.sessionDo(callCtx, entry, ops)
 	}, nil)
 	if err != nil {
@@ -1798,6 +2722,9 @@ func (c *Client) resolveComponents(ctx context.Context, label, cacheAs string, p
 	fh, err := getFHResult(last)
 	if err != nil {
 		return nil, fmt.Errorf("nfs41: resolve %s: %w", label, err)
+	}
+	if len(fh) == 0 {
+		return nil, fmt.Errorf("nfs41: resolve %s: GETFH returned an empty filehandle", label)
 	}
 	if cacheAs != "" {
 		c.cacheFilehandle(cacheAs, fh)
@@ -1815,7 +2742,11 @@ func getFHResult(result xdr.Nfs_resop4) (fh []byte, err error) {
 }
 
 func (c *Client) getAttributes(ctx context.Context, ref transport.Ref, label string, bits ...uint32) (map[uint32][]byte, error) {
-	reply, err := c.callRefFast(ctx, ref, label, func(fh []byte) []xdr.Nfs_argop4 {
+	return c.getAttributesGuarded(ctx, ref, label, nil, bits...)
+}
+
+func (c *Client) getAttributesGuarded(ctx context.Context, ref transport.Ref, label string, guard func() error, bits ...uint32) (map[uint32][]byte, error) {
+	reply, err := c.callRefFastGuarded(ctx, ref, label, guard, func(fh []byte) []xdr.Nfs_argop4 {
 		return []xdr.Nfs_argop4{OpPutFH(fh), OpGetAttr(bits...)}
 	})
 	if err != nil {
@@ -1861,7 +2792,11 @@ func getAttrResult(result xdr.Nfs_resop4) (attrs map[uint32][]byte, err error) {
 }
 
 func (c *Client) setAttributes(ctx context.Context, ref transport.Ref, label string, bits []uint32, values [][]byte) error {
-	reply, err := c.callRefFast(ctx, ref, label, func(fh []byte) []xdr.Nfs_argop4 {
+	return c.setAttributesGuarded(ctx, ref, label, nil, bits, values)
+}
+
+func (c *Client) setAttributesGuarded(ctx context.Context, ref transport.Ref, label string, guard func() error, bits []uint32, values [][]byte) error {
+	reply, err := c.callRefFastGuarded(ctx, ref, label, guard, func(fh []byte) []xdr.Nfs_argop4 {
 		return []xdr.Nfs_argop4{OpPutFH(fh), OpSetAttr(bits, values)}
 	})
 	if err != nil {
@@ -1904,17 +2839,18 @@ func attributeBitmapHas(bitmap []uint32, bit uint32) bool {
 	return word < len(bitmap) && bitmap[word]&(uint32(1)<<(bit%32)) != 0
 }
 
-// callRefFast issues one COMPOUND against ref's filehandle, re-resolving the
-// path and retrying once if the filehandle turns out to be stale.
-//
-// The reply comes back decoded by the hand-written decoder where it can be and by
-// the generated one otherwise, so callers must handle both shapes; see
-// Session.DoFast. There was a generated-only twin of this alongside it, kept for
-// operations the fast decoder had not been taught. It outlived its last caller,
-// so it is gone: every per-object operation now goes through here, and the
-// generated decoder is reached only via Session.Do (session setup) and
-// resolveComponents (path resolution).
-func (c *Client) callRefFast(ctx context.Context, ref transport.Ref, label string, build func([]byte) []xdr.Nfs_argop4) (readDirReply, error) {
+func mapPinnedHandleError(pinned bool, err error) error {
+	if !pinned || err == nil || errors.Is(err, ErrObjectChanged) {
+		return err
+	}
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) && (statusErr.Status == NFS4ERR_STALE || statusErr.Status == NFS4ERR_BADHANDLE) {
+		return fmt.Errorf("%w: %w", ErrObjectChanged, err)
+	}
+	return err
+}
+
+func (c *Client) callRefFastGuarded(ctx context.Context, ref transport.Ref, label string, guard func() error, build func([]byte) []xdr.Nfs_argop4) (readDirReply, error) {
 	fh, err := c.filehandleForRef(ctx, ref)
 	if err != nil {
 		return readDirReply{}, fmt.Errorf("nfs41: %s %s: %w", label, ref.Path, err)
@@ -1924,16 +2860,30 @@ func (c *Client) callRefFast(ctx context.Context, ref transport.Ref, label strin
 		return readDirReply{}, fmt.Errorf("nfs41: %s %s: %w", label, ref.Path, err)
 	}
 
-	return retryCall(c, ctx, entry, label+" "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
-		return c.sessionDoFast(callCtx, entry, build(append([]byte(nil), fh...)))
-	}, func(recoveryCtx context.Context) error {
-		resolved, err := c.resolvePath(recoveryCtx, ref.Path)
-		if err != nil {
-			return err
+	pinned := ref.Pinned && len(ref.FH) != 0
+	var recoverStale func(context.Context) error
+	if !pinned {
+		recoverStale = func(recoveryCtx context.Context) error {
+			resolved, err := c.resolvePath(recoveryCtx, ref.Path)
+			if err != nil {
+				return err
+			}
+			fh = resolved
+			return nil
 		}
-		fh = resolved
-		return nil
-	})
+	}
+	reply, err := retryCall(c, ctx, entry, label+" "+ref.Path, func(callCtx context.Context) (uint32, readDirReply, error) {
+		if guard != nil {
+			if err := guard(); err != nil {
+				return 0, readDirReply{}, err
+			}
+		}
+		return c.sessionDoFast(callCtx, entry, build(append([]byte(nil), fh...)))
+	}, recoverStale)
+	if err != nil {
+		return readDirReply{}, mapPinnedHandleError(pinned, err)
+	}
+	return reply, nil
 }
 
 func (c *Client) pickEntry() (*poolEntry, error) {
@@ -1987,11 +2937,24 @@ func retryCall[T any](
 		return zero, errors.New("nfs41: nil context")
 	}
 	var lastErr error
+	// mayHaveExecuted records that an earlier attempt of this same request
+	// reached the server and may have executed there before its reply was
+	// lost. The final error carries that forward (annotateAmbiguous), because
+	// a later attempt's answer -- EXIST on a retried CREATE, say -- otherwise
+	// silently replaces the first attempt's ambiguity with false certainty.
+	mayHaveExecuted := false
 	for attemptNumber := 0; attemptNumber < c.retry.Budget; attemptNumber++ {
+		// Both checks below run BEFORE any request of this attempt is written,
+		// so neither may return the context error bare: see notSentError.
 		if err := ctx.Err(); err != nil {
-			return zero, err
+			return zero, notSentError(err, mayHaveExecuted)
 		}
-		entry.lifecycle.RLock()
+		// Cancel-aware like Session.Do: the entry's write lock is held across a
+		// rebuild's DESTROY/CREATE (rebuildEntry), and a caller that cancelled
+		// must not queue behind an RPC it no longer wants an answer from.
+		if err := tryRLockContext(ctx, &entry.lifecycle); err != nil {
+			return zero, notSentError(err, mayHaveExecuted)
+		}
 		failedGeneration, failedRegistration := entry.generation, entry.session.reg
 		status, results, callErr := attempt(ctx)
 		entry.lifecycle.RUnlock()
@@ -2000,38 +2963,92 @@ func retryCall[T any](
 		}
 		if callErr != nil {
 			lastErr = callErr
+			if requestMayHaveExecuted(callErr) {
+				mayHaveExecuted = true
+			}
 		} else {
 			lastErr = &StatusError{Op: label, Status: status}
+			// A compound that failed overall may still hold a CREATE the server
+			// executed: the trailing GETFH of a mkdir can be refused with
+			// NFS4ERR_RESOURCE or NFS4ERR_REP_TOO_BIG after the directory was
+			// already made, and the compound status names the operation that
+			// failed, not the create that succeeded in front of it. Both of
+			// those statuses
+			// are refusals, so the status alone reads as "definitely not
+			// executed": a later attempt answering EXIST would then look like an
+			// ordinary name collision and the entry this call really did create
+			// would be abandoned without a word. The per-operation results
+			// settle it, and the doubt they show is sticky for the rest of this
+			// call exactly like a lost reply is.
+			if compoundCreatesLanded(results) {
+				mayHaveExecuted = true
+			}
+		}
+
+		// A transport error on a context the CALLER has cancelled is that
+		// cancellation surfacing, not a dead connection: classify(err) reads any
+		// transport error as dispRebuild, which would spend the caller's cancel
+		// rebuilding a session nobody wants any more (and dialing the server
+		// again with the same dead context). Return the failed call's error —
+		// which wraps ctx.Err() — immediately. The per-RPC deadline lives on the
+		// derived callCtx inside sessionDo, so this cannot misread a timeout:
+		// when only callCtx expired, the caller's ctx is still live and the
+		// normal classify path runs.
+		if callErr != nil && ctx.Err() != nil {
+			// The ambiguity marker rides this return too. A cancellation
+			// landing here says nothing about whether an EARLIER attempt of
+			// this same call executed on the server, and lastErr alone --
+			// commonly the ErrNotSent-labelled pre-send failure of the
+			// attempt that had just parked (slot wait, lock wait) -- would
+			// otherwise hand probeTargetWith a false "provably never sent" and
+			// silently skip cleanup for a CREATE that may have landed.
+			return zero, annotateAmbiguous(lastErr, mayHaveExecuted)
 		}
 
 		if attemptNumber+1 == c.retry.Budget {
-			return zero, fmt.Errorf("nfs41: %s failed after %d attempts: %w", label, c.retry.Budget, lastErr)
+			return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s failed after %d attempts: %w", label, c.retry.Budget, lastErr), mayHaveExecuted)
 		}
 
 		if callErr == nil && (status == NFS4ERR_STALE || status == NFS4ERR_BADHANDLE) {
 			if recoverStale == nil {
-				return zero, fmt.Errorf("nfs41: %s: %w", label, lastErr)
+				return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s: %w", label, lastErr), mayHaveExecuted)
 			}
+			// Both paths below abandon before the next attempt is written, so
+			// they take the same pre-send classification as the loop-top
+			// checks: see notSentError.
 			if err := waitForBackoff(ctx, c.retry.backoff(attemptNumber)); err != nil {
-				return zero, err
+				return zero, notSentError(err, mayHaveExecuted)
 			}
 			if err := recoverStale(ctx); err != nil {
-				return zero, fmt.Errorf("nfs41: %s: recover stale filehandle: %w", label, err)
+				return zero, notSentError(fmt.Errorf("nfs41: %s: recover stale filehandle: %w", label, err), mayHaveExecuted)
 			}
 			continue
 		}
 
 		switch classify(status, callErr) {
 		case dispRetry:
+			// A backoff entered after a DELAY/GRACE-class answer: the request
+			// was on the wire, but the server's own status proved it did not
+			// execute, so a cancel landing in the wait may still be labelled
+			// ErrNotSent -- the claim is "no server-side effect", not "no
+			// bytes written" (see notSentError). Without such a proof this
+			// path cannot be reached: a transport error classifies as
+			// dispRebuild, and a sent request with an unknown outcome is
+			// already sticky-marked (mayHaveExecuted) and exits via the
+			// annotation instead of ErrNotSent.
 			if err := waitForBackoff(ctx, c.retry.backoff(attemptNumber)); err != nil {
-				return zero, err
+				return zero, notSentError(err, mayHaveExecuted)
 			}
 		case dispRebuild:
+			// A failed rebuild means the retry this call was about to make
+			// never left the process: pre-send again, and the doubt the
+			// returned error is allowed to carry is exactly the earlier
+			// attempts' (notSentError), not the retry's.
 			if err := c.rebuildEntry(ctx, entry, failedGeneration, failedRegistration); err != nil {
-				return zero, fmt.Errorf("nfs41: %s: rebuild session after %v: %w", label, lastErr, err)
+				return zero, notSentError(fmt.Errorf("nfs41: %s: rebuild session after %w: rebuild failed: %w", label, lastErr, err), mayHaveExecuted)
 			}
 		case dispFail:
-			return zero, fmt.Errorf("nfs41: %s: %w", label, lastErr)
+			return zero, annotateAmbiguous(fmt.Errorf("nfs41: %s: %w", label, lastErr), mayHaveExecuted)
 		}
 	}
 	return zero, fmt.Errorf("nfs41: %s: retry budget exhausted", label)
@@ -2062,6 +3079,7 @@ func (c *Client) rebuildEntry(ctx context.Context, entry *poolEntry, failedGener
 	cancel()
 	if err == nil {
 		entry.generation++
+		c.proofEpoch.Add(1)
 		entry.lifecycle.Unlock()
 		return nil
 	}
@@ -2080,10 +3098,25 @@ func (c *Client) rebuildEntry(ctx context.Context, entry *poolEntry, failedGener
 		entry.lifecycle.Unlock()
 		return err
 	}
+	// Publish-then-check pairing with closeWithin's forced close (see
+	// poolEntry.closeForced): whichever side runs first, a replacement dialed
+	// while the deadline was expiring is either taken and closed by the close
+	// or discarded here, never published and owned by nobody. A rebuild that
+	// completes while the close loop is still waiting on THIS lock needs no
+	// such care: the loop acquires and tears down whatever was published --
+	// which is what TestCloseWaitsForAnEntryRebuild pins.
+	entry.connPublished.Store(replacement.conn)
+	if entry.closeForced.Load() {
+		replacement.conn.Close()
+		entry.connPublished.Store(nil)
+		entry.lifecycle.Unlock()
+		return errors.New("nfs41: client close finished while this rebuild was dialing; replacement connection discarded")
+	}
 	oldConn := entry.conn
 	entry.conn = replacement.conn
 	entry.session = replacement.session
 	entry.generation++
+	c.proofEpoch.Add(1)
 	entry.lifecycle.Unlock()
 	return oldConn.Close()
 }

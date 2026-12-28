@@ -22,8 +22,14 @@ import (
 type Result struct {
 	Applied bool
 	Skipped bool
-	Error   error
-	LogMsg  string
+	// NoRule marks a Skipped result where the effective rule named nothing for
+	// this object at all -- no mode, no ACL, no owner or group. "Skipped" alone
+	// reads as "already correct," which claims a comparison that never
+	// happened; the run counts these apart, as --validate counts its
+	// NoConstraint objects apart from Match. Only set with Skipped.
+	NoRule bool
+	Error  error
+	LogMsg string
 	// AuditKept is how many existing audit/alarm ACEs a DACL reset carried
 	// forward (applyPreserveSACL). Zero for every other apply.
 	AuditKept int
@@ -258,7 +264,10 @@ func applyPosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 	}
 	perms := s.EffectivePerms(path, rel, isDir)
 	if perms.Mode == "" {
-		return Result{Skipped: true}
+		// Nothing to write. An owner/group-only rule still has a constraint
+		// (ProcessPath's SetOwner pass may act on it); a rule that says
+		// nothing at all is a no-rule skip, not an "already correct" one.
+		return Result{Skipped: true, NoRule: !hasConstraint(perms)}
 	}
 
 	target, err := strconv.ParseUint(perms.Mode, 8, 32)
@@ -311,7 +320,9 @@ func applyNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Sp
 	}
 
 	if len(perms.ACL) == 0 {
-		return Result{Skipped: true}
+		// No DACL to write and not a DACL-keeping rule: skip. A rule that also
+		// names no owner or group says nothing about this object at all.
+		return Result{Skipped: true, NoRule: !hasConstraint(perms)}
 	}
 	if perms.PreserveSACL() {
 		return applyPreserveSACL(t, ref, perms, opts)
@@ -646,7 +657,9 @@ func applySMB(path string, isDir bool, s *spec.Spec, opts Options) Result {
 	}
 	perms := s.EffectivePerms(path, rel, isDir)
 	if len(perms.DACL) == 0 {
-		return Result{Skipped: true}
+		// No SMB DACL to set; a rule that also names no owner or group says
+		// nothing about this object at all.
+		return Result{Skipped: true, NoRule: !hasConstraint(perms)}
 	}
 
 	daclSpec := strings.Join(perms.DACL, ",")
@@ -678,11 +691,85 @@ func withTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d)
 }
 
+// validateOwnership reports how the object's owner and group differ from the
+// spec, or "" when they match. It is portable -- one implementation for every
+// platform -- because the ids are read through the transport (transport.
+// OwnerReader), never by a local syscall on the path: a mountless userspace
+// run has no local view to Lstat, and on Windows it never had one.
+//
+// A transport that cannot read owner and group is refused as a mismatch, never
+// silently passed: a spec naming owner/group that validates green without the
+// ids being read is a run reporting success over objects it never checked.
+//
+// A field the server reports as a name rather than an id arrives as the -1
+// sentinel (see transport.OwnerReader): reported as a clear detail only when
+// the rule names that field, and ignored entirely otherwise, so an owner-only
+// rule over an export that groups by name still validates.
+func validateOwnership(t transport.Transport, ref transport.Ref, perms *spec.RulePerms) string {
+	if perms.Owner == "" && perms.Group == "" {
+		return ""
+	}
+	wantUID, wantGID, err := resolveOwnerGroup(perms.Owner, perms.Group)
+	if err != nil {
+		return fmt.Sprintf("owner/group resolve: %v", err)
+	}
+	reader, ok := t.(transport.OwnerReader)
+	if !ok {
+		return "owner/group validation: this transport cannot read owner and group"
+	}
+	uid, gid, err := reader.Owner(ref)
+	if err != nil {
+		return fmt.Sprintf("owner/group read: %v", err)
+	}
+	// A -1 is OwnerReader's sentinel for "the server reported a name for this
+	// field, not a numeric id". It is a read result only for the field the
+	// rule asked about: an unrequested name-valued field says nothing about
+	// this object's conformance, so it must not surface -- not as
+	// "uid=-1 want=..." and not at all. A requested one gets a detail naming
+	// what the server sent, because a numeric-mismatch detail over the
+	// sentinel would claim we compared an id we never read.
+	var parts, nameFields []string
+	if perms.Owner != "" {
+		switch {
+		case uid < 0:
+			nameFields = append(nameFields, "owner")
+		case uid != int64(wantUID):
+			parts = append(parts, fmt.Sprintf("uid=%d want=%d", uid, wantUID))
+		}
+	}
+	if perms.Group != "" {
+		switch {
+		case gid < 0:
+			nameFields = append(nameFields, "group")
+		case gid != int64(wantGID):
+			parts = append(parts, fmt.Sprintf("gid=%d want=%d", gid, wantGID))
+		}
+	}
+	if len(nameFields) > 0 {
+		var detail string
+		if len(nameFields) == 2 {
+			detail = "owner/group read: server returned names for owner and group, not numeric ids"
+		} else {
+			detail = fmt.Sprintf("owner/group read: server returned a name for %s, not a numeric id", nameFields[0])
+		}
+		parts = append([]string{detail}, parts...)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // ValidateResult reports whether a path's current permissions match the spec.
 type ValidateResult struct {
 	Matches bool
 	Detail  string // human-readable mismatch description; empty if matches
 	Error   error
+	// NoConstraint says the effective rule named NOTHING to compare: no mode,
+	// no ACL to write, no DACL-keeping sacl: tail, no owner or group. The
+	// object "matched" only in the sense that nothing was asked of it, so the
+	// caller must not count it as a comparison -- an all-default-{} spec would
+	// otherwise read as a clean green validate of a tree no rule ever spoke
+	// to. Set only when Matches is true; an Error or a mismatch is a real
+	// comparison outcome.
+	NoConstraint bool
 }
 
 // ValidatePath checks whether the object named by ref currently matches the spec
@@ -693,6 +780,26 @@ type ValidateResult struct {
 // caller to pre-fetch ACLs in batch.
 // matchRoot is Options.MatchRoot's: the root match.path rules are relative
 // to, "" only when the spec has none.
+// hasConstraint reports whether these effective permissions name anything for
+// validate to compare against the object: a mode, an ACL to write, a
+// DACL-keeping rule's SACL tail (an empty one included -- "no audit entries"
+// is a statement the object is checked against), or an owner/group. A spec
+// whose default is `{}` with rules matching nothing yields constraint-free
+// perms for the whole tree; callers count those objects separately so a
+// zero-comparison validate can never read as "all match".
+//
+// Protocol exclusivity (spec.validatePerms refuses mode on nfsv4 and acl/sacl
+// on posix) keeps one predicate correct for both protocols.
+func hasConstraint(perms *spec.RulePerms) bool {
+	if perms.Owner != "" || perms.Group != "" || perms.Mode != "" {
+		return true
+	}
+	if perms.KeepDACL() {
+		return true
+	}
+	return len(perms.EncodedACL()) > 0
+}
+
 func ValidatePath(t transport.Transport, ref transport.Ref, isDir bool, s *spec.Spec, cachedMode uint32, cachedACL []byte, resolver idmap.Resolver, matchRoot string) ValidateResult {
 	switch s.Protocol {
 	case "posix":
@@ -732,12 +839,12 @@ func validatePosix(t transport.Transport, ref transport.Ref, isDir bool, s *spec
 		}
 	}
 
-	if ownerMismatch := validateOwnership(path, perms); ownerMismatch != "" {
+	if ownerMismatch := validateOwnership(t, ref, perms); ownerMismatch != "" {
 		mismatches = append(mismatches, ownerMismatch)
 	}
 
 	if len(mismatches) == 0 {
-		return ValidateResult{Matches: true}
+		return ValidateResult{Matches: true, NoConstraint: !hasConstraint(perms)}
 	}
 	return ValidateResult{
 		Detail: fmt.Sprintf("MISMATCH: %s %s", path, strings.Join(mismatches, ", ")),
@@ -800,26 +907,18 @@ func validateNFSv4(t transport.Transport, ref transport.Ref, isDir bool, s *spec
 		}
 	}
 
-	if ownerMismatch := validateOwnership(path, perms); ownerMismatch != "" {
+	if ownerMismatch := validateOwnership(t, ref, perms); ownerMismatch != "" {
 		mismatches = append(mismatches, ownerMismatch)
 	}
 
 	if len(mismatches) == 0 {
-		return ValidateResult{Matches: true}
+		return ValidateResult{Matches: true, NoConstraint: !hasConstraint(perms)}
 	}
 	return ValidateResult{
 		Detail: fmt.Sprintf("MISMATCH: %s %s", path, strings.Join(mismatches, ", ")),
 	}
 }
 
-// validateOwnership reports how the object's owner and group differ from the
-// spec, or "" when they match.
-//
-// Uses syscall.Lstat on the path, which reads the client's local view. The
-// transport.Attr does not carry UID/GID, so this is the only route available.
-// Under --transport=userspace the path still resolves through the kernel mount,
-// which is correct for ownership: the kernel NFS client is the authority on
-// uid/gid mapping, and the userspace transport has no GETATTR for owner.
 // describeACLMismatch names the first ACE that differs. A byte-count alone --
 // which is all this reported for its first year -- makes an identity-form
 // difference look like a structural one and costs an operator a manual
@@ -870,28 +969,6 @@ func describeSaclMismatch(got, want []nfs4acl.ACE) string {
 		}
 	}
 	return "sacl mismatch"
-}
-
-func validateOwnership(path string, perms *spec.RulePerms) string {
-	if perms.Owner == "" && perms.Group == "" {
-		return ""
-	}
-	wantUID, wantGID, err := resolveOwnerGroup(perms.Owner, perms.Group)
-	if err != nil {
-		return fmt.Sprintf("owner/group resolve: %v", err)
-	}
-	var st syscall.Stat_t
-	if err := syscall.Lstat(path, &st); err != nil {
-		return fmt.Sprintf("lstat: %v", err)
-	}
-	var parts []string
-	if perms.Owner != "" && int(st.Uid) != wantUID {
-		parts = append(parts, fmt.Sprintf("uid=%d want=%d", st.Uid, wantUID))
-	}
-	if perms.Group != "" && int(st.Gid) != wantGID {
-		parts = append(parts, fmt.Sprintf("gid=%d want=%d", st.Gid, wantGID))
-	}
-	return strings.Join(parts, ", ")
 }
 
 // CheckTraversePreserved verifies that the spec's directory permissions do not
@@ -1443,11 +1520,18 @@ func isNumeric(s string) bool {
 // write only restores traversability: it is not the spec's real mode, so the
 // directory still needs the ordinary apply path to set final permissions.
 // It is also false when ProcessPath itself failed outright (OK false).
+//
+// NoRule carries Result.NoRule out of the skipped case: an object no rule
+// covers was never compared, and a caller folding this outcome into its stats
+// must keep it out of the "already correct" column -- the same separation the
+// ordinary apply path draws with r.NoRule. Without it, a no-rule directory
+// the prepass fixed and then never reprocessed would land in Skipped.
 type FixOutcome struct {
 	OK        bool
 	Msg       string
 	Applied   bool
 	RealApply bool
+	NoRule    bool
 	AuditKept int // Result.AuditKept of the real apply
 }
 
@@ -1470,7 +1554,7 @@ func FixDirPerms(t transport.Transport, ref transport.Ref, s *spec.Spec, opts Op
 	if r.Applied {
 		return FixOutcome{OK: true, Msg: fmt.Sprintf("[pre-pass] %s", r.LogMsg), Applied: true, RealApply: true, AuditKept: r.AuditKept}
 	}
-	return FixOutcome{OK: true, RealApply: true}
+	return FixOutcome{OK: true, RealApply: true, NoRule: r.NoRule}
 }
 
 // CheckRestorable runs the principal guards a DACL-keeping write applies to

@@ -296,6 +296,30 @@ type Config struct {
 	// kernel transport authenticates through the mount, which this program does
 	// not perform.
 	Auth *nfs41.AuthSys
+	// TransportInstance supplies the filesystem transport instead of letting Run
+	// construct one from the Transport kind string. It is nil by default, which
+	// keeps every existing caller's behaviour exactly as before: Run builds the
+	// kernel or userspace transport itself and closes it on the way out.
+	//
+	// When non-nil, Run uses it directly, skips the kernel/userspace construction
+	// entirely, and does NOT close it -- the caller owns its lifetime and must
+	// Close it itself. This is the seam a read-only GUI "Scan" uses: it calls Run
+	// in-process against a transport it already opened and keeps that transport
+	// alive across scans. See internal/scan.
+	//
+	// It is not named Transport: Config.Transport is the existing string selector
+	// for the transport *kind* ("kernel" or "userspace"), which still drives the
+	// construction path above and the filesystem-identity/reporting labels below.
+	// Two fields cannot share one name, and renaming the string field would churn
+	// every Config literal in the tree, so the injected one carries a distinct name.
+	TransportInstance transport.Transport
+	// Progress, when non-nil, receives the run's live counters every
+	// progressInterval while it runs, and once more with the final snapshot just
+	// before Run returns. Run starts one goroutine for this, on both the
+	// --validate and the apply path, and guarantees the callback is never called
+	// after Run returns. It is a GUI/automation seam; the human-readable stderr
+	// reporter (stats.Reporter) is separate and still gated by Quiet.
+	Progress func(Progress)
 	// LocalIdentityAuthoritative is whether a name this host cannot resolve is a
 	// reason to refuse the run.
 	//
@@ -356,6 +380,19 @@ type Config struct {
 	// time -- which is once anyway, because a plain run has one job.
 	OversizeWarned *sync.Map
 }
+
+// Progress is one live update from a running Run: the counters recorded so far
+// and the wall-clock elapsed so far. The final update a run delivers carries the
+// same Stats and Elapsed as the Result it returns, so a caller can render the
+// last Progress as the run's outcome without waiting on the return value.
+type Progress struct {
+	Stats   stats.Snapshot
+	Elapsed time.Duration
+}
+
+// progressInterval is how often Run calls Config.Progress while it runs. It is a
+// package var so tests can shorten it; production uses 250ms.
+var progressInterval = 250 * time.Millisecond
 
 // oversizeNotYetWarned reports whether this invocation has not yet printed the
 // oversized-ACL warning for the rule labeled label, and records it as printed.
@@ -462,6 +499,22 @@ type Result struct {
 	MatchCount      int64
 	MismatchCount   int64
 	UnreadableCount int64
+	// NoConstraintCount counts objects that were enumerated, readable, but
+	// whose effective spec rule named nothing to compare (a `{}` default with
+	// rules matching nothing, say). They are NOT in MatchCount: nothing was
+	// compared, so an all-zero-comparison validate cannot read as "all match".
+	NoConstraintCount int64
+	// NothingCompared is true when a --validate run finished clean -- not
+	// interrupted, no mismatches, no errors -- yet compared no object at all:
+	// MatchCount+MismatchCount == 0, whether because no rule constrained
+	// anything checked or because the tree held nothing checkable. It is a
+	// statement about the run's verdict, not a failure, so it travels as a
+	// field rather than an error: an error would make every consumer -- the
+	// partition attempt record above all, which marks any errored attempt
+	// failed -- treat a clean zero-comparison validate as a run that went
+	// wrong. The command maps it to its own exit code. Always false on a
+	// repair or dry run.
+	NothingCompared bool
 
 	// AuditKept counts objects whose existing audit ACEs a DACL reset carried
 	// forward (an acl: rule with no sacl: key). It is what the write sent, as
@@ -479,6 +532,17 @@ type Result struct {
 	HandedOff []string
 	// Evidence is the closed sink's manifest; nil when the run had no sink.
 	Evidence *evidence.Manifest
+	// ProbeWarnings carries the probe-leftover WARNING lines the userspace
+	// transport emitted during this run: one per disposable probe whose
+	// CREATE outcome was ambiguous, naming a path the client may have left
+	// in the tree and did not remove because no received reply proved it
+	// created it. The same lines go to the transport log (stderr); this is
+	// the typed channel for an embedding caller -- internal/scan copies it
+	// into Report.Warnings, so the GUI shows and persists the leftover for
+	// every verdict, the cancelled one a lost probe reply most often
+	// accompanies included. Empty on kernel runs and on userspace runs
+	// whose probes all answered cleanly.
+	ProbeWarnings []string
 }
 
 // maxMismatchSamples bounds the mismatches a validate run keeps to print.
@@ -580,6 +644,23 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	errOut := cfg.ErrOut
 	if errOut == nil {
 		errOut = io.Discard
+	}
+	// The platform refusals come before everything, transport construction and
+	// the walk included: on the restricted platform (windows) the refused
+	// features would misbehave at runtime rather than fail cleanly, and a
+	// refusal here has made no change and opened no transport. The one caller
+	// resource this path can hold is an already-open evidence sink (a Config
+	// that passed cmdflags validation but tripped a refusal Run alone can see);
+	// the refusal closes it rather than leaking a half-open sink, with the
+	// reason written into the manifest.
+	if err := platformRefusalsForRun(cfg, restrictedPlatform); err != nil {
+		fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		if cfg.Evidence != nil {
+			if _, cerr := cfg.Evidence.Close(false, err.Error()); cerr != nil {
+				fmt.Fprintf(errOut, "ERROR: evidence: %v\n", cerr)
+			}
+		}
+		return result, errRunFailed
 	}
 	// reachedEnd is set once the run has done everything it was going to do,
 	// so the evidence can be called complete; any earlier return leaves it false.
@@ -792,59 +873,106 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	}
 
 	var tr transport.Transport
-	switch cfg.Transport {
-	case "kernel":
-		tr, err = transport.NewKernel(cfg.Root)
-	case "userspace":
-		// The transport's own messages -- the server gate, the session slot
-		// grant, a session rebuild, the unsafe-override WARNINGs -- are about
-		// the run, not about any object, so they go to stderr only. --log
-		// holds failures, and the evidence holds per-object records of the
-		// documented kinds; neither may carry them (#47).
-		transportLog := func(msg string) {
-			fmt.Fprintln(errOut, msg)
+	if cfg.TransportInstance != nil {
+		// The caller owns this transport: Run uses it directly and does NOT close
+		// it (see Config.TransportInstance). Construction is skipped entirely, so
+		// nothing here can fail the way building one can.
+		tr = cfg.TransportInstance
+	} else {
+		// Probe-leftover warnings are operator-facing like the rest of the
+		// transport's messages -- stderr carries them -- but they also
+		// concern the caller that embedded this run: a scan whose probe
+		// reply was lost must surface the path in its own report, not just
+		// in a terminal the GUI user cannot see. This collector records the
+		// lines the transport hands to nfs41.Config.ProbeWarnings, and the
+		// defer copies them into the returned Result on every exit --
+		// including the returns that abandon a run mid-preflight, which is
+		// exactly when an ambiguous probe happens. Neither --log nor the
+		// evidence carries them; Result is a third channel (#47 holds).
+		var probeWarnMu sync.Mutex
+		var probeWarnings []string
+		recordProbeWarning := func(msg string) {
+			probeWarnMu.Lock()
+			probeWarnings = append(probeWarnings, msg)
+			probeWarnMu.Unlock()
 		}
-		tr, err = newUserspaceTransport(ctx, nfs41.Config{
-			Server:             cfg.Server,
-			Export:             cfg.Export,
-			Target:             cfg.Root,
-			Connections:        cfg.Connections,
-			Slots:              cfg.Slots,
-			MaxOpsPerCompound:  cfg.MaxOpsPerCompound,
-			RPCTimeout:         cfg.RPCTimeout,
-			RetryBudget:        cfg.RetryBudget,
-			RetryBaseDelay:     cfg.RetryBaseDelay,
-			AllowNonPureServer: cfg.AllowNonPureServer,
-			Auth:               cfg.Auth,
-			Log:                transportLog,
-		})
-	default:
-		return result, fmt.Errorf("unknown transport %q (want kernel or userspace)", cfg.Transport)
-	}
-	if err != nil {
-		// The command renders the two product-gate sentinels itself so their
-		// deliberately opaque wording cannot be changed by an error wrapper.
-		if !errors.Is(err, nfs41.ErrNotPureServer) && !errors.Is(err, nfs41.ErrFlashArrayNotSupported) {
-			fmt.Fprintf(errOut, "ERROR: %v\n", err)
+		defer func() {
+			probeWarnMu.Lock()
+			result.ProbeWarnings = probeWarnings
+			probeWarnMu.Unlock()
+		}()
+		switch cfg.Transport {
+		case "kernel":
+			tr, err = newKernelTransport(cfg.Root)
+		case "userspace":
+			// The transport's own messages -- the server gate, the session slot
+			// grant, a session rebuild, the unsafe-override WARNINGs -- are about
+			// the run, not about any object, so they go to stderr only. --log
+			// holds failures, and the evidence holds per-object records of the
+			// documented kinds; neither may carry them (#47).
+			transportLog := func(msg string) {
+				fmt.Fprintln(errOut, msg)
+			}
+			tr, err = newUserspaceTransport(ctx, nfs41.Config{
+				Server:             cfg.Server,
+				Export:             cfg.Export,
+				Target:             cfg.Root,
+				Connections:        cfg.Connections,
+				Slots:              cfg.Slots,
+				MaxOpsPerCompound:  cfg.MaxOpsPerCompound,
+				RPCTimeout:         cfg.RPCTimeout,
+				RetryBudget:        cfg.RetryBudget,
+				RetryBaseDelay:     cfg.RetryBaseDelay,
+				AllowNonPureServer: cfg.AllowNonPureServer,
+				Auth:               cfg.Auth,
+				Log:                transportLog,
+				ProbeWarnings:      recordProbeWarning,
+			})
+		default:
+			return result, fmt.Errorf("unknown transport %q (want kernel or userspace)", cfg.Transport)
 		}
-		rootSquashHint(errOut, cfg)
-		return result, err
+		if err != nil {
+			// The command renders the two product-gate sentinels itself so their
+			// deliberately opaque wording cannot be changed by an error wrapper.
+			if !errors.Is(err, nfs41.ErrNotPureServer) && !errors.Is(err, nfs41.ErrFlashArrayNotSupported) {
+				fmt.Fprintf(errOut, "ERROR: %v\n", err)
+			}
+			rootSquashHint(errOut, cfg)
+			return result, err
+		}
+		// Closing the transport is advisory. On the userspace transport it sends
+		// DESTROY_SESSION, and a session the client never destroys expires
+		// server-side on its own, so a failed close costs nothing that the server
+		// does not clean up by itself: nothing on disk depends on it, and no work
+		// the run reported as done becomes untrue. Hence WARNING and not ERROR --
+		// an ERROR line printed beside exit 0 is self-contradictory and teaches
+		// operators that the prefix means nothing -- and hence no effect on runErr.
+		//
+		// This deliberately does NOT share a helper with the checkpoint close below.
+		// The two were collapsed into one once and it was wrong: see that defer.
+		defer func() {
+			if err := closeTransport(tr); err != nil {
+				fmt.Fprintf(errOut, "WARNING: close transport: %v (the session expires server-side, so a failed DESTROY_SESSION costs nothing)\n", err)
+			}
+		}()
 	}
-	// Closing the transport is advisory. On the userspace transport it sends
-	// DESTROY_SESSION, and a session the client never destroys expires
-	// server-side on its own, so a failed close costs nothing that the server
-	// does not clean up by itself: nothing on disk depends on it, and no work
-	// the run reported as done becomes untrue. Hence WARNING and not ERROR --
-	// an ERROR line printed beside exit 0 is self-contradictory and teaches
-	// operators that the prefix means nothing -- and hence no effect on runErr.
+
+	// Bind the run's context to the transport so cancelling ctx stops the
+	// network work, not just this function's loop: the userspace client's RPC
+	// retries, READDIR pagination and session-slot waits all run under ctx now.
+	// The bound view shares (does not own) the transport, so this rebinds what
+	// the close defer above will close through delegation, and an injected
+	// transport — which Run never closes — is left intact either way. A kernel
+	// transport implements WithContext as a no-op returning itself; a test fake
+	// that omits the interface is used unchanged. See transport.ContextBinder.
 	//
-	// This deliberately does NOT share a helper with the checkpoint close below.
-	// The two were collapsed into one once and it was wrong: see that defer.
-	defer func() {
-		if err := closeTransport(tr); err != nil {
-			fmt.Fprintf(errOut, "WARNING: close transport: %v (the session expires server-side, so a failed DESTROY_SESSION costs nothing)\n", err)
-		}
-	}()
+	// Validate only. An apply keeps its established cancel semantics: a signal
+	// stops new work being admitted, but a write already admitted (a chmod
+	// followed by its chown, say) is finished rather than aborted between its
+	// RPCs and left half-applied.
+	if binder, ok := tr.(transport.ContextBinder); ok && cfg.Validate {
+		tr = binder.WithContext(ctx)
+	}
 
 	workersExplicit := cfg.Workers != 0
 	if !workersExplicit {
@@ -1002,11 +1130,48 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 
 	result.DryRun, result.Compare = cfg.DryRun, cfg.Compare
 
+	// The live-progress seam shared by the --validate and the apply path. One
+	// *stats.Stats backs both: runValidate counts into it, and the apply workers
+	// below count into the same object, so the periodic snapshots this goroutine
+	// reports match whatever the path is actually doing. The final call re-reads
+	// result, so it carries the exact Stats and Elapsed the run returns.
+	st := &stats.Stats{}
+	progStart := time.Now()
+	if cfg.Progress != nil {
+		progressDone := make(chan struct{})
+		var progressWG sync.WaitGroup
+		progressWG.Add(1)
+		go func() {
+			defer progressWG.Done()
+			t := time.NewTicker(progressInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-progressDone:
+					return
+				case <-t.C:
+					cfg.Progress(Progress{Stats: st.Snapshot(), Elapsed: time.Since(progStart)})
+				}
+			}
+		}()
+		// Stop the ticker and wait for its goroutine to exit before Run returns,
+		// then deliver one final update. Registered here so it runs on every return
+		// past this point, on both the --validate and the apply path; it is the
+		// newest defer, so it runs first at return, well before Run is gone. This is
+		// what guarantees Progress is never called after Run returns.
+		defer func() {
+			close(progressDone)
+			progressWG.Wait()
+			cfg.Progress(Progress{Stats: result.Stats, Elapsed: result.Elapsed})
+		}()
+	}
+
 	if cfg.Validate {
 		fmt.Fprintln(out)
-		r, err := runValidate(ctx, tr, cfg, result, excluder, handoff, out, errOut, writeLog)
+		r, err := runValidate(ctx, tr, cfg, result, excluder, handoff, out, errOut, writeLog, st)
+		result = r
 		reachedEnd = true
-		return r, err
+		return result, err
 	}
 
 	if !cfg.Apply && !cfg.DryRun {
@@ -1091,7 +1256,9 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		fmt.Fprintln(errOut, applyInheritanceNote)
 	}
 
-	st := &stats.Stats{}
+	// st is the shared stats created above (before the --validate branch), the
+	// same object the progress goroutine snapshots, so the apply workers' counts
+	// are what the periodic Progress reflects.
 	var auditKept atomic.Int64
 	started := time.Now()
 	// finish assigns fields rather than replacing result: the transport identity
@@ -1143,7 +1310,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			if out.AuditKept > 0 {
 				auditKept.Add(1)
 			}
-			return out.OK, out.Msg, walk.FixResult{Done: out.RealApply, Applied: out.Applied, LogMsg: out.Msg}
+			return out.OK, out.Msg, walk.FixResult{Done: out.RealApply, Applied: out.Applied, LogMsg: out.Msg, NoRule: out.NoRule}
 		},
 		Log:     routeLog,
 		Workers: cfg.Workers,
@@ -1291,12 +1458,24 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 				// line for a real change was already written by Fix's own log
 				// route; only the no-op "already correct" case has nothing to show
 				// for it yet, so that one is written here.
-				if e.Fix.Applied {
+				//
+				// The counting must not lose the fix path's own no-rule skip: a
+				// directory no rule covers was never compared, and Fix carried
+				// that out as NoRule. Counting it Skipped would call it
+				// "already correct", the same contradiction the ordinary apply
+				// path below refuses with its r.NoRule branch.
+				switch {
+				case e.Fix.Applied:
 					st.IncApplied()
-				} else {
+				case e.Fix.NoRule:
+					st.IncNoRule()
+				default:
 					st.IncSkipped()
 				}
-				if e.Fix.LogMsg == "" {
+				// The ordinary path records a no-rule skip with no audit line
+				// (its LogMsg is empty); writing "already correct" here for one
+				// would say the opposite of what the count means.
+				if e.Fix.LogMsg == "" && !e.Fix.NoRule {
 					writeAudit(fmt.Sprintf("SKIP: %s already correct (pre-pass)", e.Path))
 				}
 				if ckpt != nil {
@@ -1370,7 +1549,14 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 			if r.Applied {
 				st.IncApplied()
 			} else if r.Skipped {
-				st.IncSkipped()
+				// A no-rule object was never compared, so it does not belong
+				// under "already correct" -- the same separation --validate
+				// draws with its No constraint line.
+				if r.NoRule {
+					st.IncNoRule()
+				} else {
+					st.IncSkipped()
+				}
 			}
 			if r.Error != nil {
 				st.IncError()
@@ -1386,6 +1572,38 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 				}
 			}
 		}
+	}
+
+	// dispatchBatch hands the accumulated batch to a worker and reports
+	// whether it did. Every admission is context-checked, and the semaphore
+	// wait itself selects on ctx.Done: without that, a consumer blocked here
+	// while the workers are full would start a fresh batch after the run was
+	// cancelled — the exact "dispatch blocked on the semaphore starts another
+	// batch after cancel" defect. On refusal the caller drops the batch,
+	// counts it and marks the run interrupted.
+	dispatchBatch := func(entries []walk.Entry) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		wg.Add(1)
+		select {
+		case sem <- struct{}{}:
+			// With the semaphore free AND the context done, select picks at
+			// random; re-check so a cancel that landed during the wait still
+			// refuses the batch instead of racing it into a worker.
+			if ctx.Err() != nil {
+				<-sem
+				wg.Done()
+				return false
+			}
+		case <-ctx.Done():
+			wg.Done()
+			return false
+		}
+		b := make([]walk.Entry, len(entries))
+		copy(b, entries)
+		go processBatch(b)
+		return true
 	}
 
 	interrupted := false
@@ -1407,24 +1625,30 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 		st.IncEnumerated()
 		batch = append(batch, entry)
 		if len(batch) >= cfg.BatchSize {
-			wg.Add(1)
-			sem <- struct{}{}
-			b := make([]walk.Entry, len(batch))
-			copy(b, batch)
-			go processBatch(b)
-			batch = batch[:0]
+			if dispatchBatch(batch) {
+				batch = batch[:0]
+			} else {
+				interrupted = true
+				notAttempted.Add(int64(len(batch)))
+				batch = batch[:0]
+			}
 		}
 	}
 	if len(batch) > 0 && !interrupted && !stopMutations.Load() {
-		wg.Add(1)
-		sem <- struct{}{}
-		b := make([]walk.Entry, len(batch))
-		copy(b, batch)
-		go processBatch(b)
+		if !dispatchBatch(batch) {
+			// The context landed after the loop's last per-entry check; the
+			// entries reached the consumer but were not attempted.
+			interrupted = true
+			notAttempted.Add(int64(len(batch)))
+		}
 	} else if len(batch) > 0 && stopMutations.Load() {
 		notAttempted.Add(int64(len(batch)))
 	}
 
+	// Run must return only after every goroutine it started is gone: the
+	// producer (whose walk holds the transport), the apply workers, and both
+	// progress reporters. A caller may close or reuse anything the transport
+	// touches the moment Run returns.
 	producerWG.Wait()
 	wg.Wait()
 	close(stopProgress)
@@ -1448,7 +1672,19 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	fmt.Fprintln(out, "\n"+summaryHeading("Complete", "Incomplete", result.Interrupted, result.EvidenceStopped))
 	fmt.Fprintf(out, "  Enumerated: %d\n", result.Stats.Enumerated)
 	fmt.Fprintf(out, "  Applied:    %d\n", result.Stats.Applied)
+	if !cfg.DryRun && !cfg.Compare {
+		// Without --compare a real apply writes every object a rule covers,
+		// so "Applied" counts ones that were already correct too. Say so,
+		// rather than let the line imply a change behind every count.
+		fmt.Fprintln(out, "  (no --compare: every object is rewritten, including ones already correct)")
+	}
 	fmt.Fprintf(out, "  Skipped:    %d (already correct)\n", result.Stats.Skipped)
+	if result.Stats.NoRule > 0 {
+		// Printed apart, and only when nonzero, exactly as --validate prints
+		// its "No constraint" line: an object no rule covered passed no
+		// comparison, so it is not "already correct".
+		fmt.Fprintf(out, "  No rule:    %d (no rule covered these)\n", result.Stats.NoRule)
+	}
 	if result.Stats.Symlinks > 0 {
 		fmt.Fprintf(out, "  Symlinks:   %d (not followed)\n", result.Stats.Symlinks)
 	}
@@ -1487,7 +1723,12 @@ func Run(ctx context.Context, cfg Config, out io.Writer) (result Result, runErr 
 	// lingerverdict.go for why a shallow gather depth is not on its own an
 	// argument for making writeLoop wait.
 	if cfg.RPCStats {
-		if cl, ok := tr.(*nfs41.Client); ok {
+		// Structural assertion rather than tr.(*nfs41.Client): Run binds its
+		// context to the transport before the walk (see transport.ContextBinder),
+		// and the bound view — not the concrete Client — is what reaches here.
+		if cl, ok := tr.(interface {
+			WriteStats() (batches, records uint64)
+		}); ok {
 			batches, records := cl.WriteStats()
 			cpu, cpuKnown := processCPU()
 			for _, line := range lingerVerdict(lingerInputs{
@@ -1586,7 +1827,9 @@ func defaultWorkers(transportName string, platform nfs41.Platform) int {
 }
 
 func transportPlatform(tr transport.Transport) nfs41.Platform {
-	if c, ok := tr.(*nfs41.Client); ok {
+	// Structural assertion: after Run binds its context to the transport
+	// (transport.ContextBinder) the concrete *nfs41.Client is behind a view.
+	if c, ok := tr.(interface{ Platform() nfs41.Platform }); ok {
 		return c.Platform()
 	}
 	return nfs41.PlatformUnknown
@@ -1633,7 +1876,7 @@ func platformLabel(p nfs41.Platform) string {
 // transport for readdir — which is what makes --validate work under
 // --transport=userspace. The earlier implementation used ParallelWalk/Pfind
 // (local filesystem only) and was therefore refused under userspace.
-func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base Result, excluder *spec.Excluder, handoff *handoffSet, out, errOut io.Writer, writeLog func(string)) (result Result, runErr error) {
+func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base Result, excluder *spec.Excluder, handoff *handoffSet, out, errOut io.Writer, writeLog func(string), st *stats.Stats) (result Result, runErr error) {
 	// Shared across the validate workers for the same reason the apply path
 	// shares one: the resolver memoizes, and a spec names a handful of
 	// principals however many objects it touches.
@@ -1643,8 +1886,10 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		validateMatchRoot = cfg.Root
 	}
 
+	// st is the run's shared stats, created by Run and snapshotted by its
+	// progress goroutine, so the counts recorded here are the counts a caller
+	// watching Config.Progress sees.
 	result = base
-	st := &stats.Stats{}
 	started := time.Now()
 	if err := ctx.Err(); err != nil {
 		result.Stats, result.Elapsed = st.Snapshot(), time.Since(started)
@@ -1694,6 +1939,14 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		Fix:       func(_ transport.Ref) (bool, string, walk.FixResult) { return false, "", walk.FixResult{} },
 		Workers:   cfg.Workers,
 		Exclude:   countingExclude,
+		// Cancellation stops the walk admitting new directories as soon as the
+		// context is done, not only when the consumer notices. Without this the
+		// producer would readdir the whole tree after a cancel and Run would not
+		// return until it finished, so a GUI Cancel could not actually stop work.
+		// The apply path deliberately does NOT do this: its walk keeps fixing
+		// directory permissions while it drains (see Run), and cancellation there
+		// shares that drain. This is --validate, which writes nothing.
+		Stop: func() bool { return ctx.Err() != nil },
 	}
 	if cfg.OneFilesystem {
 		rootRef, err := tr.Root()
@@ -1736,7 +1989,7 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	}
 
 	var mismatches sync.Map
-	var mismatchCount, matchCount, errCount int64
+	var mismatchCount, matchCount, errCount, noConstraintCount int64
 	var mu sync.Mutex
 
 	var wg sync.WaitGroup
@@ -1756,6 +2009,12 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		}
 		valid := make([]validEntry, 0, len(entries))
 		for i := range entries {
+			// A cancel that lands while this worker was already dispatched
+			// must stop per-object reads, not just new dispatches: check before
+			// each object's Stat.
+			if ctx.Err() != nil {
+				return
+			}
 			e := &entries[i]
 			if !e.Stat() {
 				mu.Lock()
@@ -1774,6 +2033,9 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		// Pre-fetch ACLs in batch for NFSv4 validation.
 		var cachedACLs [][]byte
 		if useACLBatch && len(valid) > 0 {
+			if ctx.Err() != nil {
+				return
+			}
 			refs := make([]transport.Ref, len(valid))
 			for i, v := range valid {
 				refs[i] = v.e.Ref()
@@ -1790,6 +2052,9 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		}
 
 		for i, v := range valid {
+			if ctx.Err() != nil {
+				return
+			}
 			var acl []byte
 			if cachedACLs != nil {
 				acl = cachedACLs[i]
@@ -1800,6 +2065,14 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 				errCount++
 				mu.Unlock()
 				writeLog(fmt.Sprintf("ERR: %v", r.Error))
+			} else if r.Matches && r.NoConstraint {
+				// Counted apart from matchCount: an object the spec said
+				// nothing about is not a passed comparison, and letting it
+				// read as one would let a constraint-free spec report a
+				// clean validate of a tree it never checked.
+				mu.Lock()
+				noConstraintCount++
+				mu.Unlock()
 			} else if r.Matches {
 				mu.Lock()
 				matchCount++
@@ -1819,6 +2092,31 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		}
 	}
 
+	// dispatchValidate mirrors Run's dispatchBatch: ctx-gated before admit, and
+	// the semaphore wait selects on ctx.Done so a blocked acquire cannot start
+	// a batch after cancellation.
+	dispatchValidate := func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		wg.Add(1)
+		select {
+		case sem <- struct{}{}:
+			if ctx.Err() != nil {
+				<-sem
+				wg.Done()
+				return false
+			}
+		case <-ctx.Done():
+			wg.Done()
+			return false
+		}
+		b := make([]walk.Entry, len(batch))
+		copy(b, batch)
+		go processBatch(b)
+		return true
+	}
+
 	interrupted := false
 	for entry := range entryCh {
 		if ctx.Err() != nil {
@@ -1831,26 +2129,37 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 		st.IncEnumerated()
 		batch = append(batch, entry)
 		if len(batch) >= cfg.BatchSize {
-			wg.Add(1)
-			sem <- struct{}{}
-			b := make([]walk.Entry, len(batch))
-			copy(b, batch)
-			go processBatch(b)
+			// Same gate as the apply path: a cancellation while the semaphore
+			// is full must not admit another batch.
+			if !dispatchValidate() {
+				interrupted = true
+				batch = batch[:0]
+				continue
+			}
 			batch = batch[:0]
 		}
 	}
 	if len(batch) > 0 && !interrupted {
-		wg.Add(1)
-		sem <- struct{}{}
-		b := make([]walk.Entry, len(batch))
-		copy(b, batch)
-		go processBatch(b)
+		if !dispatchValidate() {
+			interrupted = true
+		}
 	}
 
+	// Run returns only after the walk producer, every validate worker, and the
+	// progress reporter are gone; the caller regains the transport here.
 	producerWG.Wait()
 	wg.Wait()
 	close(stopProgress)
 	progressWG.Wait()
+
+	// A cancel that landed after the consumer drained the (by then empty) entry
+	// channel never trips the in-loop check, yet the walk's Stop predicate still
+	// cut the tree short, so the counts describe less work than the tree needed.
+	// Treat any context cancellation as an interruption regardless of whether the
+	// loop happened to observe it.
+	if ctx.Err() != nil {
+		interrupted = true
+	}
 
 	result.Stats, result.Elapsed, result.WalkErrors = st.Snapshot(), time.Since(started), walkErrs.Count()
 	result.Interrupted = interrupted
@@ -1858,6 +2167,7 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	result.MatchCount = matchCount
 	result.MismatchCount = mismatchCount
 	result.UnreadableCount = errCount
+	result.NoConstraintCount = noConstraintCount
 	result.DirFixErrors = prepassResult.Errors
 	result.ReaddirErrors = prepassResult.ReaddirErrors
 	// The same accounting the apply path uses: a directory the walk could not
@@ -1876,6 +2186,12 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	fmt.Fprintf(out, "  Checked:    %d\n", result.Stats.Enumerated)
 	fmt.Fprintf(out, "  Match:      %d\n", matchCount)
 	fmt.Fprintf(out, "  Mismatch:   %d\n", mismatchCount)
+	if result.NoConstraintCount > 0 {
+		fmt.Fprintf(out, "  No constraint: %d (no rule compared these; not counted as Match)\n", result.NoConstraintCount)
+	}
+	if matchCount+mismatchCount == 0 && result.NoConstraintCount > 0 {
+		fmt.Fprintln(out, "  WARNING:    no objects were compared: no rule in the spec applied to anything checked")
+	}
 	if result.Stats.Symlinks > 0 {
 		fmt.Fprintf(out, "  Symlinks:   %d (not checked)\n", result.Stats.Symlinks)
 	}
@@ -1906,6 +2222,13 @@ func runValidate(ctx context.Context, tr transport.Transport, cfg Config, base R
 	if mismatchCount > 0 || totalErrs > 0 {
 		return result, errRunFailed
 	}
+	// Only a clean return can claim this, so the mismatch and error tests above
+	// already hold. Same comparison the "no objects were compared" warning
+	// above is built from, minus that line's NoConstraintCount term: the
+	// warning explains a spec whose rules applied to nothing, and an empty
+	// tree leaves it nothing to explain, but a validate over an empty tree
+	// still compared nothing and must read the same way to automation.
+	result.NothingCompared = matchCount+mismatchCount == 0
 	return result, nil
 }
 

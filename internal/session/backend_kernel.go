@@ -57,6 +57,16 @@ func (k *kernelBackend) GetACL(ref transport.Ref) ([]byte, error) {
 	return k.k.GetACL(ref)
 }
 
+// kernelBackend deliberately has NO Owner method: the kernel transport's id
+// read is an Lstat of the local path, and the kernel client answers with the
+// ids of ITS mount view — mapped by the client's idmap — not the ids the
+// server put on the wire. Presenting them to speccapture as server owner ids
+// would display client-side numbers as server facts, so the assertion of
+// transport.OwnerReader fails here by design and a kernel capture reports
+// the exemplars' owner ids as "unavailable". (transport.Kernel.Owner stays
+// for internal/apply's ownership validation, which runs on the mount and
+// wants exactly this local view.)
+
 // ReadDirLimited lists ref's children like the kernel transport's ReadDir,
 // but stops after limit entries. The kernel transport has no readdir cursor
 // cheap enough to expose here, so this reads the full directory via

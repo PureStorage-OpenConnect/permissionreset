@@ -1,12 +1,18 @@
 package nfs41
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/PureStorage-OpenConnect/permissionreset/internal/nfs41/xdr"
 )
+
+// ErrSessionReplaced reports an ACL read refused because its fenced proof
+// belongs to an earlier session generation. It is terminal: retrying would
+// send the ACL request on a session whose audit bypass was never proved.
+var ErrSessionReplaced = errors.New("nfs41: session replaced since the ACL read proof")
 
 // StatusError wraps an NFS4 status code so callers can check specific errors
 // with errors.As.
@@ -106,6 +112,9 @@ func classify(status uint32, err error) disposition {
 	// meaningful status to consult, so examining one would classify a dead
 	// connection by whatever zero value the caller happened to pass.
 	if err != nil {
+		if errors.Is(err, ErrSessionReplaced) {
+			return dispFail
+		}
 		// GARBAGE_ARGS is the exception, and it has to be tested before the
 		// blanket rebuild. It is a well-formed reply from a live connection, so
 		// the premise above -- transport failed, no meaningful status -- does not
@@ -117,6 +126,22 @@ func classify(status uint32, err error) disposition {
 		// section 1 to buy it. Fail the object and let the run continue.
 		if errors.Is(err, ErrGarbageArgs) {
 			return dispFail
+		}
+		// The per-RPC deadline expiring BEFORE the request was sent is a
+		// scheduling timeout, not a transport fault. Every pre-send exit at
+		// the RPC layer (Conn.Call's admission checks, slotTable.acquire's
+		// slot wait, the lifecycle-lock waits) labels its error ErrNotSent,
+		// and a deadline that fires while a call is parked in one of those
+		// wraps context.DeadlineExceeded underneath. The connection is
+		// healthy (a dead one would have put ErrConnClosed on the error), the
+		// session is healthy, and the server never saw the request -- so
+		// rebuilding here tears down working state to cure a slow queue, and
+		// on this platform a rebuild spends the one-session-per-client-ID
+		// limit doing it. Retry with backoff instead: the next attempt gets a
+		// fresh per-RPC deadline, and a queue that stays saturated fails the
+		// object on the bounded budget, which is the honest outcome.
+		if errors.Is(err, ErrNotSent) && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrConnClosed) {
+			return dispRetry
 		}
 		return dispRebuild
 	}

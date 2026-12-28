@@ -80,7 +80,11 @@ from a missing or failed read to a SetACL call.
 - `--compare` uses `nfs4acl.ACLEqual` (structural), not `bytes.Equal` — arrays normalize stored ACLs.
 - A matching rule REPLACES the default entirely. Fields the rule omits are zero, not inherited.
 - ref.Path must always be set (spec matching, logging, stale-FH recovery). ref.FH may be nil.
-- Ownership validation uses `syscall.Lstat` (kernel mount authority), not the transport.
+- Ownership validation reads uid/gid through the transport (`transport.OwnerReader`, one portable
+  `validateOwnership` in `apply.go`): the kernel transport Lstats the path, the userspace transport
+  GETATTRs FATTR4_OWNER/OWNER_GROUP. A transport without the interface is refused as a mismatch,
+  never silently passed. There is no native Windows run or qualification of this package: it builds
+  and vets in CI as a cross-compile only.
 
 ## Test seam
 
@@ -93,7 +97,11 @@ from a missing or failed read to a SetACL call.
 - `uidGidCache` is package-level `sync.Map` — survives across calls, caches nsswitch lookups.
 - SMB backend exists but is broken (RISKS.md #8: passes local paths, smbcacls expects share-relative). Protocol "smb" is rejected at spec validation.
 - `cachedMode == 0` means "unknown" (stat again), not "mode is 0000".
-- `validateOwnership` bypasses the transport and calls `syscall.Lstat` directly — correct under userspace because the kernel mount is the uid/gid authority.
+- `validateOwnership` reads ids through `transport.OwnerReader`, not a local syscall — a mountless
+  userspace run has no local view to Lstat, and on Windows it never had one. The kernel transport's
+  `Owner` is an Lstat of the path (same bytes the old `apply_unix.go` read); the userspace transport's
+  is a GETATTR of FATTR4_OWNER/OWNER_GROUP, which fails per object when the server reports names
+  instead of numeric ids.
 - `ProbePreflight` builds its fallback probe ACL with `nfs4acl.SplitACL`/`JoinACL` now, the same
   raw-split functions `applyKeepDACL` uses for the real write — there is no separate
   `keepAllowDeny` helper anymore; one split/join implementation means the probe's prediction of

@@ -78,8 +78,8 @@ func workingFakeReader(dirPath, filePath string, t *testing.T, scratchDirs ...st
 	fileACL := mustEncodeACL(t, []string{"A::OWNER@:rwaTcCoy", "A:g:GROUP@:rncy"})
 	r := &fakeReader{
 		attrs: map[string]transport.Attr{
-			dirPath:  {IsDir: true, Kind: transport.KindDirectory},
-			filePath: {IsDir: false, Kind: transport.KindRegular},
+			dirPath:  {IsDir: true, Kind: transport.KindDirectory, FSID: 41},
+			filePath: {IsDir: false, Kind: transport.KindRegular, FSID: 41},
 		},
 		rawACL: map[string][]byte{
 			dirPath:  dirACL,
@@ -87,7 +87,7 @@ func workingFakeReader(dirPath, filePath string, t *testing.T, scratchDirs ...st
 		},
 	}
 	for _, d := range scratchDirs {
-		r.attrs[d] = transport.Attr{IsDir: true, Kind: transport.KindDirectory}
+		r.attrs[d] = transport.Attr{IsDir: true, Kind: transport.KindDirectory, FSID: 41}
 	}
 	return r
 }

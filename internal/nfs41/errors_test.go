@@ -1,6 +1,7 @@
 package nfs41
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -236,5 +237,39 @@ func TestGarbageArgsReplyCarriesTheSentinel(t *testing.T) {
 	// attributable to a call, and there is nothing else in the reply to name it.
 	if !strings.Contains(err.Error(), "xid 7") {
 		t.Errorf("error %q does not name the xid", err.Error())
+	}
+}
+
+// TestPreSendDeadlineRetriesWithoutRebuilding is finding 7: the per-RPC
+// deadline lives on a context derived inside sessionDo, so it can expire
+// while the call is still PARKED before sending -- waiting for a session slot
+// (slotTable.acquire) or a lifecycle lock -- with the caller's own context
+// live and the connection healthy. Every pre-send exit labels its error
+// ErrNotSent, and classify used to read any error as a transport failure and
+// rebuild: spending the one-session-per-client-ID limit (RFC-Deviations.md
+// section 1) to cure a queue that never involved the session. The arm must
+// classify that shape as a plain retry, and must NOT stretch to errors that
+// still name the connection as the cause.
+func TestPreSendDeadlineRetriesWithoutRebuilding(t *testing.T) {
+	slotWait := fmt.Errorf("nfs41: acquire session slot: %w: %w", ErrNotSent, context.DeadlineExceeded)
+	if got := classify(0, slotWait); got != dispRetry {
+		t.Errorf("classify(slot-wait deadline) = %v, want dispRetry: a healthy session must not be rebuilt for a pre-send timeout", got)
+	}
+	admission := fmt.Errorf("%w: %w", ErrNotSent, context.DeadlineExceeded)
+	if got := classify(0, admission); got != dispRetry {
+		t.Errorf("classify(write-admission deadline) = %v, want dispRetry", got)
+	}
+
+	// The negative controls, each a reason the arm stays narrow.
+	dead := fmt.Errorf("%w: %w: %w", ErrNotSent, context.DeadlineExceeded, ErrConnClosed)
+	if got := classify(0, dead); got != dispRebuild {
+		t.Errorf("classify(ErrNotSent+deadline+ErrConnClosed) = %v, want dispRebuild: the connection IS the cause there", got)
+	}
+	bareCancel := fmt.Errorf("%w: %w", ErrNotSent, context.Canceled)
+	if got := classify(0, bareCancel); got != dispRebuild {
+		t.Errorf("classify(ErrNotSent+canceled) = %v, want dispRebuild unchanged: caller cancellation is answered before classify runs (retryCall), so this arm deliberately does not cover it", got)
+	}
+	if got := classify(0, ErrConnClosed); got != dispRebuild {
+		t.Errorf("classify(ErrConnClosed) = %v, want dispRebuild: the blanket transport rule stands", got)
 	}
 }

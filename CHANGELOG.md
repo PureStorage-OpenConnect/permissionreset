@@ -10,6 +10,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The build-spec desktop app (`gui/buildspec`, qualification pending) now builds the spec on one
+  three-pane screen: it proves safe reads in a test folder you choose (a successful proof creates one
+  temporary folder there and removes it; cleanup can fail and is then reported), then reads the settled selection under a valid proof and
+  checks each ACL read against that proof, the connection session and the object's file system. The
+  step bar is clickable (an enterable step is a button that only moves between screens; a locked
+  step says why), Disconnect asks a running Scan or Preview to stop first and refuses during an
+  Apply, and the app checks its own local session state when its window regains focus so a lost
+  session shows as disconnected. Cancel names the operation it stops once the screen has the run's id, so a
+  late Cancel cannot stop a newer one, and a Cancel pressed during the folder check before a Scan
+  shows "Stopped before it started" and "Nothing was changed." when the check succeeded (a real
+  error from the check is still shown as that error; a stopped Preview shows "Preview stopped"). Closing the window is refused only
+  while an Apply owns the operation, which includes saving its report. Live lines show the objects seen so far and their average rate; finished
+  reports show objects seen per second (objects taken up for processing, including objects no rule
+  matches and symbolic-link entries, excluding excluded paths) and, for an Apply report, objects
+  written per second, with comma-grouped counts in a fixed
+  format that does not depend on the system locale. The screens were exercised in Node tests with
+  a fake DOM and a mock backend and through the Go tests (race detector on Linux; vet for Windows
+  and macOS); the code of this revision was built and checked in a native Windows WebView2 window (input injected and UI Automation, no blocker found) and the GUI Go tests passed on Windows. Not yet checked: real mouse and keyboard use, IME, macOS and Linux windows, a measured rate from a real run, and real permission errors or dropped connections during the folder check (both were simulated). Array qualification is still pending.
+  Known limits: a reply or event that never arrives (Connect, preview retirement, the final event
+  of an Apply or Preview) has no recovery inside the session, and a Cancel pressed just before the
+  backend registers the folder check is repeated by id once the scan has one, so the scan can
+  briefly start before it stops. A missing folder, a path that is not a folder, or a permission error in
+  the folder check shows a general message, with the reason under Details. Details are in `docs/build-spec-gui.md`. CI now vets
+  `gui/buildspec` for Windows and macOS, pins Node for the frontend tests and allows 15 minutes
+  for them.
+- The build-spec desktop app (Stage 3b) now runs the guided linear flow from
+  `docs/design-gui-linear-flow.md`: Connect (server, export, uid/gid, and the required folder to
+  repair with its whole-export opt-in) → Build spec (two exemplar paths with one-level Browse, a
+  mandatory safe-read probe, and an audit-ACE (SACL) refusal offering "Choose different examples"
+  or "Save spec for CLI") → Scan → Apply (dry-run preview, then a confirm screen carrying the
+  recovery-point and canary acknowledgements, the whole-export acknowledgement, and the
+  cannot-undo and other-client disclosures; no Stop in this version, and the window stays open
+  until the write finishes) → Verify, with drift requiring a fresh preview and confirmation. Every
+  screen is one headline, one sentence, one primary button, and a Details disclosure carrying the
+  full report and an approximation of the CLI-equivalent command. The single crowded capture screen
+  (tree explorer, inspector, footer toggles, SACL plan view, CLI footer) is removed; the markup now
+  lives in a pure renderer (`frontend/screens.mjs`) with a thin controller (`frontend/app.js`), and
+  the flow, escaping, confirm-gating and CLI-line rules are tested through node in `go test`,
+  including a full mock-driven walk of the journey in `frontend_smoke_test.go`. No live
+  FlashBlade run has been made from this build yet; qualification is still pending.
+- The Go repair engine (`internal/walk`, `internal/apply`, `internal/run`, and the packages they
+  are built from) now builds and vets for Windows in CI as a cross-compile, so a GUI can call
+  `run.Run` in-process on a Windows client with the userspace NFSv4.1 transport. There is no
+  native Windows run or qualification. On Windows these are refused up front, before any transport
+  is created or anything is written: the kernel transport, `--pfind` and the local walkers.
+  Owner/group validation is no longer on that list: it reads the object's uid/gid through the
+  transport (`transport.OwnerReader`), so it works without a kernel mount and on Windows; on the
+  userspace transport the server must report numeric ids. Partitioned runs and evidence output are not refused:
+  the partition state directory is locked with `LockFileEx` (`internal/partition` maps a held
+  lock to the same contention error the Unix `Flock` produces, so two drivers on one state
+  directory are refused with the same message), and the directory flush is implemented on
+  Windows (`internal/fsync.SyncDir` opens the directory with write access
+  so `FlushFileBuffers` succeeds, where `os.Open` on a directory gives a read-only handle and
+  `Sync` fails with an access error). Those implementations have passed the Windows CI tests but
+  have had no native Windows run yet.
+  Exclude patterns are not on that list: spec exclude patterns and `match.path` rules are now
+  matched with slash-path semantics on every platform (the `path` package instead of
+  `path/filepath` for every server-side path), because the server paths they match are always
+  slash-separated, so `logs/*.gz` is a root-anchored path glob on a Windows client exactly as on
+  a Unix one (it used to become `logs\*.gz` there and degrade into a base-name glob, which could
+  let an excluded directory be repaired). The same holds for every server path the partition
+  handoff and manifests carry: run's handoff descendant check and the partition manifest's root,
+  partition paths and job roots are `path` operations, so they name the same directories on a
+  Windows client as on a Unix one. The default transport selection is unchanged on every
+  platform.
+
 ### Fixed
 
 - `--validate` now counts directories it could not read. A directory whose listing fails (for
@@ -41,6 +109,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skipped it. Each checkpoint flush now first makes the evidence sink flush and fsync its current
   shard. Applies to `--evidence-dir` with `--checkpoint`, including `--restore-from`
   (partitioned runs are not separately tested). Offline kill-simulation test; not hardware-qualified (`docs/evidence.md`).
+
+- Partitioned runs refuse a second driver that holds the pre-rename lock. A release from before the
+  dot-prefixed state files locked `state_dir/lock`; this one locks `.permissionreset-lock`, and the
+  two names did not see each other, so one old and one current binary could run against one state
+  directory at once. Taking the lock now also try-locks a *regular* `state_dir/lock` file when one
+  already exists (never created; a directory of that name is a partition's own directory) and refuses
+  like the new lock when it is held. Best effort: a pre-rename binary started after this one is not
+  excluded, so do not mix the two against one state directory (documented in `docs/partitions.md`).
+  The legacy `state.json` fallback is stated plainly where it is documented -- it resumes only a
+  state the same tool version wrote before the rename, and the refusal message for a state from a
+  different release now says the run must be restarted under a new `state_dir`.
+
+- The userspace transport's disposable probe reports ambiguous outcomes and never cleans them up
+  automatically. Only a CREATE reply the client actually received licenses the cleanup REMOVE; a
+  CREATE the RPC layer proved was never sent (cancel or a dead connection before the record left
+  the writer) neither removes nor warns. Everything in between -- a cancel landing after hand-off,
+  a lost reply, a connection closed after send, a reply that failed to decode, a retry answered
+  `NFS4ERR_EXIST` after an earlier ambiguous attempt -- now removes nothing, not even
+  lookup-then-remove, because a name this client generated proves nothing about what answers to it
+  now. Each such outcome instead prints a WARNING naming the possible leftover path, to be deleted
+  by hand if it is an empty directory with a probe name; a GUI scan carries the line in its report
+  under every verdict, cancelled and incomplete included, and the saved `last-scan.json` persists
+  it. A cancellation landing in the middle of construction also bounds its session cleanup (a few
+  seconds, then a hard connection close) instead of waiting the full RPC timeout on a DESTROY
+  handshake to a server that stopped answering -- which could outlast the GUI's whole cancel drain.
+
+- A pre-pass fix path keeps "No rule" apart from "Skipped (already correct)". A directory whose
+  first listing fails, whose fix is a no-rule skip, and whose retried listing succeeds reached the
+  apply worker as a plain skip, so the summary and JSON counted a never-compared object under
+  "already correct". The fix now carries its no-rule verdict through to the worker's counting.
+
+- A failed close of the `--log` file lands in the JSON summary too. The close runs before the
+  summary is built, so the file's `exit_code` and the process exit agree; before, a failed close
+  raised the process exit from 4 to 1 after the summary had already recorded 4. The raise itself is
+  unchanged: a close failure turns a 0 or 4 into 1.
 
 ### Added
 
@@ -94,6 +197,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A real `--apply` without `--compare` prints one extra line in its summary, directly under the
+  unchanged `Applied: N` line: `(no --compare: every object is rewritten, including ones already
+  correct)`. Without the compare every object a rule covers is written whatever it holds, so
+  `Applied: N` on an already-correct tree does not mean N changes. The `Applied:` line itself is
+  byte-identical (scripts read it), `--compare` runs print nothing extra, and dry runs and
+  `--validate` are unaffected.
+
+- `--validate` that compared no object at all exits 4, a code of its own between success and
+  failure. Nothing matched and nothing mismatched -- no rule constrained anything checked, or the
+  tree held nothing checkable -- means the tree was never tested, and exit 0 let a script read that
+  as an all-clear. Any mismatch, error, interruption or checkpoint problem still keeps its existing
+  code, and 4 replaces only a would-be 0; dry runs and `--apply` are unaffected. A partitioned
+  `--validate` decides 4 from the aggregate totals, so one partition that compared objects keeps
+  the run at 0. The `--json-summary` `exit_code` carries 4 (verification reports `unverified`,
+  never `verified`), and the GUI scan shows the same outcome as its own "Nothing compared" verdict
+  in its own banner colour, with the report text naming the exit 4 equivalent.
+- Apply and dry-run summaries count objects no rule covers apart: the summary now prints
+  `No rule: N (no rule covered these)` beside `Skipped: N (already correct)` (only when nonzero,
+  as `--validate` prints its `No constraint` line). Such an object was never compared, and earlier
+  releases counted it as skipped-already-correct. The JSON run summary records it as
+  `objects.no_rule`, and a partitioned run's state and aggregate report carry it per attempt and in
+  the totals. The `No constraint` line `--validate` already printed is unchanged.
+- Partitioned runs: a manifest no longer refuses partition names that collide with the run's own
+  state files. The three files a partitioned run keeps in `state_dir` are now dot-prefixed --
+  `.permissionreset-lock`, `.permissionreset-state.json` (with its `.tmp` sibling) and
+  `.permissionreset-report.json` -- and a partition name must start with a letter or a digit, so a
+  partition directory can never equal any of them, on a case-folding volume included. `lock`,
+  `state.json`, `report.json` and their case variants are ordinary partition names now; Windows
+  device names (`CON`, `NUL`, `COM1`, ...) stay refused. A plain `state.json` is still read when
+  the new name is absent, the next save writes the new name, and the old file is left alone --
+  but that fallback only resumes a state written by the *same* tool version before the rename:
+  a resume refuses a state from a different version, so a run interrupted by a release upgrade
+  is refused with that version message and must be restarted under a new `state_dir`.
 - `--restore-from` documents and prints, in one clearer NOTE, that an NFS ACL restore cannot keep the
   Windows inheritance link: written objects are protected from inheritance over SMB, so later
   parent changes do not reach them, with the Windows remedy (reset inheritance; it replaces explicit

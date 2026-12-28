@@ -3,6 +3,7 @@
 package transport
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -75,6 +76,19 @@ func kernelDirent(dir string, e os.DirEntry) Dirent {
 		d.IsDir = e.IsDir()
 	}
 	return d
+}
+
+// Owner reads the object's numeric owner and group ids through an Lstat of
+// the path. This is the local kernel view, which on the kernel transport is
+// the mounted server's view -- the kernel NFS client is the authority on
+// uid/gid mapping for its own mount. It does not follow symlinks, matching
+// the Lstat the ownership validation replaced.
+func (k *Kernel) Owner(r Ref) (int64, int64, error) {
+	var st syscall.Stat_t
+	if err := syscall.Lstat(r.Path, &st); err != nil {
+		return 0, 0, fmt.Errorf("lstat %s: %w", r.Path, err)
+	}
+	return int64(st.Uid), int64(st.Gid), nil
 }
 
 // ReadDirBatches lists r n children at a time through one open directory
@@ -188,10 +202,9 @@ func (k *Kernel) Chown(r Ref, uid, gid int) error { return syscall.Lchown(r.Path
 // ProbeTarget creates a temporary file under the given directory and returns it
 // for the caller to apply the spec to, with a cleanup that removes it.
 //
-// The removal is the cleanup's job and its error is discarded there, matching
-// the deferred os.Remove this replaced. Returning an unlink failure as the
-// probe's verdict would report "cannot write here" on a delete-restricted export
-// where writing in fact succeeded.
+// The removal is the cleanup's job. It reports a removal failure with the
+// leftover path so auditproof fails the proof instead of silently leaving a
+// probe behind. An already-absent probe is successfully cleaned up.
 func (k *Kernel) ProbeTarget(r Ref) (Ref, bool, func() error, error) {
 	f, err := os.CreateTemp(r.Path, ".permissionreset-probe-")
 	if err != nil {
@@ -204,12 +217,25 @@ func (k *Kernel) ProbeTarget(r Ref) (Ref, bool, func() error, error) {
 	// isDir false: this is a regular file, so the caller applies the spec's file
 	// rules to it. The userspace transport returns a directory and says so.
 	return Ref{Path: name}, false, func() error {
-		os.Remove(name)
+		if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove probe file %s: %w", name, err)
+		}
 		return nil
 	}, nil
 }
 
 func (k *Kernel) Close() error { return nil }
+
+// WithContext is a documented no-op for the kernel transport: every operation
+// here is a syscall against a mounted path, and a Go context cannot interrupt a
+// syscall already issued. run.Run enforces cancellation at its own dispatch
+// points for this transport, so a context bound here would only be decorative,
+// and the honest answer is to return the transport unchanged.
+//
+// This satisfies transport.ContextBinder so callers can bind unconditionally
+// and get real cancellation on the userspace transport without branching on the
+// transport kind. See the interface doc in transport.go.
+func (k *Kernel) WithContext(_ context.Context) Transport { return k }
 
 // kindFromMode derives a Kind from the file type bits of an st_mode value.
 func kindFromMode(mode uint32) Kind {
@@ -227,6 +253,7 @@ func kindFromMode(mode uint32) Kind {
 
 // compile-time check that Kernel satisfies the interface.
 var (
-	_ Transport  = (*Kernel)(nil)
-	_ DirBatcher = (*Kernel)(nil)
+	_ Transport     = (*Kernel)(nil)
+	_ DirBatcher    = (*Kernel)(nil)
+	_ ContextBinder = (*Kernel)(nil)
 )

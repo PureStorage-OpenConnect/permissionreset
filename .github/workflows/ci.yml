@@ -240,6 +240,22 @@ jobs:
           go test ./cmd/build_spec/ -run 'SmbPlan|SaclPlan|SpecJSON|Descriptor|SIDMap|FromSpecJSON'
           if ($LASTEXITCODE -ne 0) { throw "go test (cmd/build_spec) exited $LASTEXITCODE" }
 
+      # The repair engine's platform seams, on the platform they gate: the
+      # kernel-transport refusal, run's platform refusals (pfind),
+      # partition's Windows LockFileEx state-directory lock and its
+      # up-front PlatformSupported seam,
+      # and walk's local-walker refusal. These are the only tests of those
+      # packages that are not tagged to a Unix build; every other test in them
+      # needs the Unix walkers and the kernel transport. A -run matching
+      # nothing in a package passes, which is fine -- it means that package
+      # carries no seam tests.
+      # internal/evidence runs TestSyncDirWindowsDirectory: the evidence
+      # directory flush on a real Windows directory.
+      - name: tests of the Windows repair seams
+        run: |
+          go test ./internal/walk/ ./internal/run/ ./internal/partition/ ./internal/evidence/ -run 'Windows|LockDir|PlatformRefusals|PlatformSupported|RefusedOnThisBuild|SyncDirWindows'
+          if ($LASTEXITCODE -ne 0) { throw "go test (repair seams) exited $LASTEXITCODE" }
+
       - name: build-spec.exe output matches the golden files
         run: |
           $exe = Join-Path $env:RUNNER_TEMP 'build-spec.exe'
@@ -409,10 +425,28 @@ jobs:
             GOOS="$goos" GOARCH="$goarch" go vet ./...
           done
 
-          # build-spec is the only command that compiles on Windows today;
-          # walk and apply use syscall.Stat_t which has no Windows equivalent.
-          echo "=== windows/amd64 (build-spec only) ==="
+          # The Go repair engine (permissionreset and every package it is
+          # built from) compiles on Windows as a cross-compile: the platform
+          # split lives in tagged files, and the features that would misbehave
+          # at runtime (the kernel transport, --pfind and the local walkers)
+          # are refused up front instead of ported. Partitioned runs are not
+          # refused: the partition state directory is locked with LockFileEx
+          # on Windows (internal/partition), and their server paths are slash
+          # paths. Exclude patterns are not refused either:
+          # they match server paths with slash-path semantics on every
+          # platform, and evidence's directory flush is implemented for
+          # Windows (internal/fsync). There is no native Windows run or
+          # qualification of the repair engine; this step only keeps it
+          # compiling and type-checking, tests included (vet covers _test.go).
+          # ./... is not used because cmd/sweep, internal/treegen and
+          # internal/tuning are not ported to the platform split yet.
+          echo "=== windows/amd64 (repair path) ==="
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/permissionreset/
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/build_spec/
+          GOOS=windows GOARCH=amd64 go vet \
+            ./cmd/permissionreset ./internal/run ./internal/walk ./internal/apply ./internal/partition \
+            ./internal/restore ./internal/checkpoint ./internal/evidence ./internal/nfs4acl ./internal/summary \
+            ./internal/transport ./internal/nfs41 ./internal/signals ./internal/spec
 
       - name: smoke test - permissionreset
         run: |
@@ -468,6 +502,15 @@ jobs:
             go.sum
             gui/buildspec/go.sum
 
+      # The frontend tests run the page's ES modules under node and skip silently when node is
+      # missing, so the version is pinned here instead of taken from the runner image.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: node version
+        run: node --version
+
       # Ubuntu 24.04 ships WebKitGTK 4.1 only; Wails selects it with the webkit2_41 tag.
       - name: deps
         run: |
@@ -478,6 +521,20 @@ jobs:
         working-directory: gui/buildspec
         run: go vet -tags webkit2_41 ./...
 
+      # The window code of this module is built for Windows and macOS by the Wails build; CI here
+      # only type-checks it (go vet also covers _test.go files). No cgo and no build tag is needed
+      # for either target.
+      - name: vet windows and macos
+        working-directory: gui/buildspec
+        run: |
+          set -euo pipefail
+          for target in windows/amd64 darwin/amd64 darwin/arm64; do
+            echo "=== ${target} ==="
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go vet ./...
+          done
+
+      # The package takes about three minutes under -race on a fast machine; 15 minutes leaves
+      # room for a slow shared runner.
       - name: test
         working-directory: gui/buildspec
-        run: go test -tags webkit2_41 -count=1 -race -timeout 5m ./...
+        run: go test -tags webkit2_41 -count=1 -race -timeout 15m ./...

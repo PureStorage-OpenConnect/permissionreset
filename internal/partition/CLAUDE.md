@@ -5,10 +5,15 @@ Partition manifests for `permissionreset --partitions` (PS-12, #81). Operator do
 ## Files
 
 - `manifest.go` — `Manifest`/`Plan`/`Job`, `Load` (parse with KnownFields, resolve paths, validate),
-  `cleanRel`, `checkOverlap`; builds the implicit `residual` job first
+  `cleanRel`, `checkOverlap`; builds the implicit `residual` job first. The manifest root and
+  every partition path are server-side slash paths, handled with the `path` package; the
+  manifest file's own directory, spec path and state dir stay host paths (`path/filepath`)
 - `identity.go` — `CheckIdentity`: kernel-only lstat of every root (symlink, alias by dev/ino,
-  `--one-filesystem` boundary); `lstat` is a test seam
-- `state.go` — `State`/`PartState`/`Attempt`/`Counts`, atomic `save`, `lockDir` (flock)
+  `--one-filesystem` boundary); `lstat` is a test seam. `fileID` is per-platform:
+  Unix `syscall.Stat_t`, Windows volume serial + file index from `GetFileInformationByHandle`
+- `state.go` — `State`/`PartState`/`Attempt`/`Counts`, atomic `save`, `lockDir`
+  (Unix `Flock`, Windows `LockFileEx`; a held lock maps to the same `EWOULDBLOCK`
+  contention error on both, so two drivers get the same refusal)
 - `runner.go` — `Execute` (serial driver), `RunFunc` seam, `recordAttempt`, `aggregate` → `Report`
 
 ## Invariants

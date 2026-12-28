@@ -2,7 +2,7 @@ package run
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -33,11 +33,19 @@ func newHandoff(cfg Config) (*handoffSet, error) {
 		// exclusion; a partition never runs it.
 		return nil, fmt.Errorf("a partitioned run cannot use --pfind")
 	}
-	root := filepath.Clean(cfg.Root)
+	// Handoff paths and the run root are server-side paths, which are
+	// slash-separated on every client OS (as the exclude matcher's `path`
+	// semantics are); host path functions would turn them into
+	// backslash-separated Windows paths and miss every match. Clean and the
+	// descendant check are therefore `path` operations: a handoff must be
+	// strictly under the root, by slash-prefix, never by lexical Rel, which
+	// could accept a sibling whose name merely extends the root's
+	// ("/export/dataset" is not under "/export/data").
+	root := path.Clean(cfg.Root)
 	h := &handoffSet{paths: make(map[string]struct{}, len(cfg.Handoff))}
 	for _, p := range cfg.Handoff {
-		c := filepath.Clean(p)
-		if rel, err := filepath.Rel(root, c); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		c := path.Clean(p)
+		if c == root || !underRoot(c, root) {
 			return nil, fmt.Errorf("handoff %s is not under the run root %s", p, cfg.Root)
 		}
 		if _, dup := h.paths[c]; dup {
@@ -48,6 +56,17 @@ func newHandoff(cfg Config) (*handoffSet, error) {
 	}
 	slices.Sort(h.sorted)
 	return h, nil
+}
+
+// underRoot reports whether p is root itself or strictly under it, both
+// already-clean slash paths. The root "/" contains everything; any other root
+// contains only its exact self and its slash-separated descendants, so
+// "/export/dataset" is not under "/export/data".
+func underRoot(p, root string) bool {
+	if root == "/" {
+		return strings.HasPrefix(p, "/")
+	}
+	return p == root || strings.HasPrefix(p, root+"/")
 }
 
 // take reports whether path is handed off, and counts it when it is. Nil-safe.

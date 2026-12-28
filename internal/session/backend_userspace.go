@@ -38,8 +38,37 @@ func (u *userspaceBackend) GetACL(ref transport.Ref) ([]byte, error) {
 	return u.client.GetACL(ref)
 }
 
+func (u *userspaceBackend) ResolveFresh(objectPath string) (transport.Ref, error) {
+	return u.client.ResolveFresh(objectPath)
+}
+
+func (u *userspaceBackend) ServerKey() string {
+	return u.client.ServerKey()
+}
+
+func (u *userspaceBackend) ProofEpoch() uint64 {
+	return u.client.ProofEpoch()
+}
+
+func (u *userspaceBackend) FenceACLReads(epoch uint64) {
+	u.client.FenceACLReads(epoch)
+}
+
+func (u *userspaceBackend) ClearACLFence() {
+	u.client.ClearACLFence()
+}
+
 func (u *userspaceBackend) ReadDirLimited(ref transport.Ref, limit int) ([]transport.Dirent, bool, error) {
 	return u.client.ReadDirLimited(ref, limit)
+}
+
+// Owner exposes the client's numeric-id read so a caller handed the backend
+// can reach it by asserting transport.OwnerReader — which is how
+// speccapture.CaptureWithOptions finds the exemplars' owner ids. The backend
+// interface itself does not name Owner: test fakes that lack it stay valid,
+// and a reader without it is a display gap, not a capture failure.
+func (u *userspaceBackend) Owner(ref transport.Ref) (int64, int64, error) {
+	return u.client.Owner(ref)
 }
 
 // ProbeTarget and SetACL let speccapture prove the audit bypass on a
