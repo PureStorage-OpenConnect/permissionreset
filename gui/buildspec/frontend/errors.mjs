@@ -321,6 +321,34 @@ const RULES = [
   },
 ];
 
+// StartScan's StatDir preflight has three operator-correctable failures that
+// would otherwise fall through to the generic sentence. These rules run only
+// for that launch reply: the same raw text from another operation stays generic.
+const VERIFY_FOLDER_ACTION = 'Make the folder available and readable again, then run Verify again.';
+
+const FOLDER_CHECK_RULES = [
+  {
+    test: /^The folder [\s\S]+ does not exist on the server\.$/,
+    sentence: 'That folder does not exist on the server.',
+    action: 'Check the path or choose an existing folder with Browse, then Scan again.',
+  },
+  {
+    test: /^[\s\S]+ is not a folder\.$/,
+    sentence: 'That path is a file or a link, not a folder.',
+    action: 'Choose a folder with Browse, or enter a folder path, then Scan again.',
+  },
+  {
+    test: /^(?:resolve )?directory [\s\S]*: NFS4ERR_NOTDIR \(20\)(?:: nfs41: an earlier attempt of this request may have executed on the server)?$/,
+    sentence: 'That path is a file or a link, not a folder.',
+    action: 'Choose a folder with Browse, or enter a folder path, then Scan again.',
+  },
+  {
+    test: /^(?:resolve )?directory [\s\S]*: NFS4ERR_ACCESS \(13\)(?:: nfs41: an earlier attempt of this request may have executed on the server)?$/,
+    sentence: 'You do not have permission to read that folder.',
+    action: 'Choose a folder you can read, or ask the storage administrator for read access, then Scan again.',
+  },
+];
+
 const GENERIC_SENTENCE = 'Something went wrong.';
 const GENERIC_ACTION = 'Try again; open Details for the full message.';
 
@@ -346,6 +374,11 @@ export function plainError(rawText, context) {
   // (for example a later permission failure) remains an ordinary error.
   if (raw === PREVIEW_START_CANCEL) return { sentence: PREVIEW_STOP_HEADLINE, action: PREVIEW_STOP_LINE, details: raw };
   if (isStartCancellation(raw)) return { sentence: START_CANCEL_HEADLINE, action: START_CANCEL_LINE, details: raw };
+  if (context && context.folderCheck) {
+    for (const rule of FOLDER_CHECK_RULES) {
+      if (rule.test.test(raw)) return { sentence: rule.sentence, action: context.verify ? VERIFY_FOLDER_ACTION : rule.action, details: raw };
+    }
+  }
   for (const rule of RULES) {
     if (!rule.test.test(raw)) continue;
     let sentence = rule.sentence;

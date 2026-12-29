@@ -377,8 +377,8 @@ function parentPath(p) {
   return i <= 0 ? '/' : clean.slice(0, i);
 }
 
-function showError(stage, raw) {
-  const err = plainError(raw, { server: S.form.server.trim() });
+function showError(stage, raw, options) {
+  const err = plainError(raw, Object.assign({ server: S.form.server.trim() }, options));
   const labels = {
     connect: 'Back to Connect',
     build: 'Back to Build spec',
@@ -1692,7 +1692,7 @@ async function startScanCommon(asVerify) {
     }
     reconcileSessionStatus();
     const stage = asVerify ? 'verify' : 'scan';
-    if (S.flow.current === stage) showError(stage, raw);
+    if (S.flow.current === stage) showError(stage, raw, { folderCheck: true, verify: asVerify });
     else (asVerify ? S.verify : S.scan).errorText = raw; // keep an offscreen refusal attached to its run
     render();
   });

@@ -135,6 +135,11 @@ code, pre { font-family: var(--font-mono); }
 }
 .field__with-btn { display: flex; gap: 8px; }
 .field__with-btn .field__input { flex: 1; min-width: 0; }
+/* Give the path the full row and put its action on the following row;
+   sharing one flex line can shrink the input to only a few characters. */
+.field__with-btn--test-folder { flex-wrap: wrap; }
+.field__with-btn--test-folder .field__input { flex: 1 1 100%; width: auto; min-width: 6rem; }
+.field__with-btn--test-folder .btn { flex: none; }
 .field__hint { margin: 0; font-size: 11.5px; color: var(--ep-text-soft); }
 .field__msg { margin: 0; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .field__msg.is-ok { color: var(--ep-basil); }
@@ -359,9 +364,17 @@ body { overflow-x: hidden; }
   display: grid; place-items: center; padding: 20px;
 }
 .dialog {
+  display: flex; flex-direction: column;
   width: min(520px, 100%); max-height: 80vh; overflow-y: auto;
   background: var(--ep-bg); border: 1px solid var(--ep-line); border-radius: 16px;
   padding: 18px 20px 20px;
+}
+.dialog > :not(.dialog__body) { flex: none; }
+.dialog__body { flex: 1 1 auto; min-height: 4rem; overflow-y: auto; overflow-wrap: anywhere; }
+.dialog__body--empty { min-height: 0; }
+.dialog__body > .browlist { padding: 4px; margin: -4px -4px 2px; }
+@media (max-height: 500px) {
+  .dialog { max-height: calc(100vh - 40px); }
 }
 .dialog__title { margin: 0 0 6px; font-size: 17px; font-weight: 700; }
 .dialog__path { margin: 0 0 12px; font-size: 12px; color: var(--ep-text-soft); }
