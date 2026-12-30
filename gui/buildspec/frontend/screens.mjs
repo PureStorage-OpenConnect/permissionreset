@@ -789,7 +789,7 @@ export function renderBuild(vm) {
     '<div class="build-sections"><div class="pane__scroll" data-scroll="build-sections" data-focus-pane="build-sections">' +
     '<section class="build-section"><h2>' + buildSectionBadge(1, proof.state === 'proven', nextSection === 1) + ' Test folder</h2>' +
     '<label class="field__label" for="test-folder">Test folder</label>' +
-    '<div class="field__with-btn"><input class="field__input" id="test-folder" data-field="test-folder" type="text" value="' + esc(draftTestFolder) + '" />' +
+    '<div class="field__with-btn field__with-btn--test-folder"><input class="field__input" id="test-folder" data-field="test-folder" type="text" value="' + esc(draftTestFolder) + '" />' +
     '<button type="button" class="btn btn--sm" id="set-test-folder" data-action="set-test-folder">Use as test folder</button></div>' +
     provenFolderLine + draftProofNote + '<p class="field__hint">' + esc(proofText) + '</p>' +
     (proof.state === 'failed' && proof.error ? '<pre class="pre--raw">' + esc(proof.error) + '</pre>' : '') + '</section>' +
@@ -1255,12 +1255,14 @@ export function renderFatalBackend(vm) {
 // Escape/close + focus-restore behavior in app.js.
 // ---------------------------------------------------------------------
 
-function dialogShell(titleId, title, inner) {
+function dialogShell(titleId, title, pathLine, body, actions, hasRows) {
   return (
     '<div class="dialog-backdrop">' +
-    '<div class="dialog" id="dialog-window" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" tabindex="-1" data-scroll="dialog-list" data-focus-pane="dialog-list">' +
+    '<div class="dialog" id="dialog-window" role="dialog" aria-modal="true" aria-labelledby="' + esc(titleId) + '" tabindex="-1" data-scroll="dialog-frame" data-focus-pane="dialog-list">' +
     '<h2 class="dialog__title" id="' + esc(titleId) + '" tabindex="-1">' + esc(title) + '</h2>' +
-    inner +
+    pathLine +
+    '<div class="dialog__body' + (hasRows ? '' : ' dialog__body--empty') + '" tabindex="-1" data-scroll="dialog-list" data-focus-pane="dialog-list">' + body + '</div>' +
+    actions +
     '</div></div>'
   );
 }
@@ -1297,13 +1299,14 @@ export function renderBrowseDialog(vm) {
   const chooseOff = v.loading || !!v.error;
   const exportTop = cleanPosix(v.path || v.root || '/') === cleanPosix(v.root || '/');
   return dialogShell('browse-title', v.title || 'Choose a path',
-    '<p class="dialog__path"><code>' + esc(v.path || '') + '</code></p>' +
-    body +
+    '<p class="dialog__path"><code>' + esc(v.path || '') + '</code></p>',
+    body,
     actionRow([
       primary(canChoose ? 'Choose this folder' : 'Close', canChoose ? 'browse-choose' : 'browse-close', canChoose ? chooseOff : false, canChoose ? ' id="browse-choose"' : ' id="browse-close-primary"'),
       v.path ? ghost('Up', 'browse-up', (v.loading || exportTop ? ' disabled' : '') + ' id="browse-up"') : '',
       ghost('Cancel', 'browse-close', ' id="browse-cancel"'),
-    ])
+    ]),
+    !!rows
   );
 }
 
@@ -1478,11 +1481,13 @@ export function renderTreeDialog(vm) {
   const chooseOff = fileKind ? !havePick : selBusy || !rn || rn.loading || !!rn.error;
   const exportTop = cleanPosix(v.path || root) === cleanPosix(root);
   return dialogShell('browse-title', v.title || 'Browse the full tree',
-    filterBox + crumbLine + pathLine + tree +
+    pathLine + filterBox + crumbLine,
+    tree,
     actionRow([
       primary(fileKind ? 'Choose this file' : 'Choose this folder', 'browse-choose', !havePick || chooseOff, ' id="browse-choose"'),
       ghost('Up', 'browse-up', (exportTop ? ' disabled' : '') + ' id="browse-up"'),
       ghost('Cancel', 'browse-close', ' id="browse-cancel"'),
-    ])
+    ]),
+    !!(rn && Array.isArray(rn.entries) && rn.entries.length)
   );
 }
