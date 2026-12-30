@@ -60,7 +60,11 @@ func TestFrontendDialogKeepsControlsVisible(t *testing.T) {
 		"max-height: 80vh; overflow-y: auto",
 		"@media (max-height: 500px)",
 		"max-height: calc(100vh - 40px)",
-		".dialog__body > .browlist { padding: 4px; margin: -4px -4px 2px; }",
+		".dialog__body > .browlist { padding: 6px; margin: 0 0 2px; }",
+		".dialog__body .browerow__name { scroll-margin: 5px; }",
+		".dialog__body .browerow__twist { scroll-margin: 5px; }",
+		".browerow__kids { margin-left: 18px; display: flex; flex-direction: column; gap: 2px; }",
+		".dialog__body .browerow__kids .browerow__kids .browerow__kids .browerow__kids .browerow__kids .browerow__kids .browerow__kids { margin-left: 0; }",
 		".dialog__body--empty { min-height: 0; }",
 	} {
 		if !strings.Contains(css, want) {

@@ -372,7 +372,11 @@ body { overflow-x: hidden; }
 .dialog > :not(.dialog__body) { flex: none; }
 .dialog__body { flex: 1 1 auto; min-height: 4rem; overflow-y: auto; overflow-wrap: anywhere; }
 .dialog__body--empty { min-height: 0; }
-.dialog__body > .browlist { padding: 4px; margin: -4px -4px 2px; }
+/* Keep the 5px focus outline inside the scroller; negative horizontal margins
+   would widen the list beyond the body and create a horizontal scrollbar. */
+.dialog__body > .browlist { padding: 6px; margin: 0 0 2px; }
+.dialog__body .browerow__name { scroll-margin: 5px; }
+.dialog__body .browerow__twist { scroll-margin: 5px; }
 @media (max-height: 500px) {
   .dialog { max-height: calc(100vh - 40px); }
 }
@@ -392,6 +396,8 @@ body { overflow-x: hidden; }
    nesting; the twist button opens/collapses one folder at a time. */
 .browerow--tree .browerow__line { display: flex; align-items: center; gap: 2px; }
 .browerow__kids { margin-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+/* Inside dialogs, keep six 18px levels, then stop adding indentation. */
+.dialog__body .browerow__kids .browerow__kids .browerow__kids .browerow__kids .browerow__kids .browerow__kids .browerow__kids { margin-left: 0; }
 .browerow__kids > .browlist { margin: 0; }
 .browerow__twist {
   border: 0; background: none; cursor: pointer; color: var(--ep-text-soft);
